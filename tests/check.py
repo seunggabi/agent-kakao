@@ -331,3 +331,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert b.send("a", "안 보임")["sent"] == "unknown"
     assert code(lambda: b.unsend("a")) == "not_agent_message", "after an unknown send the older message is locked"
 print("agent-kakao edit/unsend check ok")
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    b.send("a", "같은 글")
+    assert code(lambda: b.send("a", "같은 글")) == "duplicate_send", "the same text twice within a minute"
+    clock.t += 61
+    assert b.send("a", "같은 글")["verified"]
+    win.send_text = lambda hwnd, text: None
+    clock.t += 5
+    assert b.send("a", "확인 안 됨 1")["sent"] == "unknown"
+    clock.t += 5
+    assert code(lambda: b.send("a", "확인 안 됨 1")) == "duplicate_send", "an unconfirmed text is not resent"
+    assert b.send("a", "확인 안 됨 2")["sent"] == "unknown"
+    clock.t += 5
+    assert code(lambda: b.send("a", "다른 글")) == "circuit_open", "two unconfirmed sends stop sending"
+    assert b.reset() == {"unconfirmed_before": 2}
+    with b.lock():
+        pass
+print("agent-kakao safety check ok")

@@ -35,7 +35,10 @@ DEFAULTS = {
     "keep_messages": None,
     "poll_s": 2,
     "auto_open": True,
+    "duplicate_window_s": 60,
+    "max_unconfirmed": 2,
 }
+TESTED_KAKAO = ("26.10.0",)  # KakaoTalk versions this release was tried against
 
 UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 URL_RE = re.compile(r"https?://\S+")
@@ -166,6 +169,40 @@ class Win32:
         if not visible:
             raise KakaoError("control_not_found", cls)
         return visible[0]
+
+    def kakao_version(self):
+        """File version of the running KakaoTalk.exe, such as 26.10.0.5364, or None."""
+        main = next((h for t in MAIN_TITLES if (h := self.u.FindWindowW(CHAT_CLASS, t))), None)
+        if not main:
+            return None
+        pid = w.DWORD()
+        self.u.GetWindowThreadProcessId(main, ctypes.byref(pid))
+        self.k.OpenProcess.restype = w.HANDLE
+        self.k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+        process = self.k.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not process:
+            return None
+        try:
+            size, path = w.DWORD(1024), ctypes.create_unicode_buffer(1024)
+            self.k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]
+            if not self.k.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size)):
+                return None
+        finally:
+            self.k.CloseHandle(process)
+        v = ctypes.WinDLL("version")
+        v.GetFileVersionInfoSizeW.argtypes = [w.LPCWSTR, ctypes.c_void_p]
+        v.GetFileVersionInfoW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p]
+        v.VerQueryValueW.argtypes = [ctypes.c_void_p, w.LPCWSTR, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(w.UINT)]
+        n = v.GetFileVersionInfoSizeW(path.value, None)
+        if not n:
+            return None
+        info = ctypes.create_string_buffer(n)
+        v.GetFileVersionInfoW(path.value, 0, n, info)
+        fixed, length = ctypes.c_void_p(), w.UINT()
+        if not v.VerQueryValueW(info, "\\", ctypes.byref(fixed), ctypes.byref(length)):
+            return None
+        ms, ls = ctypes.cast(fixed, ctypes.POINTER(w.DWORD * 4)).contents[2:4]
+        return f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
 
     def chat_windows(self):
         """Map title to hwnds for open chat windows. The main window has no RichEdit, so it is not listed."""
@@ -672,6 +709,32 @@ class Bridge:
         self._win, self.approve, self.data, self.config_path = win, approve, pathlib.Path(data), pathlib.Path(config)
         self.now, self.sleep = now, sleep
 
+    def lock(self):
+        """One KakaoTalk action at a time across CLI and MCP processes: they share the clipboard, focus and mouse."""
+        import contextlib
+        import msvcrt
+
+        @contextlib.contextmanager
+        def held():
+            self.data.mkdir(parents=True, exist_ok=True)
+            with open(self.data / "ui.lock", "a+b") as f:
+                deadline = self.now() + 60
+                while True:
+                    try:
+                        f.seek(0)
+                        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        if self.now() > deadline:
+                            raise KakaoError("busy", "another agent-kakao command is using KakaoTalk")
+                        time.sleep(0.2)
+                try:
+                    yield
+                finally:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        return held()
+
     @property
     def win(self):
         """Created on first use, so config and skills commands run on any OS."""
@@ -784,6 +847,13 @@ class Bridge:
             raise KakaoError("too_long", f"{len(text)} characters, limit {limit}. Shorten it; do not split it")
         state = self._state()
         now = self.now()
+        if state.get("unconfirmed", 0) >= self.var(room, "max_unconfirmed"):
+            raise KakaoError("circuit_open", f"{state['unconfirmed']} sends in a row could not be confirmed. "
+                             "Check KakaoTalk, then run `agent-kakao reset`")
+        window = self.var(room, "duplicate_window_s")
+        recent = state["rooms"].get(alias, {}).get("recent", [])
+        if any(t == text and now - at < window for at, t in recent):
+            raise KakaoError("duplicate_send", f"the same text went to this room less than {window}s ago")
         state["sends"] = [t for t in state["sends"] if now - t < 60]
         if len(state["sends"]) >= self.var(room, "max_per_minute"):
             raise KakaoError("rate_limited", "per-minute send limit")
@@ -808,6 +878,8 @@ class Bridge:
         room_state = state["rooms"].setdefault(alias, {})
         room_state["last_sent"] = self.now()
         room_state["count"] = room_state.get("count", 0) + 1
+        # Kept even when the send cannot be confirmed: a resend of an unconfirmed text is exactly the duplicate to stop.
+        room_state["recent"] = [[at, t] for at, t in room_state.get("recent", []) if self.now() - at < 600] + [[self.now(), text]]
         self._save_state(state)
         me = room_state.get("me")
         for _ in range(5):
@@ -820,9 +892,11 @@ class Bridge:
             if mine:
                 room_state["me"] = mine[-1]["sender"]
                 room_state["last_sent_msg"] = self._fingerprint(mine[-1])  # edit and unsend only touch this message
+                state["unconfirmed"] = 0
                 self._save_state(state)
                 return {"sent": True, "verified": True}
         state["rooms"][alias]["last_sent_msg"] = None  # an older message must not stay editable
+        state["unconfirmed"] = state.get("unconfirmed", 0) + 1  # enough in a row stops all sending
         self._save_state(state)
         return {"sent": "unknown", "verified": False, "note": "could not confirm the send. Do not retry; check the window"}
 
@@ -934,6 +1008,14 @@ class Bridge:
                 self._remember_last(alias, None)
                 return {"deleted": True, "verified": True, "everyone": everyone, "text": last["text"]}
         return {"deleted": "unknown", "verified": False, "note": "could not confirm the delete. Do not retry; check the window"}
+
+    def reset(self):
+        """Close the circuit after a person has checked KakaoTalk. CLI only."""
+        state = self._state()
+        was = state.get("unconfirmed", 0)
+        state["unconfirmed"] = 0
+        self._save_state(state)
+        return {"unconfirmed_before": was}
 
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
