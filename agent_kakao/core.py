@@ -1379,14 +1379,46 @@ class Bridge:
         self.win.check_input(self.hwnd(room))
         return state, now
 
-    def send(self, alias, text, queue=True, approved=False):
+    def send(self, alias, text, queue=True, approved=False, dry_run=False, op_id=None):
+        """Send one message. dry_run shows what would happen and sends nothing. op_id makes the send idempotent:
+        the same id never sends twice, and send_result(op_id) reports its outcome."""
+        if op_id and not dry_run:
+            done = self._state().get("ops", {}).get(op_id)
+            if done:
+                return {"op_id": op_id, "duplicate_op": True, **done["result"]}
+        result = self._send(alias, text, queue, approved, dry_run, op_id)
+        if op_id and not dry_run:
+            state = self._state()
+            if op_id in state.get("ops", {}):
+                state["ops"][op_id]["result"] = result
+                self._save_state(state)
+            result = {"op_id": op_id, **result}
+        return result
+
+    def send_result(self, op_id):
+        """What happened to a send with this op_id. An unknown outcome is checked again by reading the room."""
+        op = self._state().get("ops", {}).get(op_id)
+        if not op:
+            raise KakaoError("not_found", f"no send with op_id {op_id}")
+        result = op["result"]
+        if result.get("sent") in ("unknown", "pending"):
+            self.sync(op["room"])
+            me = self._state()["rooms"].get(op["room"], {}).get("me")
+            seen = any(same_text(m["text"], op["text"]) and me in (None, m["sender"]) for m in self.current[-30:])
+            result = {**result, "sent": True if seen else "unknown", "checked_again": True, "seen_in_room": seen}
+            state = self._state()
+            state["ops"][op_id]["result"] = result
+            self._save_state(state)
+        return {"op_id": op_id, "room": op["room"], **result}
+
+    def _send(self, alias, text, queue, approved, dry_run, op_id):
         cfg, room = self.config(), self.room(alias)
         text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not cfg.get("send_enabled") or not self.var(room, "send"):
             raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
         if not text:
             raise KakaoError("empty_text")
-        if queue and self.var(room, "queue_when_locked") and self.win.locked():
+        if queue and not dry_run and self.var(room, "queue_when_locked") and self.win.locked():
             return self._enqueue(alias, text, None)  # unsigned: flush sends it through here again
         if signature := self.var(room, "signature"):
             text = f"{text}\n{signature}"  # marks messages the tool sent, when the room asks for it
@@ -1394,6 +1426,17 @@ class Bridge:
         if len(text) > limit:
             raise KakaoError("too_long", f"{len(text)} characters, limit {limit}. Shorten it; do not split it")
         state, now = self._gates(alias, room, text)
+        if dry_run:
+            last = self.current[-3:] if self.current else []
+            return {"dry_run": True, "sent": False, "room": room["title"], "would_send": text,
+                    "last_speaker": last[-1]["sender"] if last else None, "last_messages": last, "untrusted": True,
+                    "approve": bool(self.var(room, "approve"))}
+        if op_id:
+            state.setdefault("ops", {})[op_id] = {"room": alias, "text": text, "at": now, "result": {"sent": "pending"}}
+            if len(state["ops"]) > 200:
+                for old in sorted(state["ops"], key=lambda k: state["ops"][k]["at"])[:-200]:
+                    del state["ops"][old]
+            self._save_state(state)  # recorded before Enter, so a crash still leaves "pending" to check
         if self.var(room, "approve") and not approved and not self.approve(room["title"], text):
             raise KakaoError("not_approved")
         self.win.check_input(self.hwnd(room))  # the user may have started typing during the dialog
@@ -1642,7 +1685,7 @@ class Bridge:
             self._save_state(state)
         return {"untrusted": True, "rooms": rooms, "errors": errors}
 
-    def todos(self, alias=None, days=14):
+    def todos(self, alias=None, days=14, ics=False):
         """Promises, deadlines, requests and dated events from the logs of the last N days, oldest first."""
         import datetime
         from . import logs
@@ -1652,7 +1695,14 @@ class Bridge:
             recent = logs.in_range(messages, when, start=start)
             found += [{"room": name, **item} for item in logs.todos(recent, when)]
         found.sort(key=lambda f: f["due"] or "9999")
-        return {"untrusted": True, "since": start.isoformat(), "total": len(found), "items": found[:200]}
+        out = {"untrusted": True, "since": start.isoformat(), "total": len(found), "items": found[:200]}
+        if ics:
+            folder = self.data / "exports"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"todos_{datetime.date.today().isoformat()}.ics"
+            path.write_text(logs.to_ics(found), "utf-8", newline="")
+            out["ics"] = {"path": str(path), "events": sum(1 for f in found if f["due"])}
+        return out
 
     def stats(self, alias=None):
         from . import logs
@@ -2056,6 +2106,40 @@ class Bridge:
         left, top, right, bottom = 0, 0, vw, vh
         return {"path": str(path), "width": right - left, "height": bottom - top, "message": self.current[-1],
                 "untrusted": True, "note": "the viewer window, photo included; open the PNG to look at it"}
+
+    def selftest(self, alias):
+        """Send, read, edit and delete one message in the given room (use your own chat) to check that this KakaoTalk
+        version still works with agent-kakao. Records the result; status warns when KakaoTalk changes."""
+        import datetime
+        room = self.room(alias)
+        version = self.win.kakao_version()
+        stamp = datetime.datetime.now().strftime("%H%M%S")
+        text = f"agent-kakao selftest {stamp}"
+        steps = []
+
+        def step(name, fn):
+            try:
+                out = fn()
+                ok = out.get("verified", True) is True if isinstance(out, dict) else bool(out)
+            except KakaoError as e:
+                out, ok = {"error": e.code}, False
+            steps.append({"step": name, "ok": ok, **({k: v for k, v in out.items() if k in ("error", "sent", "verified")}
+                                                      if isinstance(out, dict) else {})})
+            return ok
+
+        gap = max(self.var(room, "min_interval_s") or 0, 1) + 0.5
+        ok = step("send", lambda: self.send(alias, text, queue=False))
+        ok = ok and step("read", lambda: any(m["text"] == text for m in self.read(alias, 5)["messages"]))
+        if ok:
+            self.sleep(gap)
+            ok = step("edit", lambda: self.edit(alias, text + " ok"))
+        if ok:
+            ok = step("unsend", lambda: self.unsend(alias))
+        state = self._state()
+        state["selftest"] = {"version": version, "ok": ok, "at": datetime.datetime.now().isoformat(timespec="seconds")}
+        self._save_state(state)
+        return {"ok": ok, "kakao_version": version, "room": room["title"], "steps": steps,
+                "note": "" if ok else "something failed; check the room for a leftover selftest message"}
 
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)

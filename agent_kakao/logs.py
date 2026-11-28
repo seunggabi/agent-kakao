@@ -144,6 +144,36 @@ def style(messages, me):
             "examples": mine[-8:]}
 
 
+def _ics_text(value):
+    return value.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+
+
+def to_ics(items, now=None):
+    """iCalendar text for todo items that have a due date. Timed items last an hour; date-only ones are all-day.
+    Times are floating (the calendar's own time zone), as the chat meant them."""
+    import hashlib
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//agent-kakao//todos//KO", "CALSCALE:GREGORIAN"]
+    for item in items:
+        due, m = item.get("due"), item["message"]
+        if not due:
+            continue
+        uid = hashlib.sha1(f"{item.get('room')}|{m.get('date')}|{m.get('time')}|{m['text']}".encode("utf-8")).hexdigest()
+        if "T" in due:
+            start = datetime.datetime.fromisoformat(due)
+            span = [f"DTSTART:{start:%Y%m%dT%H%M%S}", f"DTEND:{start + datetime.timedelta(hours=1):%Y%m%dT%H%M%S}"]
+        else:
+            day = datetime.date.fromisoformat(due)
+            span = [f"DTSTART;VALUE=DATE:{day:%Y%m%d}", f"DTEND;VALUE=DATE:{day + datetime.timedelta(days=1):%Y%m%d}"]
+        summary = m["text"].replace("\n", " ")[:60]
+        lines += ["BEGIN:VEVENT", f"UID:{uid}@agent-kakao", f"DTSTAMP:{now:%Y%m%dT%H%M%SZ}", *span,
+                  f"SUMMARY:{_ics_text(summary)}",
+                  "DESCRIPTION:" + _ics_text(f"{item.get('room')} / {m['sender']}: {m['text']}"),
+                  f"CATEGORIES:{','.join(item.get('kinds', []))}", "END:VEVENT"]
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(lines) + "\r\n"
+
+
 def stats(messages, when):
     by_sender, by_date, by_hour, undated = {}, {}, {h: 0 for h in range(24)}, 0
     for m in messages:

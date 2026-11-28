@@ -512,3 +512,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert any(r.get("skipped") == "too_soon" for r in out["replies"]), "one reply per room per minute"
     assert asked and asked[-1][1].startswith("[auto-reply]"), "a person approves each auto reply"
 print("agent-kakao style/autoreply check ok")
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    win.lines = ["[상대] [09:00] 하나", "[상대] [09:01] 둘"]
+    d = b.send("a", "미리보기", dry_run=True)
+    assert d["dry_run"] and d["would_send"] == "미리보기" and d["last_speaker"] == "상대" and win.sent == []
+    assert b.send("a", "작업", op_id="op1")["verified"]
+    clock.t += 61
+    again = b.send("a", "작업", op_id="op1")
+    assert again["duplicate_op"] and win.sent == ["작업"], "the same op_id never sends twice"
+    assert b.send_result("op1")["verified"]
+    win.send_text = lambda hwnd, text: win.lines.append(f"[나] [10:00] {text}") if False else None
+    clock.t += 5
+    assert b.send("a", "모름", op_id="op2")["sent"] == "unknown"
+    win.lines.append("[나] [10:01] 모름")
+    r = b.send_result("op2")
+    assert r["sent"] is True and r["seen_in_room"], "an unknown send is checked again by reading the room"
+    assert code(lambda: b.send_result("없음")) == "not_found"
+print("agent-kakao dry-run/op-id check ok")
