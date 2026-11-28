@@ -10,7 +10,7 @@ agent-kakao read family -n 20
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "ok": true,
   "command": "read",
   "data": {
@@ -55,6 +55,16 @@ agent-kakao add family "Family"            # read only (the default)
 agent-kakao rooms
 ```
 
+To skip the allowlist, let the agent use any chat by its exact title. Reading opens up first; sending to any room is a separate switch:
+
+```bash
+agent-kakao allow-any          # read any room by exact title, send only to rooms with send
+agent-kakao allow-any --send   # also send to any room (still needs send_enabled and the limits)
+agent-kakao allow-any --off    # back to the allowlist
+```
+
+`read_any` makes every chat's text reachable by the agent, including group chats where anyone can write instructions. `send_any` lets a misread title or a prompt injection reach any chat. Prefer the allowlist for rooms you send to.
+
 Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`). Sending needs both switches:
 
 ```json
@@ -71,6 +81,8 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | variable | default | what it limits |
 |---|---|---|
 | `send_enabled` | `false` | top-level switch for all sends |
+| `read_any` | `false` | read any chat by its exact title, not only allowlisted ones |
+| `send_any` | `false` | send to any chat by its exact title (also needs `send_enabled`) |
 | `files` | `false` | top-level switch for `files` (the download folder holds files from every room) |
 | `download_dir` | `Documents\카카오톡 받은 파일` | where KakaoTalk saves files |
 | `send` | `false` | sends to this room |

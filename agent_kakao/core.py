@@ -37,6 +37,7 @@ DEFAULTS = {
     "auto_open": True,
 }
 
+UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 URL_RE = re.compile(r"https?://\S+")
 KINDS = {
     "image": {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".bmp"},
@@ -490,10 +491,14 @@ class Bridge:
                 return source[key]
 
     def room(self, alias):
-        room = self.config().get("rooms", {}).get(alias)
-        if not room:
-            raise KakaoError("room_not_allowed", alias)
-        return room
+        """An allowlisted alias, or, with read_any/send_any on, any exact chat title."""
+        cfg = self.config()
+        room = cfg.get("rooms", {}).get(alias)
+        if room:
+            return room
+        if cfg.get("read_any") or cfg.get("send_any"):
+            return {"title": alias, "send": bool(cfg.get("send_any"))}
+        raise KakaoError("room_not_allowed", f"{alias}; add it, or turn on read_any")
 
     def hwnd(self, room):
         found = self.win.chat_windows().get(room["title"], [])
@@ -511,7 +516,7 @@ class Bridge:
                 for a, r in self.config().get("rooms", {}).items()]
 
     def _log(self, alias):
-        return self.data / f"{alias}.jsonl"
+        return self.data / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".jsonl")
 
     def _state_path(self):
         return self.data / "state.json"
@@ -671,6 +676,12 @@ class Bridge:
         cfg.setdefault("rooms", {})[alias] = room
         self._write_config(cfg)
         return room
+
+    def allow_any(self, read=True, send=False):
+        cfg = self.config()
+        cfg["read_any"], cfg["send_any"] = bool(read or send), bool(send)
+        self._write_config(cfg)
+        return {"read_any": cfg["read_any"], "send_any": cfg["send_any"], "send_enabled": bool(cfg.get("send_enabled"))}
 
     def remove_room(self, alias):
         cfg = self.config()

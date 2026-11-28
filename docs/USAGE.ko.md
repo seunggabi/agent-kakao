@@ -34,6 +34,22 @@ agent-kakao add family "가족"
 
 `--send`를 붙인 방만 전송할 수 있습니다. 붙이지 않으면 읽기 전용입니다. `agent-kakao rooms`로 목록을 봅니다.
 
+방을 하나씩 넣기 번거로우면 모든 방을 허용할 수 있습니다. 이때는 별칭 대신 채팅방 제목을 그대로 씁니다.
+
+```powershell
+agent-kakao allow-any
+```
+
+```powershell
+agent-kakao read "가족" -n 20
+```
+
+- `allow-any`: 모든 방 읽기를 허용합니다. 전송은 `--send`로 허용한 방만 됩니다.
+- `allow-any --send`: 모든 방에 전송까지 허용합니다. `send_enabled`와 한도는 그대로 적용됩니다.
+- `allow-any --off`: 허용 목록 방식으로 돌아갑니다.
+
+모든 방을 열면 단톡방에서 누가 쓴 지시문도 에이전트가 읽게 됩니다. 전송까지 열면 제목을 잘못 짚거나 메시지 속 지시에 속았을 때 엉뚱한 방으로 갈 수 있습니다. 보내는 방은 가능하면 허용 목록으로 관리합니다.
+
 ## 3. 설정 켜기
 
 설정 파일은 `%USERPROFILE%\.agent-kakao\config.json`입니다. 전송과 첨부 목록은 기본으로 꺼져 있습니다.
@@ -51,6 +67,7 @@ agent-kakao add family "가족"
 ```
 
 - `send_enabled`: 전체 전송 스위치입니다.
+- `read_any`, `send_any`: `allow-any` 명령이 켜는 값입니다.
 - `files`: 받은 파일 폴더 목록을 켭니다. 이 폴더에는 모든 방의 파일이 섞여 있어서 따로 켜야 합니다.
 - `approve`: 켜면 보낼 때마다 PC에 예/아니요 창이 뜹니다. 가족·업무 방처럼 실수하면 안 되는 방에 씁니다.
 - 나머지 변수(`max_chars`, `max_sends`, `reply_wait_s`, `keep_messages` 등)는 README의 표를 봅니다.

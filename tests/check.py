@@ -264,3 +264,18 @@ with tempfile.TemporaryDirectory() as tmp:
     b.config_path.write_text(json.dumps(cfg), "utf-8")
     assert code(lambda: b.files()) == "download_dir_missing"
 print("agent-kakao files check ok")
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    win.title = "아무 방"
+    assert code(lambda: b.read("아무 방")) == "room_not_allowed", "unlisted rooms stay closed by default"
+    assert b.allow_any() == {"read_any": True, "send_any": False, "send_enabled": True}
+    win.lines = ["[상대] [09:00] 안녕"]
+    assert b.read("아무 방")["new_count"] == 1, "read_any reads any exact title"
+    assert code(lambda: b.send("아무 방", "x")) == "send_disabled" and not win.sent, "read_any never sends"
+    b.allow_any(send=True)
+    assert b.send("아무 방", "보냄")["verified"], "send_any sends under the same limits"
+    b.allow_any(read=False, send=False)
+    assert code(lambda: b.read("아무 방")) == "room_not_allowed"
+    assert b._log('a/b:c*?"<>|').name == "a_b_c______.jsonl", "titles become safe file names"
+print("agent-kakao allow-any check ok")

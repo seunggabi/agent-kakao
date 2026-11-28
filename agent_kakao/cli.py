@@ -41,7 +41,7 @@ def status(bridge):
 
 # name: (help, MCP description or None for CLI-only, args, run). Changing the allowlist is CLI-only on purpose,
 # so an agent on MCP can't widen what it may read or send to.
-ALIAS = ("alias", {"type": "string"}, "room alias from the allowlist")
+ALIAS = ("alias", {"type": "string"}, "room alias from the allowlist, or an exact chat title when read_any is on")
 TEXT = ("text", {"type": "string"}, "message text; use --stdin to keep it out of process arguments")
 COMMANDS = {
     "status": ("platform, config path, send switch, open chat windows",
@@ -194,6 +194,9 @@ def parser():
     p = sub.add_parser("add", help="allow a room (exact window title); only the user should do this")
     p.add_argument("alias"), p.add_argument("title")
     p.add_argument("--send", action="store_true", help="also allow sending to this room (default: read only)")
+    p = sub.add_parser("allow-any", help="let any room be used by its exact title (read only unless --send)")
+    p.add_argument("--send", action="store_true", help="also allow sending to any room (still needs send_enabled)")
+    p.add_argument("--off", action="store_true", help="back to allowlisted rooms only")
     p = sub.add_parser("remove", help="remove a room from the allowlist")
     p.add_argument("alias")
     sub.add_parser("open-windows", help="titles of chat windows open right now")
@@ -216,6 +219,7 @@ def main(argv=None):
     run = {
         "add": lambda: bridge.add_room(args.alias, args.title, args.send),
         "remove": lambda: bridge.remove_room(args.alias),
+        "allow-any": lambda: bridge.allow_any(read=not args.off, send=args.send and not args.off),
         "open-windows": lambda: sorted(bridge.win.chat_windows()),
         "skills": lambda: skill(args.name) if args.action == "get" else skill_names(),
     }.get(args.cmd) or (lambda: COMMANDS[args.cmd][3](bridge, a))
