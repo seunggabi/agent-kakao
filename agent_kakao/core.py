@@ -867,11 +867,15 @@ class Win32:
             runs = [(ui.menu_box(width, height, px, c), c) for c in range(10, 20)]
             found, probe = max(((r, c) for r, c in runs if r), key=lambda rc: rc[0][1] - rc[0][0], default=(None, 0))
             if found and found[1] - found[0] >= 100:
-                break
+                left, right = ui.bright_run(width, px, found[0] + 3, probe)
+                # A menu has a border on its left and is ~110-130 px wide. Empty list space below the last row is
+                # white from the capture's left edge onwards, so it is never taken for a menu.
+                if left >= 3 and right - left < 250:
+                    break
+                found = None
         if not found or found[1] - found[0] < 100:
             # No menu is open, so no Escape: with nothing to close it hides KakaoTalk's main window.
             raise KakaoError("menu_not_found", "the chat list menu did not appear")
-        left, right = ui.bright_run(width, px, found[0] + 3, probe)
         rows = [(area[0] + left, area[1] + a, area[0] + right, area[1] + b) for a, b, _ in
                 ui.menu_rows(width, height, px, left, right, *found)]
         groups = ui.menu_groups([(r[1], r) for r in rows])
@@ -986,11 +990,13 @@ class Win32:
         if self.u.GetForegroundWindow() != main:
             raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; no chip was clicked")
         scr.click(m.left + (left + right) // 2, m.top + self.CHIP_Y)
-        time.sleep(0.7)
-        width, _, px = scr.grab(m.left, m.top + self.CHIP_Y, m.right, m.top + self.CHIP_Y + 1)
-        # A selected chip is near-black; its left padding shows it whatever the label and badge look like.
-        if not any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 3, left + 12)):
-            raise KakaoError("chips_not_found", "the filter chip did not turn on")
+        for _ in range(4):
+            time.sleep(0.4)
+            width, _, px = scr.grab(m.left, m.top + self.CHIP_Y, m.right, m.top + self.CHIP_Y + 1)
+            # A selected chip is near-black; its left padding shows it whatever the label and badge look like.
+            if any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 3, left + 12)):
+                return
+        raise KakaoError("chips_not_found", "the filter chip did not turn on")
 
     def channel_rooms(self, limit=5):
         """Open the 채널 filter, read the first rooms (opening marks them read) and switch back to 전체."""
@@ -1037,6 +1043,60 @@ class Win32:
                     pass
             scr.move(*cursor)
         return rooms
+
+    def unread_rooms(self, limit=8):
+        """Names of rooms in the 안읽음 filter, read from each row's rename dialog so no room is opened or marked read.
+        Channel rows have no rename item; they are counted, not named. Only right-clicks and the rename dialog are used."""
+        ui, scr = self._screen()
+        main, edit = self._search_first("")
+        cursor = scr.cursor()
+        rooms, channels, others = [], 0, 0
+        chip_set = False
+        try:
+            self._select_chip(main, lambda n: 1)  # 안읽음 is the second chip, after 전체
+            chip_set = True
+            lst_handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+            client = w.RECT()
+            self.u.GetClientRect(lst_handle, ctypes.byref(client))
+            for row in range(limit):
+                row_y = ROW_FIRST_Y + row * ROW_HEIGHT
+                if row_y >= client.bottom:
+                    break
+                self.u.SetForegroundWindow(main)
+                time.sleep(0.2)
+                try:
+                    layout, groups = self._list_menu(main, row_y)
+                except KakaoError as e:
+                    if e.code == "menu_not_found":
+                        break  # past the last row
+                    if e.code == "menu_unexpected":
+                        others += 1  # a special row (comment digest, ads); its menu was closed, nothing clicked
+                        continue
+                    raise
+                if layout["kind"] != "chat":
+                    scr.press(0x1B)  # the menu is open
+                    time.sleep(0.2)
+                    channels += 1
+                    continue
+                before = set(self._process_windows(main, CHAT_CLASS))
+                self._click_item(groups, layout["rename"])
+                dialog = next((h for h in self._process_windows(main, CHAT_CLASS) if h not in before), None)
+                box = next((k for k in self._children(dialog) if self._text(self.u.GetClassNameW, k) == "Edit"),
+                           None) if dialog else None
+                name = self._control_text(box) if box else None
+                if dialog:
+                    self.close_window(dialog)  # closing cancels the rename
+                    time.sleep(0.3)
+                if name:
+                    rooms.append({"title": name, "row": row})
+        finally:
+            if chip_set and self.u.IsWindowVisible(main) and self.u.GetForegroundWindow() == main:
+                try:
+                    self._select_chip(main, lambda n: 0)  # back to 전체
+                except KakaoError:
+                    pass
+            scr.move(*cursor)
+        return {"rooms": rooms, "channels": channels, "other_rows": others}
 
     def _open_row(self, main, row):
         """Double-click a chat-list row and return (title, hwnd) of the window it opened, or None."""
@@ -2021,6 +2081,15 @@ class Bridge:
             def confirm(kind):
                 return self.approve(room["title"], "[hide room] 대화 목록에서 이 방을 숨깁니다.")
         return {**self.win.list_action(room["title"], action, confirm), "note": "mute and pin toggle the current setting"}
+
+    def unread(self, limit=8):
+        """Rooms with unread messages, by name, without opening them. Feed the names to read, missed or room read."""
+        out = self.win.unread_rooms(max(1, min(limit, 15)))
+        allowed = {r["title"] for r in self.config().get("rooms", {}).values()}
+        any_title = bool(self.config().get("read_any") or self.config().get("send_any"))
+        for r in out["rooms"]:
+            r["readable"] = any_title or r["title"] in allowed
+        return {**out, "note": "nothing was opened or marked read; channel rooms are counted, not named"}
 
     def channels(self, limit=5):
         """Channel (business) rooms at the top of the 채널 filter, with how much of each looks like advertising."""

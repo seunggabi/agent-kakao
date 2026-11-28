@@ -14,7 +14,7 @@ agent-kakao read family -n 20
 
 ```json
 {
-  "version": "0.5.0",
+  "version": "0.6.0",
   "ok": true,
   "command": "read",
   "data": {
@@ -149,6 +149,11 @@ agent-kakao photo me                       # the newest photo through KakaoTalk'
 agent-kakao room me read                   # also mute, pin (toggles) and hide, from the chat list
 agent-kakao autoreply --rooms me --mention --hook "python reply.py"   # approval on by default
 agent-kakao doctor                         # health checks safe to paste in an issue
+agent-kakao unread                         # names of rooms with unread messages, without opening them
+agent-kakao todos --ics                    # also an .ics file for Google, Outlook or Apple calendars
+agent-kakao send me "hi" --dry-run         # room, last speaker and last 3 messages; nothing sent
+agent-kakao send me "hi" --op-id job-42    # the same id never sends twice; `send-result job-42` reports it
+agent-kakao selftest me                    # send, read, edit and delete one message to check this KakaoTalk version
 agent-kakao edit me "fixed text"        # change the message agent-kakao just sent
 agent-kakao unsend me --everyone       # delete it for everyone (KakaoTalk allows about 5 minutes)
 agent-kakao files --kind audio -n 5    # files KakaoTalk saved: path, kind, size, time
