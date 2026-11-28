@@ -89,6 +89,46 @@ def parse(raw):
     return messages
 
 
+DAY_RE = re.compile(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일")
+CLOCK_RE = re.compile(r"(오전|오후|AM|PM)?\s*(\d{1,2}):(\d{2})")
+AD_MARK = "(광고)"  # Korean law makes advertising messages start with this mark
+
+
+def when(message):
+    """The message's local datetime, or None when the copy did not include its date line."""
+    import datetime
+    day, clock = DAY_RE.search(message.get("date", "")), CLOCK_RE.search(message.get("time", ""))
+    if not day or not clock:
+        return None
+    hour = int(clock[2]) % 12 + (12 if clock[1] in ("오후", "PM") else 0) if clock[1] else int(clock[2])
+    return datetime.datetime(int(day[1]), int(day[2]), int(day[3]), hour, int(clock[3]))
+
+
+def search_messages(messages, query, context=2):
+    """Messages containing query (case-insensitive), each with a few messages around it."""
+    q = query.casefold()
+    hits = []
+    for i, m in enumerate(messages):
+        if q in m["text"].casefold() or q in m["sender"].casefold():
+            hits.append({"index": i, "message": m, "before": messages[max(0, i - context):i],
+                         "after": messages[i + 1:i + 1 + context]})
+    return hits
+
+
+def overview(messages, keywords=()):
+    """Counts an agent needs before it summarizes a room: who wrote, links, keyword hits, advertising."""
+    senders = {}
+    for m in messages:
+        senders[m["sender"]] = senders.get(m["sender"], 0) + 1
+    links = [u for m in messages for u in URL_RE.findall(m["text"])]
+    ads = sum(1 for m in messages if m["text"].lstrip().startswith(AD_MARK))
+    hits = {k: sum(1 for m in messages if k.casefold() in m["text"].casefold()) for k in keywords}
+    return {"messages": len(messages), "senders": dict(sorted(senders.items(), key=lambda kv: -kv[1])[:10]),
+            "links": links[-20:], "keyword_hits": {k: n for k, n in hits.items() if n},
+            "advertising": bool(messages) and ads / len(messages) >= 0.5, "ad_messages": ads,
+            "last": messages[-1] if messages else None}
+
+
 def new_since(saved, current):
     """Return messages after the saved tail. A copy can start earlier or later than saved, and short messages repeat."""
     if current[:len(saved)] == saved:
@@ -98,6 +138,12 @@ def new_since(saved, current):
         for i in range(len(current) - size, -1, -1):
             if current[i:i + size] == tail:
                 return current[i + size:]
+    # The tail was edited or deleted since the last read. Anchor on an older saved message that is still there,
+    # so the whole copy is not appended again.
+    for k in range(len(saved) - 2, max(-1, len(saved) - 50), -1):
+        for i in range(len(current) - 1, -1, -1):
+            if current[i] == saved[k]:
+                return [m for m in current[i + 1:] if m not in saved[k + 1:]]
     return current
 
 
@@ -1016,6 +1062,71 @@ class Bridge:
         state["unconfirmed"] = 0
         self._save_state(state)
         return {"unconfirmed_before": was}
+
+    def _aliases(self, aliases=None, open_only=True):
+        """Rooms to read: the ones named, else allowlisted rooms whose windows are open (opening marks messages read).
+        With read_any, every open chat window counts too."""
+        cfg = self.config()
+        if aliases:
+            return list(aliases)
+        open_titles = set(self.win.chat_windows())
+        rooms = cfg.get("rooms", {})
+        chosen = [a for a, r in rooms.items() if not open_only or r["title"] in open_titles]
+        if cfg.get("read_any") or cfg.get("send_any"):
+            listed = {r["title"] for r in rooms.values()}
+            chosen += sorted(t for t in open_titles if t not in listed)
+        return chosen
+
+    def recent(self, minutes=60, aliases=None, open_rooms=False, limit=50):
+        """Messages from the last N minutes in several rooms. Closed rooms are skipped unless open_rooms is set."""
+        import datetime
+        since = datetime.datetime.now() - datetime.timedelta(minutes=minutes)
+        out, errors = {}, {}
+        for alias in self._aliases(aliases, open_only=not open_rooms):
+            try:
+                self.sync(alias)
+            except KakaoError as e:
+                errors[alias] = e.code
+                continue
+            fresh = [m for m in self.current if (t := when(m)) is not None and t >= since]
+            out[alias] = fresh[-limit:]
+        return {"untrusted": True, "since": since.isoformat(timespec="minutes"), "rooms": out, "errors": errors}
+
+    def search(self, query, alias=None, context=2, limit=30):
+        """Search saved logs (no KakaoTalk access). Run history first for a room's older messages."""
+        if not query.strip():
+            raise KakaoError("empty_text", "give a search term")
+        logs = [self._log(alias)] if alias else sorted(self.data.glob("*.jsonl"))
+        results = []
+        for path in logs:
+            name = path.stem
+            if not path.exists():
+                raise KakaoError("no_log", f"no log for {alias}; run read or history first")
+            messages = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+            results += [{"room": name, **hit} for hit in search_messages(messages, query, context)]
+        return {"untrusted": True, "query": query, "total": len(results), "hits": results[-limit:]}
+
+    def digest(self, minutes=None, refresh=True):
+        """Per-room overview for an agent to summarize: counts, senders, links, keyword hits, advertising flag.
+        Reads open allowlisted rooms first when refresh is set; closed rooms come from their logs."""
+        import datetime
+        keywords = self.config().get("keywords", [])
+        since = datetime.datetime.now() - datetime.timedelta(minutes=minutes) if minutes else None
+        rooms, errors = {}, {}
+        if refresh:
+            for alias in self._aliases():
+                try:
+                    self.sync(alias)
+                except KakaoError as e:
+                    errors[alias] = e.code
+        for path in sorted(self.data.glob("*.jsonl")):
+            messages = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+            if since:
+                messages = [m for m in messages if (t := when(m)) is not None and t >= since]
+            if messages:
+                rooms[path.stem] = overview(messages, keywords)
+        return {"untrusted": True, "since": since.isoformat(timespec="minutes") if since else None,
+                "rooms": rooms, "errors": errors}
 
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)

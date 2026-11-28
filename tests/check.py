@@ -350,3 +350,35 @@ with tempfile.TemporaryDirectory() as tmp:
     with b.lock():
         pass
 print("agent-kakao safety check ok")
+
+from agent_kakao.core import overview, search_messages, when  # noqa: E402
+
+assert when({"date": "2026년 11월 29일", "time": "오후 2:01"}).hour == 14
+assert when({"date": "2026년 11월 29일", "time": "오전 12:05"}).hour == 0
+assert when({"date": "2026년 11월 29일", "time": "14:03"}).minute == 3
+assert when({"date": "", "time": "14:03"}) is None, "no date line in the copy: unknown"
+log = [{"date": "", "time": "", "sender": s, "text": t} for s, t in
+       [("갑", "안녕"), ("을", "회의 3시 https://a.b/c"), ("갑", "네"), ("을", "(광고) 할인")]]
+hits = search_messages(log, "회의", context=1)
+assert len(hits) == 1 and hits[0]["before"][0]["text"] == "안녕" and hits[0]["after"][0]["text"] == "네"
+o = overview(log, ["회의", "없음"])
+assert o["senders"] == {"갑": 2, "을": 2} and o["links"] == ["https://a.b/c"] and o["keyword_hits"] == {"회의": 1}
+assert o["ad_messages"] == 1 and o["advertising"] is False
+assert overview([{"sender": "채널", "text": "(광고) 세일"}] * 3)["advertising"] is True
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    win.lines = ["2026년 11월 29일 일요일", "[상대] [오후 2:01] 회의 자료"]
+    b.read("a")
+    assert b.search("회의")["total"] == 1 and b.search("회의", alias="a")["hits"][0]["room"] == "a"
+    assert code(lambda: b.search("x", alias="없음")) == "no_log"
+    d = b.digest(refresh=False)
+    assert d["rooms"]["a"]["messages"] == 1
+print("agent-kakao recent/search/digest check ok")
+
+m = [{"text": str(i), "sender": "x"} for i in range(6)]
+edited = m[:5] + [{"text": "5 edited", "sender": "x"}]
+assert new_since(m, edited) == [{"text": "5 edited", "sender": "x"}], "an edited tail adds only the new version"
+assert new_since(m, m[:5]) == [], "a deleted tail adds nothing"
+assert new_since(m, m[:5] + [{"text": "6", "sender": "x"}]) == [{"text": "6", "sender": "x"}]
+print("agent-kakao log cursor check ok")
