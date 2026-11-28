@@ -1,0 +1,183 @@
+"""Screen-level helpers for actions KakaoTalk only offers in its right-click menu (edit, delete).
+
+The chat list is drawn by KakaoTalk itself, so bubbles and menu items are not in the accessibility tree.
+These helpers read pixels and press the real mouse. ponytail: tuned for the default light theme at 100% scale.
+"""
+import ctypes
+import struct
+import time
+from ctypes import wintypes as w
+
+
+
+class Screen:
+    def __init__(self):
+        self.u = u = ctypes.WinDLL("user32", use_last_error=True)
+        self.g = g = ctypes.WinDLL("gdi32", use_last_error=True)
+        u.GetDC.restype = w.HDC
+        u.GetDC.argtypes = [w.HWND]
+        u.ReleaseDC.argtypes = [w.HWND, w.HDC]
+        u.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+        u.GetCursorPos.argtypes = [ctypes.POINTER(w.POINT)]
+        g.CreateCompatibleDC.restype = w.HDC
+        g.CreateCompatibleDC.argtypes = [w.HDC]
+        g.CreateCompatibleBitmap.restype = w.HBITMAP
+        g.CreateCompatibleBitmap.argtypes = [w.HDC, ctypes.c_int, ctypes.c_int]
+        g.SelectObject.restype = w.HGDIOBJ
+        g.SelectObject.argtypes = [w.HDC, w.HGDIOBJ]
+        g.StretchBlt.argtypes = [w.HDC] + [ctypes.c_int] * 4 + [w.HDC] + [ctypes.c_int] * 4 + [w.DWORD]
+        g.SetStretchBltMode.argtypes = [w.HDC, ctypes.c_int]
+        g.GetDIBits.argtypes = [w.HDC, w.HBITMAP, w.UINT, w.UINT, ctypes.c_void_p, ctypes.c_void_p, w.UINT]
+        g.DeleteObject.argtypes = [w.HGDIOBJ]
+        g.DeleteDC.argtypes = [w.HDC]
+
+    def grab(self, left, top, right, bottom, scale=1):
+        """Return (width, height, BGRA bytes top-down) of a screen rectangle, optionally enlarged."""
+        width, height = (right - left) * scale, (bottom - top) * scale
+        screen = self.u.GetDC(None)
+        mem = self.g.CreateCompatibleDC(screen)
+        bmp = self.g.CreateCompatibleBitmap(screen, width, height)
+        old = self.g.SelectObject(mem, bmp)
+        try:
+            self.g.SetStretchBltMode(mem, 3)  # COLORONCOLOR keeps glyph edges sharp
+            self.g.StretchBlt(mem, 0, 0, width, height, screen, left, top, right - left, bottom - top, 0x00CC0020)
+            header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+            info = ctypes.create_string_buffer(header + b"\0" * 16)
+            pixels = ctypes.create_string_buffer(width * height * 4)
+            self.g.GetDIBits(mem, bmp, 0, height, pixels, info, 0)
+            return width, height, pixels.raw
+        finally:
+            self.g.SelectObject(mem, old)
+            self.g.DeleteObject(bmp)
+            self.g.DeleteDC(mem)
+            self.u.ReleaseDC(None, screen)
+
+    def cursor(self):
+        saved = w.POINT()
+        self.u.GetCursorPos(ctypes.byref(saved))
+        return saved.x, saved.y
+
+    def move(self, x, y):
+        self.u.SetCursorPos(x, y)
+
+    def click(self, x, y, right=False):
+        """Press the real mouse at a screen point. The cursor stays there: moving it away closes a submenu,
+        so callers put it back once their whole action is done."""
+        down, up = (0x0008, 0x0010) if right else (0x0002, 0x0004)
+        self.u.SetCursorPos(x, y)
+        time.sleep(0.05)
+        self.u.mouse_event(down, 0, 0, 0, 0)
+        time.sleep(0.05)
+        self.u.mouse_event(up, 0, 0, 0, 0)
+        time.sleep(0.05)
+
+    def press(self, key):
+        self.u.keybd_event(key, 0, 0, 0)
+        time.sleep(0.03)
+        self.u.keybd_event(key, 0, 2, 0)
+
+
+def is_own_bubble(b, g, r):
+    """KakaoTalk's own-message yellow (254, 229, 0), or its darker tone while selected (172, 156, 4).
+    ponytail: default theme only. Another theme fails as bubble_not_found; add its color here."""
+    return r > 150 and g > 120 and b < 50 and r >= g
+
+
+def last_own_bubble(width, height, bgra, min_x):
+    """Find the lowest own-message bubble in a capture of the chat list.
+
+    Returns (left, top, right, bottom) in capture pixels, or None. A bubble is a run of rows that hold a
+    wide stretch of bubble color right of min_x; the lowest such run is the last message on screen.
+    """
+    def row_span(y):
+        xs = [x for x in range(min_x, width) if is_own_bubble(*bgra[(y * width + x) * 4:(y * width + x) * 4 + 3])]
+        return (xs[0], xs[-1]) if len(xs) >= 20 else None
+
+    bottom = None
+    for y in range(height - 1, -1, -1):
+        span = row_span(y)
+        if span and bottom is None:
+            bottom, left, right = y, *span
+        elif span:
+            left, right = min(left, span[0]), max(right, span[1])
+        elif bottom is not None:
+            return left, y + 1, right, bottom
+    return None
+
+
+def bright(px):
+    return min(px) >= 215
+
+
+def dark(px):
+    return max(px) < 150
+
+
+def pixel(bgra, width, x, y):
+    i = (y * width + x) * 4
+    return bgra[i:i + 3]
+
+
+def menu_box(width, height, bgra, x):
+    """The popup menu's top and bottom in a capture: the bright vertical run through column x that is tallest."""
+    best, start = None, None
+    for y in range(height + 1):
+        on = y < height and bright(pixel(bgra, width, x, y))
+        if on and start is None:
+            start = y
+        elif not on and start is not None:
+            if best is None or y - start > best[1] - best[0]:
+                best = (start, y)
+            start = None
+    return best
+
+
+def menu_rows(width, height, bgra, left, right, top, bottom):
+    """Item bands inside a menu: runs of rows holding dark text pixels. Each band is (top, bottom, has_arrow),
+    where has_arrow marks the submenu chevron at the right edge."""
+    lines = [y for y in range(top, bottom) if any(dark(pixel(bgra, width, x, y)) for x in range(left + 4, right - 4))]
+    bands = []
+    for y in lines:
+        if bands and y - bands[-1][1] <= 4:  # Korean glyphs have blank rows inside; keep one band per item
+            bands[-1][1] = y + 1
+        else:
+            bands.append([y, y + 1])
+    rows = []
+    for start, end in bands:
+        columns = sorted({x for x in range(left + 4, right - 4) for y in range(start, end) if dark(pixel(bgra, width, x, y))})
+        clusters = [[columns[0], columns[0]]]
+        for x in columns[1:]:
+            if x - clusters[-1][1] > 6:
+                clusters.append([x, x])
+            else:
+                clusters[-1][1] = x
+        last = clusters[-1]
+        # The chevron is a narrow mark set apart near the right edge; a glyph is wider.
+        arrow = len(clusters) > 1 and last[1] - last[0] <= 6 and last[0] > right - 30
+        rows.append((start, end, arrow))
+    return rows
+
+
+def text_width(width, bgra, left, right, top, bottom):
+    xs = [x for x in range(left, right) for y in range(top, bottom) if dark(pixel(bgra, width, x, y))]
+    return (max(xs) - min(xs)) if xs else 0
+
+
+def bright_run(width, bgra, y, x):
+    """Left and right ends of the bright horizontal run through (x, y)."""
+    left = right = x
+    while left > 0 and bright(pixel(bgra, width, left - 1, y)):
+        left -= 1
+    while right < width - 1 and bright(pixel(bgra, width, right + 1, y)):
+        right += 1
+    return left, right
+
+
+def bright_column(height, width, bgra, x, y):
+    """Top and bottom ends of the bright vertical run through (x, y)."""
+    top = bottom = y
+    while top > 0 and bright(pixel(bgra, width, x, top - 1)):
+        top -= 1
+    while bottom < height - 1 and bright(pixel(bgra, width, x, bottom + 1)):
+        bottom += 1
+    return top, bottom + 1

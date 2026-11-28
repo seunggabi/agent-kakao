@@ -97,6 +97,14 @@ agent-kakao ask me "내일 몇 시?" --timeout 120
 ```
 
 ```powershell
+agent-kakao edit me "회의 7시로 변경"
+```
+
+```powershell
+agent-kakao unsend me --everyone
+```
+
+```powershell
 agent-kakao files --kind audio -n 5
 ```
 
@@ -104,6 +112,8 @@ agent-kakao files --kind audio -n 5
 - `history`: 위로 스크롤해 과거 대화 전체를 로그 파일에 저장합니다. 오래 걸립니다.
 - `send`: 한 건을 보내고, 실제로 올라갔는지 다시 읽어 확인합니다.
 - `ask`: 보내고 상대 답장을 기다립니다. `wait`는 보내지 않고 기다리기만 합니다.
+- `edit`: agent-kakao가 방금 보낸 메시지를 고칩니다(카톡은 약 24시간까지 허용).
+- `unsend`: agent-kakao가 방금 보낸 메시지를 지웁니다. `--everyone`을 붙이면 모두에게서 지웁니다(카톡은 약 5분까지 허용). 붙이지 않으면 이 PC에서만 지웁니다.
 - `files`: 카톡이 저장한 파일(`문서\카카오톡 받은 파일`)을 최신순으로 보여줍니다. 종류는 image, audio, video, document, other입니다.
 
 PowerShell에서 `@`로 시작하는 값은 따옴표로 감쌉니다.
@@ -136,7 +146,7 @@ MCP를 지원하는 클라이언트 설정에 넣습니다. Claude Code는 `~/.c
 { "mcpServers": { "agent-kakao": { "command": "agent-kakao", "args": ["mcp"] } } }
 ```
 
-도구는 `kakao_status`, `kakao_rooms`, `kakao_read`, `kakao_history`, `kakao_send`, `kakao_ask`, `kakao_wait`, `kakao_files`, `kakao_skills`입니다. 방 추가·삭제는 MCP에 없습니다. 에이전트가 허용 목록을 스스로 넓히지 못하게 하려는 것입니다.
+도구는 `kakao_status`, `kakao_rooms`, `kakao_read`, `kakao_history`, `kakao_send`, `kakao_ask`, `kakao_wait`, `kakao_edit`, `kakao_unsend`, `kakao_files`, `kakao_skills`입니다. 방 추가·삭제는 MCP에 없습니다. 에이전트가 허용 목록을 스스로 넓히지 못하게 하려는 것입니다.
 
 ## 6. 사진·파일·음성
 
@@ -163,6 +173,9 @@ MCP를 지원하는 클라이언트 설정에 넣습니다. Claude Code는 `~/.c
 `sent: "unknown"`이 나오면 다시 보내지 말고 카톡 창을 직접 확인합니다. 이미 갔을 수 있습니다.
 
 ## 8. 주의
+
+- 수정·삭제는 방의 마지막 메시지가 agent-kakao가 마지막으로 보낸(또는 고친) 메시지일 때만 됩니다. 직접 쓴 메시지는 나와의 채팅에서도 건드리지 않습니다.
+- 수정·삭제는 카톡 우클릭 메뉴로만 할 수 있어서, 말풍선과 메뉴 위치를 화면에서 찾고 실제 마우스를 약 2초 씁니다. 기본 밝은 테마, 디스플레이 배율 100%에 맞춰져 있습니다. 그동안 마우스를 움직이지 않습니다.
 
 - 보낼 때 약 0.5초 동안 키보드 포커스를 가져갑니다. 그동안 타자를 치면 멈춥니다.
 - 방을 열면 메시지가 읽음 처리됩니다.

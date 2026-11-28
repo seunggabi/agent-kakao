@@ -453,6 +453,175 @@ class Win32:
                 self.u.SetForegroundWindow(previous_window)
 
 
+    # --- right-click actions on the last own bubble (edit, delete). These use the real mouse. ---
+
+    def _screen(self):
+        from . import ui  # Windows-only GDI helpers, loaded on first use
+        if not hasattr(self, "_ui"):
+            self._ui, self._scr = ui, ui.Screen()
+        return self._ui, self._scr
+
+    def _rect(self, hwnd):
+        rect = w.RECT()
+        self.u.GetWindowRect(hwnd, ctypes.byref(rect))
+        return rect
+
+    def _escape(self):
+        """Leave edit mode. With nothing open, Escape closes the chat window, which is harmless."""
+        ui, scr = self._screen()
+        scr.press(0x1B)
+        time.sleep(0.15)
+
+    def _dismiss(self, hwnd):
+        """Close any open menu or submenu by clicking the chat background, which never closes the window."""
+        ui, scr = self._screen()
+        # The left side of the row our bubble sits on is plain background; the top of the list may hold a notice.
+        scr.click(*self._background)
+        time.sleep(0.2)
+
+    def _open_bubble_menu(self, hwnd):
+        """Right-click the lowest own bubble and return the menu's item rows in screen coordinates."""
+        ui, scr = self._screen()
+        if not self._focus(hwnd, self._child(hwnd, EDIT_CLASS)):
+            raise KakaoError("focus_failed", "could not bring the chat window forward")
+        lst = self._rect(self._child(hwnd, LIST_CLASS))
+        width, height, px = scr.grab(lst.left, lst.top, lst.right, lst.bottom)
+        box = ui.last_own_bubble(width, height, px, width // 3)
+        if not box:
+            raise KakaoError("bubble_not_found", "no own message bubble visible at the bottom of the chat")
+        left, top, right, bottom = box
+        x, y = lst.left + (left + right) // 2, lst.top + (top + bottom) // 2
+        self._background = (lst.left + 40, y)
+        scr.click(*self._background)  # clears the selection a read leaves, which changes the menu
+        time.sleep(0.2)
+        scr.click(x, y, right=True)
+        time.sleep(0.5)
+        area = (x - 10, y - 500, x + 320, y + 500)
+        width, height, px = scr.grab(*area)
+        # The menu's left edge lands a few pixels either side of the click; text starts about 12px in.
+        runs = [(ui.menu_box(width, height, px, c), c) for c in range(10, 20)]
+        found, probe = max(((r, c) for r, c in runs if r), key=lambda rc: rc[0][1] - rc[0][0], default=(None, 0))
+        if not found or found[1] - found[0] < 100:
+            self._dismiss(hwnd)
+            raise KakaoError("menu_not_found", "the right-click menu did not appear")
+        mtop, mbottom = found
+        mleft, mright = ui.bright_run(width, px, mtop + 3, probe)
+        rows = ui.menu_rows(width, height, px, mleft, mright, mtop, mbottom)
+        to_screen = [(area[0] + mleft, area[1] + a, area[0] + mright, area[1] + b, arrow) for a, b, arrow in rows]
+        return to_screen
+
+    def _menu_delete_index(self, hwnd, rows):
+        arrows = [i for i, r in enumerate(rows) if r[4]]
+        if len(arrows) != 1:
+            self._dismiss(hwnd)
+            raise KakaoError("menu_unexpected", f"expected one submenu item (delete), found {len(arrows)}")
+        return arrows[0]
+
+    def edit_last(self, hwnd, original, text):
+        """Edit the lowest own bubble. Before typing, the input box must hold exactly the original text."""
+        ui, scr = self._screen()
+        edit = self.check_input(hwnd)
+        self._guard_clipboard()
+        previous_clip, previous_window, cursor = self._get_clip(), self.u.GetForegroundWindow(), scr.cursor()
+        entered = False
+        try:
+            rows = self._open_bubble_menu(hwnd)
+            i = self._menu_delete_index(hwnd, rows)
+            if i == 0 or rows[i][1] - rows[i - 1][1] > 30:
+                self._dismiss(hwnd)
+                raise KakaoError("menu_unexpected", "no edit item right above delete; the message may be too old to edit")
+            left, top, right, bottom, _ = rows[i - 1]
+            scr.click(left + 30, (top + bottom) // 2)
+            time.sleep(0.6)
+            if self._input_text(edit) != original:
+                scr.press(self.VK_RETURN)  # the first edit shows a notice; Enter closes it
+                time.sleep(0.6)
+            if self._input_text(edit) != original:
+                self._escape()
+                raise KakaoError("edit_unverified", "the input box did not show the original message; nothing changed")
+            self._set_clip(text)
+            if not self._focus(hwnd, edit):
+                self._escape()
+                raise KakaoError("focus_failed", "lost focus before typing; nothing changed")
+            self.u.keybd_event(self.VK_CONTROL, 0, 0, 0)
+            self._tap(ord("A"))
+            self._tap(ord("V"))
+            self.u.keybd_event(self.VK_CONTROL, 0, 2, 0)
+            time.sleep(0.25)
+            if self._input_text(edit) != text or self.u.GetForegroundWindow() != hwnd:
+                self._escape()
+                raise KakaoError("paste_mismatch", "the input box did not match the new text; Enter was not pressed")
+            self._tap(self.VK_RETURN)
+            entered = True
+            time.sleep(0.3)
+        finally:
+            try:
+                self._set_clip(previous_clip)
+            except KakaoError:
+                if not entered:
+                    raise
+            scr.move(*cursor)
+            if previous_window and previous_window != hwnd:
+                self.u.SetForegroundWindow(previous_window)
+
+    def unsend_last(self, hwnd, everyone):
+        """Delete the lowest own bubble, for everyone or only on this PC."""
+        ui, scr = self._screen()
+        self.check_input(hwnd)
+        previous_window, cursor = self.u.GetForegroundWindow(), scr.cursor()
+        try:
+            rows = self._open_bubble_menu(hwnd)
+            left, top, right, bottom, _ = rows[self._menu_delete_index(hwnd, rows)]
+            # Hovering opens the submenu; a click can land after the hover and close it again.
+            # The submenu opens to the right of the delete row. Its items differ only by length:
+            # "delete for everyone" is longer than "delete only for me", and it exists only within a few minutes.
+            area = (right - 5, top - 200, right + 360, bottom + 200)
+            row_y = (top + bottom) // 2 - area[1]
+            for attempt in range(4):
+                scr.move(left + 30 + attempt * 6, (top + bottom) // 2)  # a small move re-triggers the hover
+                time.sleep(0.6)
+                width, height, px = scr.grab(*area)
+                if ui.bright(ui.pixel(px, width, 30, row_y - 8)):
+                    break
+            # The submenu's top padding sits a few pixels above the delete row's middle.
+            sleft, sright = ui.bright_run(width, px, row_y - 8, 30)
+            found = ui.bright_column(height, width, px, sleft + 3, row_y - 8)
+            if not ui.bright(ui.pixel(px, width, 30, row_y - 8)) or sright - sleft < 60 or found[1] - found[0] < 20:
+                self._dismiss(hwnd)
+                raise KakaoError("menu_not_found", "the delete submenu did not appear")
+            items = [(a, b, ui.text_width(width, px, sleft + 4, sright - 4, a, b))
+                     for a, b, _ in ui.menu_rows(width, height, px, sleft, sright, *found)]
+            # Guards against reading the main menu as the submenu: the submenu touches the delete row's right edge,
+            # holds one or two items, and each says "delete ... for ..." (long), where main items are a word or two.
+            if sleft > 12 or not 1 <= len(items) <= 2 or min(w for _, _, w in items) < 60:
+                self._dismiss(hwnd)
+                raise KakaoError("menu_not_found", "the delete submenu did not look right; nothing clicked")
+            if everyone and len(items) < 2:
+                self._dismiss(hwnd)
+                raise KakaoError("unsend_unavailable", "delete for everyone is not offered (too old, or your own chat)")
+            a, b, _ = max(items, key=lambda r: r[2]) if everyone else min(items, key=lambda r: r[2])
+            scr.click(area[0] + sleft + 30, area[1] + (a + b) // 2)
+            time.sleep(0.6)
+            # Selection mode: the bubble is already ticked. Its confirm button is the yellow one at the bottom right.
+            win = self._rect(hwnd)
+            width, height, px = scr.grab(win.left, win.bottom - 70, win.right, win.bottom)
+            yellow = [(x, y) for y in range(0, height, 2) for x in range(width // 2, width, 2)
+                      if ui.is_own_bubble(*ui.pixel(px, width, x, y))]
+            if len(yellow) < 30:
+                self._dismiss(hwnd)
+                raise KakaoError("menu_unexpected", "no confirm button in selection mode; nothing deleted")
+            cx = sum(x for x, _ in yellow) // len(yellow)
+            cy = sum(y for _, y in yellow) // len(yellow)
+            scr.click(win.left + cx, win.bottom - 70 + cy)
+            time.sleep(0.6)
+            scr.press(self.VK_RETURN)  # the final dialog's default button is confirm
+            time.sleep(0.6)
+        finally:
+            scr.move(*cursor)
+            if previous_window and previous_window != hwnd:
+                self.u.SetForegroundWindow(previous_window)
+
+
 def approve_dialog(title, text):
     """Ask the person at this PC when a room sets approve. Nothing here may click it."""
     MB_YESNO, MB_ICONQUESTION, MB_DEFBUTTON2 = 0x4, 0x20, 0x100
@@ -618,6 +787,7 @@ class Bridge:
             mine = [m for m in fresh if m["text"] == text and me in (None, m["sender"])]
             if mine:
                 room_state["me"] = mine[-1]["sender"]
+                room_state["last_text"] = text  # edit and unsend only touch what agent-kakao sent
                 self._save_state(state)
                 return {"sent": True, "verified": True}
         return {"sent": "unknown", "verified": False, "note": "could not confirm the send. Do not retry; check the window"}
@@ -649,6 +819,72 @@ class Bridge:
         except KakaoError as e:
             # The message is out; report the wait failure without making the call look retryable.
             return {**sent, "untrusted": True, "replied": False, "messages": [], "wait_error": e.code}
+
+    def _last_own(self, alias, room):
+        """The last message in the room, which must be ours, plus the send gates editing and deleting share."""
+        if not self.config().get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "editing and deleting need the same switches as sending")
+        self.sync(alias)
+        me = self._state()["rooms"].get(alias, {}).get("me")
+        current = self.current
+        if not me:
+            raise KakaoError("not_own_message", "send one message to this room with agent-kakao first, so it knows your name")
+        if not current or current[-1]["sender"] != me:
+            raise KakaoError("not_own_message", "the last message in the room is not yours; only your last message can change")
+        # In your own chat, or after you type by hand, the last "own" message can be one you wrote yourself.
+        # Only the message agent-kakao sent last may change.
+        if current[-1]["text"] != self._state()["rooms"].get(alias, {}).get("last_text"):
+            raise KakaoError("not_agent_message", "the last message is not the one agent-kakao sent; it is left alone")
+        return current[-1]
+
+    def _remember_last(self, alias, text):
+        state = self._state()
+        state["rooms"].setdefault(alias, {})["last_text"] = text
+        self._save_state(state)
+
+    def edit(self, alias, text):
+        room = self.room(alias)
+        text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not text:
+            raise KakaoError("empty_text")
+        limit = self.var(room, "max_chars")
+        if len(text) > limit:
+            raise KakaoError("too_long", f"{len(text)} characters, limit {limit}")
+        last = self._last_own(alias, room)
+        if last["text"] == text:
+            return {"edited": False, "note": "the message already says this"}
+        if self.var(room, "approve") and not self.approve(room["title"], f"[edit] {last['text']}\n->\n{text}"):
+            raise KakaoError("not_approved")
+        self.win.edit_last(self.hwnd(room), last["text"], text)
+        for _ in range(5):
+            self.sleep(0.4)
+            try:
+                self.sync(alias)
+            except KakaoError:
+                continue
+            if self.current and self.current[-1]["text"] == text:
+                self._remember_last(alias, text)
+                return {"edited": True, "verified": True, "before": last["text"]}
+        return {"edited": "unknown", "verified": False, "note": "could not confirm the edit. Do not retry; check the window"}
+
+    def unsend(self, alias, everyone=False):
+        room = self.room(alias)
+        last = self._last_own(alias, room)
+        if self.var(room, "approve") and not self.approve(room["title"], f"[delete{' for everyone' if everyone else ''}] {last['text']}"):
+            raise KakaoError("not_approved")
+        count = len(self.current)
+        self.win.unsend_last(self.hwnd(room), everyone)
+        for _ in range(5):
+            self.sleep(0.4)
+            try:
+                self.sync(alias)
+            except KakaoError:
+                continue
+            gone = len(self.current) < count or self.current[-1]["text"] != last["text"]
+            if gone:
+                self._remember_last(alias, None)
+                return {"deleted": True, "verified": True, "everyone": everyone, "text": last["text"]}
+        return {"deleted": "unknown", "verified": False, "note": "could not confirm the delete. Do not retry; check the window"}
 
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)

@@ -10,7 +10,7 @@ agent-kakao read family -n 20
 
 ```json
 {
-  "version": "0.2.0",
+  "version": "0.3.0",
   "ok": true,
   "command": "read",
   "data": {
@@ -108,6 +108,8 @@ agent-kakao send me "hello"
 echo "hello" | agent-kakao send me --stdin
 agent-kakao ask me "question" --timeout 60 # send, then wait for a reply
 agent-kakao wait me
+agent-kakao edit me "fixed text"        # change the message agent-kakao just sent
+agent-kakao unsend me --everyone       # delete it for everyone (KakaoTalk allows about 5 minutes)
 agent-kakao files --kind audio -n 5    # files KakaoTalk saved: path, kind, size, time
 agent-kakao skills get kakao               # the agent guide
 ```
@@ -130,7 +132,7 @@ Use `agent-kakao` for KakaoTalk. Before the first use, run `agent-kakao skills g
 
 ### MCP
 
-`agent-kakao mcp` serves `kakao_status`, `kakao_rooms`, `kakao_read`, `kakao_history`, `kakao_send`, `kakao_ask`, `kakao_wait`, `kakao_files` and `kakao_skills` over stdio. Each returns the same envelope as the CLI.
+`agent-kakao mcp` serves `kakao_status`, `kakao_rooms`, `kakao_read`, `kakao_history`, `kakao_send`, `kakao_ask`, `kakao_wait`, `kakao_edit`, `kakao_unsend`, `kakao_files` and `kakao_skills` over stdio. Each returns the same envelope as the CLI.
 
 ```json
 { "mcpServers": { "agent-kakao": { "command": "agent-kakao", "args": ["mcp"] } } }
@@ -149,7 +151,10 @@ Use `agent-kakao` for KakaoTalk. Before the first use, run `agent-kakao skills g
 - The MCP server cannot change the allowlist, but an agent that also has a shell or file access can run `agent-kakao add` or edit the config. Keep that in mind when you grant both.
 - Two processes sending at the same moment can both pass the rate limits (no lock on the state file).
 - The main window is found by its title (`카카오톡` or `KakaoTalk`). Other UI languages report `kakao_not_running`.
-- A KakaoTalk update that changes window classes will break it.
+- `edit` and `unsend` work only on the room's last message, and only when it is the message agent-kakao sent or edited last. Your hand-typed messages are never touched, even in your own chat.
+- KakaoTalk offers edit and delete only in the right-click menu, which is not in the accessibility tree. `edit` and `unsend` find your bubble and the menu items by pixels and press the real mouse for about two seconds. They are tuned for the default light theme at 100% display scale. Before typing, `edit` checks that the input box holds exactly the original text; both re-read the room to confirm the result.
+- "Delete for everyone" is tested against the menu layout, not yet in a chat with another person.
+- A KakaoTalk update that changes window classes or menus will break it.
 
 ## Terms
 
@@ -160,6 +165,7 @@ This project is not affiliated with Kakao Corp. KakaoTalk's terms have broad cla
 ```bash
 python tests/check.py       # core logic with a fake window
 python tests/cli_check.py   # envelope, retry hints, MCP surface
+python tests/ui_check.py    # pixel helpers on synthetic captures
 ```
 
 Neither touches KakaoTalk.

@@ -279,3 +279,34 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code(lambda: b.read("아무 방")) == "room_not_allowed"
     assert b._log('a/b:c*?"<>|').name == "a_b_c______.jsonl", "titles become safe file names"
 print("agent-kakao allow-any check ok")
+
+
+def fake_edit(win):
+    def edit_last(hwnd, original, text):
+        assert win.lines[-1].endswith(original)
+        win.lines[-1] = win.lines[-1][: -len(original)] + text
+
+    def unsend_last(hwnd, everyone):
+        win.lines.pop()
+    win.edit_last, win.unsend_last = edit_last, unsend_last
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    fake_edit(win)
+    win.lines = ["[나] [09:00] 손으로 쓴 메모"]
+    assert code(lambda: b.edit("a", "x")) == "not_own_message", "unknown sender name: nothing changes"
+    b.send("a", "보낸 글")
+    assert b.edit("a", "고친 글") == {"edited": True, "verified": True, "before": "보낸 글"}
+    assert b.unsend("a")["verified"] and win.lines == ["[나] [09:00] 손으로 쓴 메모"]
+    assert code(lambda: b.unsend("a")) == "not_agent_message", "a hand-written own message is never touched"
+    win.lines.append("[상대] [09:05] 답장")
+    b.send("a", "또")
+    win.lines.append("[상대] [09:06] 끼어듦")
+    assert code(lambda: b.edit("a", "y")) == "not_own_message", "only when our message is the last one"
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": {"title": "방"}})
+    fake_edit(win)
+    assert code(lambda: b.unsend("a")) == "send_disabled", "edit and delete need the send switches"
+print("agent-kakao edit/unsend check ok")
