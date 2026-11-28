@@ -236,20 +236,25 @@ def confirm_box(width, height, bgra):
 
 
 def pick_menu(width, height, bgra, at, probes=range(10, 20)):
-    """The context menu in a capture whose click point is (10, at): a bright box starting at the click, preferring
-    one that opens downwards (top edge at the click) over one that opens upwards (bottom edge at the click), with its
-    left edge just right of the click. Returns ((top, bottom), probe, left, right) or None."""
-    found = [(r, c) for c in probes if (r := menu_box(width, height, bgra, c))]
+    """The context menu in a capture whose click point is (10, at): the bright box that starts at the click, measured
+    from just below the click (a menu that opens down) or just above it (one that opens up), with its left edge just
+    right of the click. Measuring from the click keeps long white areas elsewhere (empty list space) out.
+    Returns ((top, bottom), probe, left, right) or None."""
     for opens_down in (True, False):
-        for r, c in sorted(found, key=lambda rc: rc[0][0] - rc[0][1]):
-            edge = r[0] if opens_down else r[1]
-            if abs(edge - at) > 10 or r[1] - r[0] < 100:
+        start = at + 4 if opens_down else at - 4
+        if not 0 <= start < height:
+            continue
+        for c in probes:
+            if not bright(pixel(bgra, width, c, start)):
                 continue
-            left, right = bright_run(width, bgra, r[0] + 3, c)
-            if 3 <= left <= 16 and right - left < 250:
-                return r, c, left, right
+            top, bottom = bright_column(height, width, bgra, c, start)
+            edge = top if opens_down else bottom
+            if abs(edge - at) > 10 or not 40 <= bottom - top <= 500:
+                continue
+            left, right = bright_run(width, bgra, top + 3, c)
+            if 3 <= left <= 16 and 60 <= right - left < 250:
+                return (top, bottom), c, left, right
     return None
-
 
 def bright(px):
     return min(px) >= 215
