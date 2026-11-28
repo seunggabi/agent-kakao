@@ -455,7 +455,8 @@ def parser():
     p.add_argument("--interval", type=int, default=15)
     p.add_argument("--duration", type=int)
     p = sub.add_parser("leave", help="leave a room (asks for approval every time; cannot be undone)")
-    p.add_argument("alias")
+    p.add_argument("alias", help="room alias, or with --channel the exact channel title from `channels`")
+    p.add_argument("--channel", action="store_true", help="a channel (business) room, found through the 채널 filter")
     sub.add_parser("flush", help="send queued and due scheduled messages now (if the PC is unlocked)")
     p = sub.add_parser("run", help="keep sending queued and scheduled messages; --once for Task Scheduler")
     p.add_argument("--interval", type=int, default=30)
@@ -491,7 +492,7 @@ def main(argv=None):
         "reset": lambda: bridge.reset(),
         "init": lambda: init(bridge),
         "flush": lambda: bridge.flush(),
-        "leave": lambda: bridge.leave(args.alias),
+        "leave": lambda: bridge.leave_channel(args.alias) if args.channel else bridge.leave(args.alias),
         "autoreply": lambda: run_autoreply(bridge, args),
         "run": lambda: bridge.run(args.interval, args.once),
         "self-update": self_update,

@@ -1043,6 +1043,79 @@ class Win32:
             scr.move(*cursor)
         return rooms
 
+    def _open_row(self, main, row):
+        """Double-click a chat-list row and return (title, hwnd) of the window it opened, or None."""
+        lst_handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+        client = w.RECT()
+        self.u.GetClientRect(lst_handle, ctypes.byref(client))
+        y = ROW_FIRST_Y + row * ROW_HEIGHT
+        if y >= client.bottom:
+            return None
+        before = {h for hs in self.chat_windows().values() for h in hs}
+        self._double_click(lst_handle, max(1, client.right // 2), y)
+        for _ in range(30):
+            time.sleep(0.1)
+            opened = next(((t, h) for t, hs in self.chat_windows().items() for h in hs if h not in before), None)
+            if opened:
+                return opened
+        return None
+
+    def leave_channel(self, title, confirm, limit=10):
+        """Leave a channel room found in the 채널 filter: open rows until one has exactly this title (that marks it
+        read), close it, then use that row's menu. Channel rooms do not show up in the chat-list search."""
+        ui, scr = self._screen()
+        main, edit = self._search_first("")
+        cursor = scr.cursor()
+        try:
+            self._select_chip(main, lambda n: n - 1)
+            for row in range(limit):
+                opened = self._open_row(main, row)
+                if not opened:
+                    break
+                found, hwnd = opened
+                self.close_window(hwnd)
+                time.sleep(0.3)
+                if found != title:
+                    continue
+                self.u.SetForegroundWindow(main)
+                time.sleep(0.3)
+                layout, groups = self._list_menu(main, ROW_FIRST_Y + row * ROW_HEIGHT)
+                if layout["kind"] != "channel":
+                    scr.press(0x1B)
+                    raise KakaoError("menu_unexpected", "this row's menu is not a channel menu; nothing left")
+                if not confirm("channel"):
+                    scr.press(0x1B)
+                    raise KakaoError("not_approved")
+                before = set(self._process_windows(main, CHAT_CLASS))
+                self._click_item(groups, layout["leave"])
+                dialog = next((h for h in self._process_windows(main, CHAT_CLASS) if h not in before), None)
+                if not dialog:
+                    raise KakaoError("leave_unconfirmed", "no leave confirmation appeared; check KakaoTalk")
+                self.u.SetForegroundWindow(dialog)
+                time.sleep(0.2)
+                if self.u.GetForegroundWindow() != dialog:
+                    self.close_window(dialog)
+                    raise KakaoError("focus_failed", "could not focus the leave confirmation; nothing left")
+                self._tap(self.VK_RETURN)
+                time.sleep(0.8)
+                still = any(self._open_title_at(main, r) == title for r in range(row + 1))
+                return {"room": title, "action": "leave", "kind": "channel", "left": not still, "verified": not still}
+            raise KakaoError("room_not_found", "no channel room with exactly this title near the top of the 채널 filter")
+        finally:
+            try:
+                self._select_chip(main, lambda n: 0)
+            except KakaoError:
+                pass
+            scr.move(*cursor)
+
+    def _open_title_at(self, main, row):
+        opened = self._open_row(main, row)
+        if not opened:
+            return None
+        self.close_window(opened[1])
+        time.sleep(0.3)
+        return opened[0]
+
     def _copy_bubble(self, hwnd, rows, i):
         """Use the menu's copy item (two rows above delete) and return what it put on the clipboard."""
         ui, scr = self._screen()
@@ -1873,6 +1946,15 @@ class Bridge:
             r.pop("last", None)
         return {"untrusted": True, "rooms": rooms,
                 "note": "opening each room marked it read; leave one with `agent-kakao leave \"<title>\"` (asks first)"}
+
+    def leave_channel(self, title):
+        """Leave a channel (business) room by its exact title. Always asks a person first."""
+        if not self.config().get("send_enabled"):
+            raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
+
+        def confirm(kind):
+            return self.approve(title, "[leave channel room] 이 채널 채팅방에서 나갑니다. 대화 내용이 사라집니다.")
+        return self.win.leave_channel(title, confirm)
 
     def leave(self, alias):
         """Leave a room. Always asks a person first, whatever the room's approve setting; then checks it is gone."""
