@@ -859,12 +859,15 @@ class Win32:
         if self.u.GetForegroundWindow() != main:
             raise KakaoError("focus_failed", "the KakaoTalk window lost the foreground; no click was made")
         x, y = lst.left + 120, lst.top + row_y
-        scr.click(x, y, right=True)
-        time.sleep(0.5)
         area = (x - 10, y - 420, x + 320, y + 420)
-        width, height, px = scr.grab(*area)
-        runs = [(ui.menu_box(width, height, px, c), c) for c in range(10, 20)]
-        found, probe = max(((r, c) for r, c in runs if r), key=lambda rc: rc[0][1] - rc[0][0], default=(None, 0))
+        for _ in range(2):  # right after a window closes, the first click can go to activating the list
+            scr.click(x, y, right=True)
+            time.sleep(0.6)
+            width, height, px = scr.grab(*area)
+            runs = [(ui.menu_box(width, height, px, c), c) for c in range(10, 20)]
+            found, probe = max(((r, c) for r, c in runs if r), key=lambda rc: rc[0][1] - rc[0][0], default=(None, 0))
+            if found and found[1] - found[0] >= 100:
+                break
         if not found or found[1] - found[0] < 100:
             scr.press(0x1B)
             raise KakaoError("menu_not_found", "the chat list menu did not appear")
@@ -1068,6 +1071,13 @@ class Win32:
         cursor = scr.cursor()
         try:
             self._select_chip(main, lambda n: n - 1)
+            # Prove the channel filter is on before double-clicking anything: another filter's rows can be
+            # buttons (the ChatGPT filter's first row signs you up for a channel).
+            layout, _ = self._list_menu(main, ROW_FIRST_Y)
+            scr.press(0x1B)
+            time.sleep(0.2)
+            if layout["kind"] != "channel":
+                raise KakaoError("menu_unexpected", "the last filter is not the channel filter; nothing opened")
             for row in range(limit):
                 opened = self._open_row(main, row)
                 if not opened:
@@ -1932,6 +1942,11 @@ class Bridge:
         self.watch(rooms, (), interval, duration, handle)
         return {"replies": replies}
 
+    def _experimental(self, name):
+        if not self.config().get("experimental"):
+            raise KakaoError("experimental", f"{name} clicks KakaoTalk's filter chips, which can misfire. "
+                             "Set \"experimental\": true in config.json to use it, and watch the screen")
+
     def room_action(self, alias, action):
         """read, mute (toggle), pin (toggle) or hide a room from the chat list without opening it."""
         if action not in ("read", "mute", "pin", "hide"):
@@ -1941,6 +1956,7 @@ class Bridge:
 
     def channels(self, limit=5):
         """Channel (business) rooms at the top of the 채널 filter, with how much of each looks like advertising."""
+        self._experimental("channels")
         rooms = self.win.channel_rooms(max(1, min(limit, 10)))
         for r in rooms:
             r.pop("last", None)
@@ -1949,6 +1965,7 @@ class Bridge:
 
     def leave_channel(self, title):
         """Leave a channel (business) room by its exact title. Always asks a person first."""
+        self._experimental("leave --channel")
         if not self.config().get("send_enabled"):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
 
