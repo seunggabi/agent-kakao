@@ -1308,6 +1308,103 @@ class Win32:
                 return False
         return True
 
+    def _row_y_from_bottom(self, main, k):
+        """Centre of the k-th row from the bottom of the chat list (k = 0 is the last row in view)."""
+        lst_handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+        client = w.RECT()
+        self.u.GetClientRect(lst_handle, ctypes.byref(client))
+        return client.bottom - ROW_HEIGHT // 2 - k * ROW_HEIGHT
+
+    def _open_at(self, main, y):
+        """Double-click the chat-list row at y (client pixels) and return (title, hwnd), or None."""
+        lst_handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+        client = w.RECT()
+        self.u.GetClientRect(lst_handle, ctypes.byref(client))
+        for attempt in range(2):
+            before = {h for hs in self.chat_windows().values() for h in hs}
+            self._double_click(lst_handle, max(1, client.right // 2), y)
+            for _ in range(30):
+                time.sleep(0.1)
+                opened = next(((t, h) for t, hs in self.chat_windows().items() for h in hs if h not in before), None)
+                if opened:
+                    return opened
+                front = self.u.GetForegroundWindow()
+                if front in before and front != main:
+                    return next(t for t, hs in self.chat_windows().items() if front in hs), front
+            self._bring(main)
+        return None
+
+    def _list_end(self, main):
+        """Jump the chat list to its last row: the oldest rooms, since it is sorted by the latest message."""
+        control = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+        for _ in range(2):
+            self.u.PostMessageW(control, self.WM_KEYDOWN, 0x23, 1)
+            time.sleep(0.05)
+            self.u.PostMessageW(control, self.WM_KEYUP, 0x23, 1 | 0xC0000000)
+            time.sleep(0.5)
+
+    def leave_old_channels(self, cutoff, keep=(), limit=40):
+        """Leave channel rooms whose newest message is older than cutoff (a datetime), oldest first, from the bottom
+        of the 채널 filter. Opening a room reads its newest message date. Stops at the first room that is recent
+        enough (everything above it is newer), at a room whose date cannot be read, or at the first failure."""
+        ui, scr = self._screen()
+        main, edit = self._search_first("")
+        cursor = scr.cursor()
+        had = self._selected_chip(main)
+        results, kept, stopped = [], [], None
+        try:
+            self._select_channel_chip(main)
+            self._prove_channel_filter(main)
+            k = 0  # rows from the bottom that are kept and skipped
+            for _ in range(limit):
+                self._bring(main)
+                self._list_end(main)
+                y = self._row_y_from_bottom(main, k)
+                if y < ROW_FIRST_Y:
+                    stopped = "top_reached"
+                    break
+                opened = self._open_at(main, y)
+                if not opened:
+                    stopped = "could_not_open"
+                    break
+                title, hwnd = opened
+                try:
+                    messages = parse(self.read_raw(hwnd))
+                except KakaoError:
+                    messages = []
+                self.close_window(hwnd, wait=3)
+                dated = [t for t in (when(m) for m in messages) if t]
+                newest = max(dated) if dated else None
+                if title in keep:
+                    kept.append(title)
+                    k += 1
+                    continue
+                if newest is None:
+                    stopped = f"no_date:{title}"
+                    break
+                if newest >= cutoff:
+                    stopped = f"recent:{title}:{newest.date()}"
+                    break
+                self._bring(main)
+                self._list_end(main)
+                layout, groups = self._list_menu(main, y)
+                if layout["kind"] != "channel":
+                    scr.press(0x1B)
+                    results.append({"room": title, "left": False, "error": "menu_unexpected"})
+                    break
+                before = set(self._process_windows(main, CHAT_CLASS))
+                self._click_item(groups, layout["leave"])
+                ok = self._confirm_in_window(main, before)
+                results.append({"room": title, "left": ok, "newest": newest.date().isoformat()})
+                if not ok:
+                    break
+                time.sleep(0.4)
+        finally:
+            restored = self._restore_chip(main, had) if self.u.IsWindowVisible(main) else False
+            scr.move(*cursor)
+        return {"left": [r for r in results if r["left"]], "failed": [r for r in results if not r["left"]],
+                "kept": kept, "stopped": stopped, "filter_restored": restored}
+
     def leave_channels(self, wanted=None, keep=(), limit=30):
         """Leave channel rooms in one pass over the 채널 filter: open each row once to read its title, leave it when it
         is wanted (the list then moves up, so the same row is read again), otherwise move to the next row.
@@ -2318,11 +2415,16 @@ class Bridge:
             return yes or self.approve(title, "[leave channel room] 이 채널 채팅방에서 나갑니다. 대화 내용이 사라집니다.")
         return self.win.leave_channel(title, confirm, auto=yes)
 
-    def leave_channels(self, only=None, keep=(), limit=30):
-        """Leave many channel rooms in one pass (CLI only, experimental). No dialogs: the caller already chose."""
+    def leave_channels(self, only=None, keep=(), limit=30, older_than=None):
+        """Leave many channel rooms in one pass (CLI only, experimental). No dialogs: the caller already chose.
+        older_than (days) leaves only rooms whose newest message is older than that, oldest first."""
+        import datetime
         self._experimental("leave-channels")
         if not self.config().get("send_enabled"):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
+        if older_than:
+            cutoff = datetime.datetime.now() - datetime.timedelta(days=older_than)
+            return self.win.leave_old_channels(cutoff, set(keep), max(1, min(limit, 60)))
         return self.win.leave_channels(set(only) if only else None, set(keep), max(1, min(limit, 60)))
 
     def leave(self, alias, yes=False):
