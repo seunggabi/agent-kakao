@@ -178,6 +178,24 @@ LIST_MENUS = {
 }
 
 
+def chips(width, bgra, y, start=60):
+    """Filter chips on one pixel row: (left, right, selected). Chips are light-grey pills on white; the selected one
+    is near-black. Small ones (the add-folder button) are left out."""
+    found, left = [], None
+    for x in range(start, width):
+        px = pixel(bgra, width, x, y)
+        on = min(px) < 250
+        if on and left is None:
+            left, dark = x, 0
+        if on:
+            dark += max(px) < 60
+        if not on and left is not None:
+            if x - left >= 40:
+                found.append((left, x, dark > (x - left) // 3))
+            left = None
+    return found
+
+
 def bright(px):
     return min(px) >= 215
 

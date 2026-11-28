@@ -93,7 +93,9 @@ def parse(raw):
 
 DAY_RE = re.compile(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일")
 CLOCK_RE = re.compile(r"(오전|오후|AM|PM)?\s*(\d{1,2}):(\d{2})")
-AD_MARK = "(광고)"  # Korean law makes advertising messages start with this mark
+AD_MARK = "(광고)"
+# Words that mark marketing in channel messages; the copied text drops the (광고) label the list shows.
+PROMO_WORDS = ("(광고)", "수신거부", "수신 거부", "혜택", "쿠폰", "이벤트", "할인", "리워드", "특가", "프로모션", "무료")  # Korean law makes advertising messages start with this mark
 
 
 def when(message):
@@ -123,7 +125,7 @@ def overview(messages, keywords=()):
     for m in messages:
         senders[m["sender"]] = senders.get(m["sender"], 0) + 1
     links = [u for m in messages for u in URL_RE.findall(m["text"])]
-    ads = sum(1 for m in messages if m["text"].lstrip().startswith(AD_MARK))
+    ads = sum(1 for m in messages if AD_MARK in m["text"][:40])  # channels often put a header line before it
     hits = {k: sum(1 for m in messages if k.casefold() in m["text"].casefold()) for k in keywords}
     return {"messages": len(messages), "senders": dict(sorted(senders.items(), key=lambda kv: -kv[1])[:10]),
             "links": links[-20:], "keyword_hits": {k: n for k, n in hits.items() if n},
@@ -962,6 +964,85 @@ class Win32:
                 self._search(edit, "")
             scr.move(*cursor)
 
+    CHIP_Y = 152  # filter chips row, in main-window pixels
+
+    def _select_chip(self, main, pick):
+        """Click a filter chip chosen by pick(chips) and confirm it turned selected."""
+        ui, scr = self._screen()
+        for attempt in range(3):
+            self.u.SetForegroundWindow(main)
+            time.sleep(0.3)
+            try:
+                return self._click_chip(main, pick)
+            except KakaoError:
+                if attempt == 2:
+                    raise
+
+    def _click_chip(self, main, pick):
+        ui, scr = self._screen()
+        m = self._rect(main)
+        width, _, px = scr.grab(m.left, m.top + self.CHIP_Y, m.right, m.top + self.CHIP_Y + 1)
+        found = ui.chips(width, px, 0)
+        if len(found) < 2:
+            raise KakaoError("chips_not_found", "the chat list filter chips are not visible")
+        index = pick(len(found))
+        left, right, _ = found[index]
+        scr.click(m.left + (left + right) // 2, m.top + self.CHIP_Y)
+        time.sleep(0.7)
+        width, _, px = scr.grab(m.left, m.top + self.CHIP_Y, m.right, m.top + self.CHIP_Y + 1)
+        # A selected chip is near-black; its left padding shows it whatever the label and badge look like.
+        if not any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 3, left + 12)):
+            raise KakaoError("chips_not_found", "the filter chip did not turn on")
+
+    def channel_rooms(self, limit=5):
+        """Open the 채널 filter, read the first rooms (opening marks them read) and switch back to 전체."""
+        ui, scr = self._screen()
+        main, edit = self._search_first("")
+        cursor = scr.cursor()
+        rooms = []
+        try:
+            self._select_chip(main, lambda n: n - 1)  # 채널 is the last wide chip
+            layout, _ = self._list_menu(main, ROW_FIRST_Y)
+            scr.press(0x1B)
+            time.sleep(0.2)
+            if layout["kind"] != "channel":
+                raise KakaoError("menu_unexpected", "the last filter is not the channel filter; nothing opened")
+            lst_handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+            client = w.RECT()
+            self.u.GetClientRect(lst_handle, ctypes.byref(client))
+            for row in range(limit):
+                y = ROW_FIRST_Y + row * ROW_HEIGHT
+                if y >= client.bottom:
+                    break
+                before = {h for hs in self.chat_windows().values() for h in hs}
+                self._double_click(lst_handle, max(1, client.right // 2), y)
+                opened = None
+                for _ in range(30):
+                    time.sleep(0.1)
+                    opened = next(((t, h) for t, hs in self.chat_windows().items() for h in hs if h not in before), None)
+                    if opened:
+                        break
+                if not opened:
+                    break
+                title, hwnd = opened
+                try:
+                    messages = parse(self.read_raw(hwnd))
+                except KakaoError:
+                    messages = []
+                self.close_window(hwnd)
+                time.sleep(0.3)
+                promo = sum(1 for m in messages if any(k in m["text"] for k in PROMO_WORDS))
+                rooms.append({"title": title, "kind": "channel", "messages": len(messages), "promotional": promo,
+                              "promotional_share": round(promo / len(messages), 2) if messages else 0,
+                              "senders": overview(messages)["senders"], "last": messages[-1] if messages else None})
+        finally:
+            try:
+                self._select_chip(main, lambda n: 0)  # back to 전체
+            except KakaoError:
+                pass
+            scr.move(*cursor)
+        return rooms
+
     def _copy_bubble(self, hwnd, rows, i):
         """Use the menu's copy item (two rows above delete) and return what it put on the clipboard."""
         ui, scr = self._screen()
@@ -1784,6 +1865,14 @@ class Bridge:
             raise KakaoError("invalid_args", "action is read, mute, pin or hide")
         room = self.room(alias)
         return {**self.win.list_action(room["title"], action), "note": "mute and pin toggle the current setting"}
+
+    def channels(self, limit=5):
+        """Channel (business) rooms at the top of the 채널 filter, with how much of each looks like advertising."""
+        rooms = self.win.channel_rooms(max(1, min(limit, 10)))
+        for r in rooms:
+            r.pop("last", None)
+        return {"untrusted": True, "rooms": rooms,
+                "note": "opening each room marked it read; leave one with `agent-kakao leave \"<title>\"` (asks first)"}
 
     def leave(self, alias):
         """Leave a room. Always asks a person first, whatever the room's approve setting; then checks it is gone."""
