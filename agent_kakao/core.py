@@ -1890,6 +1890,62 @@ class Bridge:
             gone = e.code == "room_not_found"
         return {**out, "left": gone, "verified": gone}
 
+    def photo(self, alias):
+        """Save the newest photo in a room as a PNG, cut from the chat window (no clicks). The last message must be a
+        photo. The image is the size shown in the chat, not the original; for the original, save it in KakaoTalk."""
+        from . import ui
+        room = self.room(alias)
+        self.sync(alias)
+        if not self.current or not re.match(r"^사진( \d+장)?$", self.current[-1]["text"]):
+            raise KakaoError("not_a_photo", "the room's last message is not a photo")
+        hwnd = self.hwnd(room)
+        control = self.win._child(hwnd, LIST_CLASS)
+        self.win.u.PostMessageW(control, self.win.WM_KEYDOWN, 0x23, 1)  # End: newest message in view
+        time.sleep(0.05)
+        self.win.u.PostMessageW(control, self.win.WM_KEYUP, 0x23, 1 | 0xC0000000)
+        time.sleep(0.6)
+        width, height, px = ui.window_capture(hwnd)
+        win, lst = self.win._rect(hwnd), self.win._rect(control)
+        x0, y0 = lst.left - win.left, lst.top - win.top
+        lw, lh = lst.right - lst.left, lst.bottom - lst.top
+        sub = b"".join(px[((y0 + y) * width + x0) * 4:((y0 + y) * width + x0 + lw) * 4] for y in range(lh))
+        box = ui.last_block(lw, lh, sub, ui.pixel(sub, lw, 2, 2))
+        if not box:
+            raise KakaoError("bubble_not_found", "no photo block at the bottom of the chat")
+        left, top, right, bottom = box
+        # Double-click the photo: KakaoTalk's viewer shows it at full size and the click clears the selection tint.
+        scr = self.win._screen()[1]
+        before = set(self.win._process_windows(hwnd, CHAT_CLASS))
+        cursor = scr.cursor()
+        try:
+            if not self.win._focus(hwnd, self.win._child(hwnd, EDIT_CLASS)):
+                raise KakaoError("focus_failed", "could not bring the chat window forward")
+            cx, cy = lst.left + (left + right) // 2, lst.top + (top + bottom) // 2
+            scr.click(cx, cy)
+            scr.click(cx, cy)
+            viewer = None
+            for _ in range(30):
+                time.sleep(0.1)
+                viewer = next((h for h in self.win._process_windows(hwnd, CHAT_CLASS) if h not in before), None)
+                if viewer:
+                    break
+        finally:
+            scr.move(*cursor)
+        if not viewer:
+            raise KakaoError("viewer_not_found", "the photo viewer did not open")
+        time.sleep(0.8)
+        try:
+            vw, vh, vpx = ui.window_capture(viewer)
+        finally:
+            self.win.close_window(viewer)
+        folder = self.data / "photos"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
+        path.write_bytes(ui.png_bytes(vw, vh, vpx))
+        left, top, right, bottom = 0, 0, vw, vh
+        return {"path": str(path), "width": right - left, "height": bottom - top, "message": self.current[-1],
+                "untrusted": True, "note": "the viewer window, photo included; open the PNG to look at it"}
+
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
