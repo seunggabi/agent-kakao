@@ -27,6 +27,11 @@ assert new_since(same * 2, same * 3) == same, "a repeated short message still co
 
 
 class FakeWin:
+    is_locked = False
+
+    def locked(self):
+        return self.is_locked
+
     def __init__(self, title="방"):
         self.title, self.lines, self.sent = title, [], []
         self.reply = None
@@ -455,3 +460,27 @@ with tempfile.TemporaryDirectory() as tmp:
     clock.t += 5
     assert code(lambda: b.send_file("a", str(pic))) == "max_sends", "files count toward the room limit"
 print("agent-kakao review fixes check ok")
+
+
+import datetime  # noqa: E402
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": {**ROOM, "signature": "- 자동 전송"}})
+    assert b.send("a", "안녕")["verified"] and win.sent[-1] == "안녕" + chr(10) + "- 자동 전송", "a room can sign what the tool sends"
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    win.is_locked = True
+    q = b.send("a", "잠금 중")
+    assert q["queued"] and win.sent == [], "a locked PC queues instead of typing into the lock screen"
+    assert b.flush()["locked"] is True and win.sent == []
+    later = (datetime.datetime.now() + datetime.timedelta(hours=1)).isoformat(timespec="minutes")
+    s_ = b.schedule("a", "나중에", later)
+    win.is_locked = False
+    out = b.flush()
+    assert [r["id"] for r in out["sent"]] == [q["id"]] and win.sent == ["잠금 중"], "only due items go out"
+    assert [i["id"] for i in b.queue()["items"]] == [s_["id"]]
+    assert b.cancel(s_["id"]) == {"cancelled": s_["id"]} and b.queue()["items"] == []
+    assert code(lambda: b.schedule("a", "과거", "2020-01-01T09:00")) == "invalid_args"
+    assert code(lambda: b.schedule("a", "x", "내일")) == "invalid_args"
+print("agent-kakao queue/schedule check ok")

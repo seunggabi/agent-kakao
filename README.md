@@ -2,6 +2,10 @@
 
 KakaoTalk for AI agents: read and send KakaoTalk messages through the **KakaoTalk for Windows** app, as a CLI and an MCP server.
 
+> **Unofficial.** Not made or endorsed by Kakao Corp. Automating KakaoTalk can break its terms, and Kakao can restrict your account. Use it on your own account, at a human pace, at your own risk. Read [Responsible use](docs/RESPONSIBLE_USE.md) first.
+>
+> **비공식 도구입니다.** 카카오와 무관하며, 카카오톡 자동화는 약관 위반으로 계정이 제한될 수 있습니다. 본인 계정에서 사람 속도로, 본인 책임하에 쓰세요. 먼저 [책임 있는 사용](docs/RESPONSIBLE_USE.md)을 읽어 주세요.
+
 AI 에이전트가 윈도우 카카오톡 PC 앱으로 허용된 방만 읽고 보내게 하는 CLI·MCP 서버입니다. 모든 명령은 JSON 한 덩어리를 출력합니다. 한국어 사용법: [docs/USAGE.ko.md](docs/USAGE.ko.md)
 
 ```bash
@@ -181,7 +185,7 @@ Use `agent-kakao` for KakaoTalk. Before the first use, run `agent-kakao skills g
 
 ## Terms
 
-This project is not affiliated with Kakao Corp. KakaoTalk's terms have broad clauses against disrupting the service, and accounts can be restricted. Use it on your own account, at a human pace, for messages you would send yourself. Some group chats or events ban automated messages; check before you add them.
+This project is not affiliated with Kakao Corp. KakaoTalk's terms have broad clauses against disrupting the service, and accounts can be restricted. Use it on your own account, at a human pace, for messages you would send yourself. Some group chats or events ban automated messages; check before you add them. What the project will and will not do, and how to reach the maintainer: [docs/RESPONSIBLE_USE.md](docs/RESPONSIBLE_USE.md).
 
 ## Tests
 

@@ -36,6 +36,8 @@ DEFAULTS = {
     "poll_s": 2,
     "auto_open": True,
     "duplicate_window_s": 60,
+    "signature": None,
+    "queue_when_locked": True,
     "max_unconfirmed": 2,
 }
 TESTED_KAKAO = ("26.10.0",)  # KakaoTalk versions this release was tried against
@@ -271,6 +273,16 @@ class Win32:
             return None
         ms, ls = ctypes.cast(fixed, ctypes.POINTER(w.DWORD * 4)).contents[2:4]
         return f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
+
+    def locked(self):
+        """True while the Windows session is locked (or on the secure desktop), when keys cannot reach KakaoTalk."""
+        self.u.OpenInputDesktop.restype = w.HANDLE
+        desk = self.u.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_SWITCHDESKTOP
+        if not desk:
+            return True
+        self.u.CloseDesktop.argtypes = [w.HANDLE]
+        self.u.CloseDesktop(desk)
+        return False
 
     def chat_windows(self):
         """Map title to hwnds for open chat windows. The main window has no RichEdit, so it is not listed."""
@@ -1100,13 +1112,17 @@ class Bridge:
         self.win.check_input(self.hwnd(room))
         return state, now
 
-    def send(self, alias, text):
+    def send(self, alias, text, queue=True):
         cfg, room = self.config(), self.room(alias)
         text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not cfg.get("send_enabled") or not self.var(room, "send"):
             raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
         if not text:
             raise KakaoError("empty_text")
+        if signature := self.var(room, "signature"):
+            text = f"{text}\n{signature}"  # marks messages the tool sent, when the room asks for it
+        if queue and self.var(room, "queue_when_locked") and self.win.locked():
+            return self._enqueue(alias, text, None)
         limit = self.var(room, "max_chars")
         if len(text) > limit:
             raise KakaoError("too_long", f"{len(text)} characters, limit {limit}. Shorten it; do not split it")
@@ -1524,6 +1540,75 @@ class Bridge:
         state["unconfirmed"] = state.get("unconfirmed", 0) + 1
         self._save_state(state)
         return {"sent": "unknown", "verified": False, "note": "could not confirm the file in the chat. Do not retry; check the window"}
+
+    # --- queue and schedule: messages that go out later, through send() and all its gates ---
+
+    def _enqueue(self, alias, text, at):
+        import uuid
+        state = self._state()
+        item = {"id": uuid.uuid4().hex[:8], "room": alias, "text": text, "at": at, "added": self.now()}
+        state.setdefault("queue", []).append(item)
+        self._save_state(state)
+        return {"queued": True, "id": item["id"], "at": at, "note": "sent later by `agent-kakao run` or `flush`, under the same limits"}
+
+    def schedule(self, alias, text, at):
+        """Send text at a local time (YYYY-MM-DDTHH:MM). Checked now against the room's switches, sent by `run`."""
+        import datetime
+        try:
+            due = datetime.datetime.fromisoformat(at)
+        except ValueError:
+            raise KakaoError("invalid_args", "time looks like 2026-11-30T09:00")
+        if due < datetime.datetime.now() - datetime.timedelta(minutes=1):
+            raise KakaoError("invalid_args", "that time has passed")
+        room = self.room(alias)
+        if not self.config().get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "this room cannot be sent to")
+        if not text.strip():
+            raise KakaoError("empty_text")
+        return self._enqueue(alias, text.strip(), due.isoformat(timespec="minutes"))
+
+    def queue(self):
+        return {"items": self._state().get("queue", [])}
+
+    def cancel(self, item_id):
+        state = self._state()
+        before = state.get("queue", [])
+        state["queue"] = [q for q in before if q["id"] != item_id]
+        if len(state["queue"]) == len(before):
+            raise KakaoError("not_found", item_id)
+        self._save_state(state)
+        return {"cancelled": item_id}
+
+    def flush(self):
+        """Send queued and due scheduled messages, oldest first, while the PC is unlocked. Each goes through send();
+        one that fails stays out of the queue and is reported, so nothing is retried blindly."""
+        import datetime
+        if self.win.locked():
+            return {"sent": [], "waiting": len(self._state().get("queue", [])), "locked": True}
+        now = datetime.datetime.now()
+        state = self._state()
+        due = [q for q in state.get("queue", []) if not q["at"] or datetime.datetime.fromisoformat(q["at"]) <= now]
+        state["queue"] = [q for q in state.get("queue", []) if q not in due]
+        self._save_state(state)  # taken out before sending: a crash must not send them twice
+        results = []
+        for q in sorted(due, key=lambda q: q["at"] or ""):
+            try:
+                with self.lock():
+                    results.append({"id": q["id"], "room": q["room"], **self.send(q["room"], q["text"], queue=False)})
+            except KakaoError as e:
+                results.append({"id": q["id"], "room": q["room"], "error": e.code})
+            self.sleep(1)
+        return {"sent": results, "waiting": len(state["queue"]), "locked": False}
+
+    def run(self, interval=30, once=False):
+        """Keep flushing the queue and schedule. For Task Scheduler, run `agent-kakao run --once` every minute."""
+        done = []
+        while True:
+            out = self.flush()
+            done += out["sent"]
+            if once:
+                return {"sent": done, "waiting": out["waiting"], "locked": out["locked"]}
+            self.sleep(max(10, interval))
 
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
