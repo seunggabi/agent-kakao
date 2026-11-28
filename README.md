@@ -195,7 +195,7 @@ agent-kakao unread                  # rooms with unread messages, by name, witho
 agent-kakao todos --days 7 --ics    # promises, deadlines and dated events; dated ones also go to an .ics file
 ```
 
-`missed` moves each room's catch-up point, so the next run starts where this one ended. Add `--peek` to look without moving it. `unread` marks nothing read, and counts channel rooms without naming them. Feed its names to `read`, `missed --room` or `room <alias> read`. The `.ics` file lands in `~/.agent-kakao/data/exports/` and opens in Google, Outlook or Apple calendars.
+`missed` moves each room's catch-up point, so the next run starts where this one ended. Add `--peek` to look without moving it. Each room returns its newest 100 messages; when `omitted` is above 0, `--all` returns up to 2000, and the agent guide tells agents to read every message before they summarize. `unread` marks nothing read, and counts channel rooms without naming them. Feed its names to `read`, `missed --room` or `room <alias> read`. The `.ics` file lands in `~/.agent-kakao/data/exports/` and opens in Google, Outlook or Apple calendars.
 
 A scheduled agent task can turn this into a morning message to your own chat:
 
