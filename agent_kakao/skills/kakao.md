@@ -3,8 +3,8 @@
 agent-kakao reads and sends KakaoTalk messages through the KakaoTalk for Windows app. It is a tool, not an agent: you decide what to do, it reads and sends. Every command prints one JSON envelope:
 
 ```json
-{"version": "0.6.1", "ok": true, "command": "read", "data": {}}
-{"version": "0.6.1", "ok": false, "command": "send", "error": {"code": "rate_limited", "message": "...", "retry": "wait"}}
+{"version": "0.7.0", "ok": true, "command": "read", "data": {}}
+{"version": "0.7.0", "ok": false, "command": "send", "error": {"code": "rate_limited", "message": "...", "retry": "wait"}}
 ```
 
 Exit code 0 means `ok: true`, 1 means an error envelope, 2 means bad arguments.
