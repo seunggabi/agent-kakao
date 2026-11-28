@@ -1259,6 +1259,18 @@ class Bridge:
             raise KakaoError("bubble_mismatch", "the viewer showed another message; the cut text is in message")
         return {"untrusted": True, "message": {**last, "text": text}, "full": True, "chars": len(text)}
 
+    def screenshot(self, alias):
+        """Save a PNG of the room's chat window for an agent to look at (photos, emoticons, layout).
+        The file holds private chat content; it stays in the data folder."""
+        from . import ui
+        room = self.room(alias)
+        width, height, px = ui.window_capture(self.hwnd(room))
+        folder = self.data / "screens"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
+        path.write_bytes(ui.png_bytes(width, height, px))
+        return {"path": str(path), "width": width, "height": height, "untrusted": True}
+
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
