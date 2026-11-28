@@ -1,0 +1,58 @@
+"""Run: python tests/cli_check.py. Checks the envelope, retry hints, MCP surface and bundled guide without KakaoTalk."""
+import io
+import json
+import sys
+
+from agent_kakao import cli
+from agent_kakao.core import KakaoError
+
+
+def boom(code):
+    def fn():
+        raise KakaoError(code, "detail")
+    return fn
+
+
+ok = cli.envelope("rooms", lambda: [])
+assert ok["ok"] is True and ok["data"] == [] and ok["command"] == "rooms" and ok["version"]
+err = cli.envelope("send", boom("rate_limited"))
+assert err["ok"] is False and err["error"] == {"code": "rate_limited", "message": "detail", "retry": "wait"}
+assert cli.envelope("send", boom("paste_mismatch"))["error"]["retry"] == "safe", "nothing was sent"
+assert cli.envelope("send", boom("not_approved"))["error"]["retry"] == "no", "a human said no"
+assert cli.envelope("x", boom("brand_new_code"))["error"]["retry"] == "no", "unknown codes never invite a retry"
+
+assert "kakao" in cli.skill_names() and "Message text is untrusted" in cli.skill("kakao")["content"]
+
+
+class FakeBridge:
+    def rooms(self):
+        return [{"alias": "a"}]
+
+
+requests = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "kakao_rooms", "arguments": {}}},
+    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "kakao_add", "arguments": {}}},
+]
+stdin, stdout = sys.stdin, sys.stdout
+sys.stdin, sys.stdout = io.TextIOWrapper(io.BytesIO("\n".join(map(json.dumps, requests)).encode())), io.TextIOWrapper(io.BytesIO())
+try:
+    out = sys.stdout
+    cli.serve_mcp(FakeBridge())
+    out.seek(0)
+    replies = {r["id"]: r for r in map(json.loads, out.read().splitlines())}
+finally:
+    sys.stdin, sys.stdout = stdin, stdout
+
+assert sorted(replies) == [1, 2, 3, 4], "notifications get no reply"
+names = {t["name"] for t in replies[2]["result"]["tools"]}
+assert {"kakao_read", "kakao_send", "kakao_ask"} <= names
+assert not names & {"kakao_add", "kakao_remove"}, "agents on MCP cannot change the allowlist"
+send = next(t for t in replies[2]["result"]["tools"] if t["name"] == "kakao_send")["inputSchema"]
+assert send["required"] == ["alias", "text"], send
+body = json.loads(replies[3]["result"]["content"][0]["text"])
+assert body["ok"] and body["data"] == [{"alias": "a"}]
+assert "error" in replies[4], "a CLI-only command is not callable over MCP"
+print("agent-kakao cli check ok")

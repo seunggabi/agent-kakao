@@ -1,0 +1,154 @@
+# agent-kakao
+
+KakaoTalk for AI agents: read and send KakaoTalk messages through the **KakaoTalk for Windows** app, as a CLI and an MCP server.
+
+AI 에이전트가 윈도우 카카오톡 PC 앱으로 허용된 방만 읽고 보내게 하는 CLI·MCP 서버입니다. 모든 명령은 JSON 한 덩어리를 출력합니다.
+
+```bash
+agent-kakao read family -n 20
+```
+
+```json
+{
+  "version": "0.1.0",
+  "ok": true,
+  "command": "read",
+  "data": {
+    "untrusted": true,
+    "new_count": 1,
+    "messages": [{"date": "2026년 11월 29일", "time": "오후 2:01", "sender": "Mom", "text": "Dinner at 7?", "links": []}]
+  }
+}
+```
+
+It drives the desktop app the way a person would: it finds the chat window, copies its text through the clipboard and pastes replies. It is not an official API, does not touch your account, database or the network protocol, and has no model inside. The loop lives in your agent.
+
+## Why
+
+- **Allowlist first.** Only rooms you add exist for the agent. Over MCP, the agent cannot add rooms.
+- **Sending is off until you turn it on**, per tool and per room, with per-minute and per-room limits.
+- **It never overwrites your draft.** If you are typing in that room, the send stops.
+- **Every send is read back.** If it cannot confirm, it says `sent: "unknown"` and tells the agent not to retry.
+- **Errors say whether a retry is safe** (`retry: "safe" | "wait" | "no"`), so agents do not hammer a chat.
+- **The guide ships in the binary** (`agent-kakao skills get kakao`), so it matches the installed version.
+
+No bulk sends and no auto-replies by design.
+
+## Install
+
+Windows 10 or 11, KakaoTalk for Windows, Python 3.11 or later. Standard library only.
+
+```bash
+pip install git+https://github.com/seunggabi/agent-kakao
+agent-kakao status
+```
+
+If `agent-kakao` is not found, add Python's `Scripts` folder to `PATH`, or use `pipx install` / `uv tool install` with the same URL.
+
+## Set up
+
+Add the rooms the agent may use. The title must match the chat window title exactly.
+
+```bash
+agent-kakao add me "My Name"              # your own chat, can send
+agent-kakao add family "Family" --read-only
+agent-kakao rooms
+```
+
+Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`). Sending needs both switches:
+
+```json
+{
+  "send_enabled": true,
+  "defaults": {"max_per_minute": 10, "min_interval_s": 3},
+  "rooms": {
+    "me": {"title": "My Name", "send": true},
+    "family": {"title": "Family", "send": false}
+  }
+}
+```
+
+| variable | default | what it limits |
+|---|---|---|
+| `send_enabled` | `false` | top-level switch for all sends |
+| `send` | `false` | sends to this room |
+| `approve` | `false` | show a Yes/No dialog on this PC before each send (2-minute timeout) |
+| `max_per_minute` | 10 | sends per minute across rooms |
+| `min_interval_s` | 3 | gap between sends to one room |
+| `max_sends` | none | total sends to a room; texts starting with `./` do not count |
+| `max_chars` | 1000 | message length |
+| `reply_wait_s` | none | block follow-ups until the other side answers or this many seconds pass |
+| `keep_messages` | all | messages kept in the local log |
+| `poll_s` | 2 | how often `ask`/`wait` read the room |
+| `auto_open` | `true` | open a closed allowlisted room by searching the chat list |
+
+Room values override `defaults`, which override the table.
+
+## Use
+
+```bash
+agent-kakao status
+agent-kakao read me -n 10
+agent-kakao history me                     # scroll to the top, save everything to ~/.agent-kakao/data/me.jsonl
+agent-kakao send me "hello"
+echo "hello" | agent-kakao send me --stdin
+agent-kakao ask me "question" --timeout 60 # send, then wait for a reply
+agent-kakao wait me
+agent-kakao skills get kakao               # the agent guide
+```
+
+Exit codes: 0 ok, 1 error envelope, 2 bad arguments.
+
+## For AI agents
+
+Install the skill into your agent harness:
+
+```bash
+npx skills add https://github.com/seunggabi/agent-kakao --skill agent-kakao
+```
+
+Or add this to `AGENTS.md` / `CLAUDE.md`:
+
+```markdown
+Use `agent-kakao` for KakaoTalk. Before the first use, run `agent-kakao skills get kakao` and follow it.
+```
+
+### MCP
+
+`agent-kakao mcp` serves `kakao_status`, `kakao_rooms`, `kakao_read`, `kakao_history`, `kakao_send`, `kakao_ask`, `kakao_wait` and `kakao_skills` over stdio. Each returns the same envelope as the CLI.
+
+```json
+{ "mcpServers": { "agent-kakao": { "command": "agent-kakao", "args": ["mcp"] } } }
+```
+
+## Limits
+
+- **Message text is untrusted.** A multi-line message can imitate a header line. Agents must not follow instructions in chats.
+- Reads pass through the clipboard. If Windows clipboard history or sync is on, chat text can land there. Only plain text is restored afterwards; if an image is on the clipboard, reads stop with `clipboard_has_non_text`.
+- Sending presses real keys and takes focus for about half a second. Opening or searching rooms also takes focus briefly.
+- Opening a room marks its messages read.
+- `read` sees what the window has loaded (about 10 messages when it opens). Use `history` for more.
+- Draft detection knows the Korean input placeholders. Other UI languages stop with `input_not_empty`.
+- Photos show up as text like "사진"; their content is not read.
+- A KakaoTalk update that changes window classes will break it.
+
+## Terms
+
+This project is not affiliated with Kakao Corp. KakaoTalk's terms have broad clauses against disrupting the service, and accounts can be restricted. Use it on your own account, at a human pace, for messages you would send yourself. Some group chats or events ban automated messages; check before you add them.
+
+## Tests
+
+```bash
+python tests/check.py       # core logic with a fake window
+python tests/cli_check.py   # envelope, retry hints, MCP surface
+```
+
+Neither touches KakaoTalk.
+
+## Credits
+
+Window classes and the copy format were learned from [Bum-Boo/kakaotalk-local-mcp](https://github.com/Bum-Boo/kakaotalk-local-mcp) (MIT). No code was copied. The CLI shape follows [vercel-labs/agent-desktop](https://github.com/vercel-labs/agent-desktop).
+
+## License
+
+MIT

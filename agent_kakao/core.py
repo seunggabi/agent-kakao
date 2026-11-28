@@ -1,0 +1,615 @@
+"""KakaoTalk for Windows: allowlisted rooms only, reads via clipboard, sends to rooms that enable it."""
+import ctypes
+import json
+import os
+import pathlib
+import re
+import sys
+import time
+from ctypes import wintypes as w
+
+HOME = pathlib.Path(os.environ.get("AGENT_KAKAO_HOME") or pathlib.Path.home() / ".agent-kakao")
+CONFIG = HOME / "config.json"
+DATA = HOME / "data"
+
+CHAT_CLASS = "EVA_Window_Dblclk"
+LIST_CLASS = "EVA_VH_ListControl_Dblclk"
+EDIT_CLASS = "RICHEDIT50W"
+# An empty input box returns its hint as text. Another hint or UI language fails closed as input_not_empty.
+INPUT_PLACEHOLDERS = ("", "메시지 입력", "챗봇에게 메시지 입력")
+# ponytail: Korean and English UI titles only; other UI languages fail as kakao_not_running.
+MAIN_TITLES = ("카카오톡", "KakaoTalk")
+CHAT_PANEL_ID, SEARCH_EDIT_ID, ROOM_LIST_ID = 1150, 100, 1003
+ROW_FIRST_Y, ROW_HEIGHT, MAX_ROWS_TRIED = 36, 72, 5
+HISTORY_MAX_ROUNDS, HISTORY_STABLE_ROUNDS = 400, 4
+APPROVE_TIMEOUT_MS = 120_000
+# Risk variables. Each can be set in a room, then in config "defaults", then here.
+DEFAULTS = {
+    "send": False,
+    "approve": False,
+    "max_per_minute": 10,
+    "min_interval_s": 3,
+    "max_sends": None,
+    "max_chars": 1000,
+    "reply_wait_s": None,
+    "keep_messages": None,
+    "poll_s": 2,
+    "auto_open": True,
+}
+
+URL_RE = re.compile(r"https?://\S+")
+MSG_RE = re.compile(r"^\[(.+?)\]\s*\[((?:오전|오후|AM|PM)?\s*\d{1,2}:\d{2})\]\s?(.*)$")
+DATE_RE = re.compile(r"^-*\s*(\d{4}년\s*\d{1,2}월\s*\d{1,2}일)(?:\s*\S+요일)?\s*-*$")
+
+
+class KakaoError(Exception):
+    def __init__(self, code, detail=""):
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code = code
+
+
+# --- parsing and merge are pure so check.py can cover them ---
+
+def parse(raw):
+    """Parse the Ctrl+A/Ctrl+C text. A multi-line message can spoof a header line, so treat all text as untrusted."""
+    messages, date, current = [], "", None
+    for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        stripped = line.strip()
+        if m := DATE_RE.match(stripped):
+            date, current = m[1], None
+        elif m := MSG_RE.match(stripped):
+            current = {"date": date, "time": m[2].strip(), "sender": m[1], "text": m[3]}
+            messages.append(current)
+        elif current is not None and stripped:
+            current["text"] += "\n" + stripped
+    return messages
+
+
+def new_since(saved, current):
+    """Return messages after the saved tail. A copy can start earlier or later than saved, and short messages repeat."""
+    if current[:len(saved)] == saved:
+        return current[len(saved):]
+    for size in range(min(5, len(saved)), 0, -1):
+        tail = saved[-size:]
+        for i in range(len(current) - size, -1, -1):
+            if current[i:i + size] == tail:
+                return current[i + size:]
+    return current
+
+
+# --- Win32 ---
+
+class Win32:
+    WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_KEYUP = 0x000C, 0x000D, 0x000E, 0x0100, 0x0101
+    VK_RETURN, VK_CONTROL, CF_UNICODETEXT = 0x0D, 0x11, 13
+
+    def __init__(self):
+        self.u = u = ctypes.WinDLL("user32", use_last_error=True)
+        self.k = k = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.enum_proc = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        u.EnumWindows.argtypes = [self.enum_proc, w.LPARAM]
+        u.EnumChildWindows.argtypes = [w.HWND, self.enum_proc, w.LPARAM]
+        u.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+        u.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+        u.IsWindowVisible.argtypes = [w.HWND]
+        u.IsWindow.argtypes = [w.HWND]
+        u.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
+        u.FindWindowW.argtypes = [w.LPCWSTR, w.LPCWSTR]
+        u.FindWindowW.restype = w.HWND
+        u.GetParent.argtypes = [w.HWND]
+        u.GetParent.restype = w.HWND
+        u.GetDlgCtrlID.argtypes = [w.HWND]
+        u.GetClientRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
+        u.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
+        u.IsIconic.argtypes = [w.HWND]
+        u.GetForegroundWindow.restype = w.HWND
+        u.SetForegroundWindow.argtypes = [w.HWND]
+        u.SetFocus.argtypes = [w.HWND]
+        u.GetFocus.restype = w.HWND
+        u.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
+        u.AttachThreadInput.argtypes = [w.DWORD, w.DWORD, w.BOOL]
+        u.GetKeyboardState.argtypes = [ctypes.POINTER(ctypes.c_ubyte)]
+        u.SetKeyboardState.argtypes = [ctypes.POINTER(ctypes.c_ubyte)]
+        u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        u.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        u.SendMessageW.restype = ctypes.c_ssize_t
+        u.OpenClipboard.argtypes = [w.HWND]
+        u.GetClipboardData.argtypes = [w.UINT]
+        u.GetClipboardData.restype = w.HANDLE
+        u.SetClipboardData.argtypes = [w.UINT, w.HANDLE]
+        u.SetClipboardData.restype = w.HANDLE
+        u.IsClipboardFormatAvailable.argtypes = [w.UINT]
+        k.GlobalAlloc.argtypes = [w.UINT, ctypes.c_size_t]
+        k.GlobalAlloc.restype = w.HGLOBAL
+        k.GlobalLock.argtypes = [w.HGLOBAL]
+        k.GlobalLock.restype = w.LPVOID
+        k.GlobalUnlock.argtypes = [w.HGLOBAL]
+
+    def _text(self, fn, hwnd, size=512):
+        buf = ctypes.create_unicode_buffer(size)
+        fn(hwnd, buf, size)
+        return buf.value
+
+    def _children(self, parent):
+        found = []
+
+        def collect(hwnd, _):
+            found.append(hwnd)
+            return True
+        self.u.EnumChildWindows(parent, self.enum_proc(collect), 0)
+        return found
+
+    def _child(self, parent, cls):
+        kids = [h for h in self._children(parent) if self._text(self.u.GetClassNameW, h) == cls]
+        visible = [h for h in kids if self.u.IsWindowVisible(h)]
+        if not visible:
+            raise KakaoError("control_not_found", cls)
+        return visible[0]
+
+    def chat_windows(self):
+        """Map title to hwnds for open chat windows. The main window has no RichEdit, so it is not listed."""
+        windows = {}
+
+        def collect(hwnd, _):
+            if self.u.IsWindowVisible(hwnd) and self._text(self.u.GetClassNameW, hwnd) == CHAT_CLASS:
+                title = self._text(self.u.GetWindowTextW, hwnd)
+                classes = {self._text(self.u.GetClassNameW, h) for h in self._children(hwnd)}
+                if title and EDIT_CLASS in classes and LIST_CLASS in classes:
+                    windows.setdefault(title, []).append(hwnd)
+            return True
+        self.u.EnumWindows(self.enum_proc(collect), 0)
+        return windows
+
+    def _post_ctrl(self, hwnd, key):
+        """Press Ctrl+key on hwnd without taking focus: attach to its thread and set the Ctrl state it reads."""
+        target = self.u.GetWindowThreadProcessId(hwnd, None)
+        me = self.k.GetCurrentThreadId()
+        self.u.AttachThreadInput(me, target, True)
+        try:
+            state = (ctypes.c_ubyte * 256)()
+            self.u.GetKeyboardState(state)
+            saved = bytes(state)
+            state[self.VK_CONTROL] |= 0x80
+            self.u.SetKeyboardState(state)
+            self.u.PostMessageW(hwnd, self.WM_KEYDOWN, key, 1)
+            time.sleep(0.05)
+            self.u.PostMessageW(hwnd, self.WM_KEYUP, key, 1 | 0xC0000000)
+            time.sleep(0.05)
+            self.u.SetKeyboardState((ctypes.c_ubyte * 256).from_buffer_copy(saved))
+        finally:
+            self.u.AttachThreadInput(me, target, False)
+
+    def _open_clipboard(self):
+        for _ in range(20):
+            if self.u.OpenClipboard(None):
+                return
+            time.sleep(0.05)
+        raise KakaoError("clipboard_busy")
+
+    def _get_clip(self):
+        self._open_clipboard()
+        try:
+            if not self.u.IsClipboardFormatAvailable(self.CF_UNICODETEXT):
+                return None
+            handle = self.u.GetClipboardData(self.CF_UNICODETEXT)
+            pointer = self.k.GlobalLock(handle)
+            try:
+                return ctypes.wstring_at(pointer)
+            finally:
+                self.k.GlobalUnlock(handle)
+        finally:
+            self.u.CloseClipboard()
+
+    def _set_clip(self, text):
+        self._open_clipboard()
+        try:
+            self.u.EmptyClipboard()
+            if text is None:
+                return
+            data = text.encode("utf-16-le") + b"\0\0"
+            handle = self.k.GlobalAlloc(0x0002, len(data))
+            ctypes.memmove(self.k.GlobalLock(handle), data, len(data))
+            self.k.GlobalUnlock(handle)
+            self.u.SetClipboardData(self.CF_UNICODETEXT, handle)
+        finally:
+            self.u.CloseClipboard()
+
+    def read_all(self, hwnd):
+        """Scroll up until nothing older loads. A window starts with 10 messages and loads about 30 per scroll burst."""
+        control = self._child(hwnd, LIST_CLASS)
+        rect = w.RECT()
+        self.u.GetWindowRect(control, ctypes.byref(rect))
+        point = (((rect.top + rect.bottom) // 2) << 16) | ((rect.left + rect.right) // 2)
+        raw, stable = self.read_raw(hwnd), 0
+        for _ in range(HISTORY_MAX_ROUNDS):
+            for _ in range(10):
+                self.u.SendMessageW(control, 0x020A, 120 << 16, point)
+                time.sleep(0.02)
+            time.sleep(0.4)
+            longer = self.read_raw(hwnd)
+            stable = stable + 1 if len(longer) <= len(raw) else 0
+            raw = max(raw, longer, key=len)
+            if stable >= HISTORY_STABLE_ROUNDS:
+                break
+        return raw
+
+    def close_window(self, hwnd):
+        self.u.PostMessageW(hwnd, 0x0010, 0, 0)
+
+    def _guard_clipboard(self):
+        if self.u.CountClipboardFormats() and not self.u.IsClipboardFormatAvailable(self.CF_UNICODETEXT):
+            raise KakaoError("clipboard_has_non_text", "the clipboard holds an image or file; stopped so it is not lost")
+
+    def read_raw(self, hwnd):
+        # ponytail: restores plain text only, an HTML copy loses its extra formats. Save all formats if that hurts.
+        self._guard_clipboard()
+        previous = self._get_clip()
+        self._set_clip(None)
+        try:
+            control = self._child(hwnd, LIST_CLASS)
+            self._post_ctrl(control, ord("A"))
+            self._post_ctrl(control, ord("C"))
+            for _ in range(20):
+                time.sleep(0.05)
+                if copied := self._get_clip():
+                    return copied
+            raise KakaoError("empty_transcript", "the copy came back empty")
+        finally:
+            self._set_clip(previous)
+
+    def _input_text(self, edit):
+        size = self.u.SendMessageW(edit, self.WM_GETTEXTLENGTH, 0, 0) + 1
+        buf = ctypes.create_unicode_buffer(size)
+        self.u.SendMessageW(edit, self.WM_GETTEXT, size, ctypes.addressof(buf))
+        return buf.value.replace("\r\n", "\n").replace("\r", "\n")
+
+    def check_input(self, hwnd):
+        edit = self._child(hwnd, EDIT_CLASS)
+        if self._input_text(edit) not in INPUT_PLACEHOLDERS:
+            raise KakaoError("input_not_empty", "the input box holds a draft; it is never overwritten")
+        return edit
+
+    def _focus(self, hwnd, edit):
+        """Give the input real focus. GetFocus only answers while attached to the window's thread."""
+        foreground = self.u.GetForegroundWindow()
+        me = self.k.GetCurrentThreadId()
+        threads = {self.u.GetWindowThreadProcessId(h, None) for h in (hwnd, foreground) if h} - {me}
+        for thread in threads:
+            self.u.AttachThreadInput(me, thread, True)
+        try:
+            self.u.SetForegroundWindow(hwnd)
+            self.u.SetFocus(edit)
+            time.sleep(0.2)
+            return self.u.GetForegroundWindow() == hwnd and self.u.GetFocus() == edit
+        finally:
+            for thread in threads:
+                self.u.AttachThreadInput(me, thread, False)
+
+    def _visible_child(self, parent, cls, control_id):
+        for hwnd in self._children(parent):
+            if (self._text(self.u.GetClassNameW, hwnd) == cls and self.u.GetDlgCtrlID(hwnd) == control_id
+                    and self.u.IsWindowVisible(hwnd)):
+                return hwnd
+        return None
+
+    def _search_edit(self, main):
+        """Reach the chat tab's search box. Ctrl+Tab changes tabs, Ctrl+F opens the box."""
+        for _ in range(4):
+            if self._visible_child(main, "EVA_Window", CHAT_PANEL_ID):
+                break
+            self.u.SetFocus(self._visible_child(main, LIST_CLASS, ROOM_LIST_ID) or main)
+            self.u.keybd_event(self.VK_CONTROL, 0, 0, 0)
+            self._tap(0x09)
+            self.u.keybd_event(self.VK_CONTROL, 0, 2, 0)
+            time.sleep(0.2)
+        panel = self._visible_child(main, "EVA_Window", CHAT_PANEL_ID)
+        if not panel:
+            raise KakaoError("chat_tab_unavailable")
+        self.u.SetFocus(self._visible_child(panel, LIST_CLASS, ROOM_LIST_ID) or panel)
+        for _ in range(3):
+            edit = self._visible_child(panel, "Edit", SEARCH_EDIT_ID)
+            if edit:
+                return edit
+            self.u.keybd_event(self.VK_CONTROL, 0, 0, 0)
+            self._tap(ord("F"))
+            self.u.keybd_event(self.VK_CONTROL, 0, 2, 0)
+            time.sleep(0.25)
+        raise KakaoError("search_unavailable")
+
+    def _search(self, edit, text):
+        buf = ctypes.create_unicode_buffer(text)
+        self.u.SendMessageW(edit, self.WM_SETTEXT, 0, ctypes.addressof(buf))
+        en_change = (0x0300 << 16) | self.u.GetDlgCtrlID(edit)
+        self.u.SendMessageW(self.u.GetParent(edit), 0x0111, en_change, edit)
+
+    def _double_click(self, hwnd, x, y):
+        point = (y << 16) | x
+        for message, wparam in ((0x0201, 1), (0x0202, 0), (0x0203, 1), (0x0202, 0)):
+            self.u.SendMessageW(hwnd, message, wparam, point)
+
+    def open_room(self, title):
+        """Search the chat list and open the room whose window title matches exactly.
+
+        Rows can't be read without opening them, and opening marks messages read, so this never walks the whole list.
+        A row with another title is closed again and its title is reported.
+        """
+        main = next((h for t in MAIN_TITLES if (h := self.u.FindWindowW(CHAT_CLASS, t))), None)
+        if not main:
+            raise KakaoError("kakao_not_running")
+        previous = self.u.GetForegroundWindow()
+        me = self.k.GetCurrentThreadId()
+        threads = {self.u.GetWindowThreadProcessId(h, None) for h in (main, previous) if h} - {me}
+        for thread in threads:
+            self.u.AttachThreadInput(me, thread, True)
+        edit, others = None, []
+        try:
+            # SW_RESTORE brings a minimized main window back; SW_SHOW leaves it minimized and the search fails.
+            self.u.ShowWindow(main, 9 if self.u.IsIconic(main) else 5)
+            self.u.SetForegroundWindow(main)
+            time.sleep(0.2)
+            if self.u.GetForegroundWindow() != main:
+                raise KakaoError("focus_failed")
+            edit = self._search_edit(main)
+            self._search(edit, title)
+            time.sleep(0.6)
+            rooms = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+            if not rooms:
+                raise KakaoError("search_unavailable")
+            rect = w.RECT()
+            self.u.GetClientRect(rooms, ctypes.byref(rect))
+            for row in range(MAX_ROWS_TRIED):
+                y = ROW_FIRST_Y + row * ROW_HEIGHT
+                if y >= rect.bottom:
+                    break
+                before = {h for hs in self.chat_windows().values() for h in hs}
+                self._double_click(rooms, max(1, rect.right // 2), y)
+                opened = []
+                for _ in range(24):
+                    time.sleep(0.05)
+                    opened = [(t, h) for t, hs in self.chat_windows().items() for h in hs if h not in before]
+                    if opened:
+                        break
+                if not opened:
+                    break
+                for found, hwnd in opened:
+                    if found == title:
+                        time.sleep(0.6)
+                        return hwnd
+                    others.append(found)
+                    self.u.PostMessageW(hwnd, 0x0010, 0, 0)
+                    time.sleep(0.2)
+            hint = f"Opened and closed again: {others}" if others else "the search found nothing; is KakaoTalk logged in?"
+            raise KakaoError("room_not_found", f"no room with exactly this title. {hint}")
+        finally:
+            if edit:
+                self._search(edit, "")
+            # Only an attached thread may hand the foreground back.
+            if previous and previous != main:
+                self.u.SetForegroundWindow(previous)
+            for thread in threads:
+                self.u.AttachThreadInput(me, thread, False)
+
+    def _tap(self, key):
+        self.u.keybd_event(key, 0, 0, 0)
+        time.sleep(0.03)
+        self.u.keybd_event(key, 0, 2, 0)
+
+    def send_text(self, hwnd, text):
+        # WM_SETTEXT fills the box but KakaoTalk ignores Enter for it, and a posted Enter only adds a newline.
+        # So this pastes with real keys, which takes focus for about half a second.
+        edit = self.check_input(hwnd)
+        self._guard_clipboard()
+        previous_clip, previous_window = self._get_clip(), self.u.GetForegroundWindow()
+        try:
+            self._set_clip(text)
+            if not self._focus(hwnd, edit):
+                raise KakaoError("focus_failed", "could not focus the input box; stopped so keys do not go to another window")
+            time.sleep(0.2)
+            self.u.keybd_event(self.VK_CONTROL, 0, 0, 0)
+            self._tap(ord("V"))
+            self.u.keybd_event(self.VK_CONTROL, 0, 2, 0)
+            time.sleep(0.25)
+            if self._input_text(edit) != text or self.u.GetForegroundWindow() != hwnd:
+                empty = ctypes.create_unicode_buffer("")
+                self.u.SendMessageW(edit, self.WM_SETTEXT, 0, ctypes.addressof(empty))
+                raise KakaoError("paste_mismatch", "the input box did not match the text; Enter was not pressed")
+            self._tap(self.VK_RETURN)
+            time.sleep(0.1)
+        finally:
+            self._set_clip(previous_clip)
+            if previous_window and previous_window != hwnd:
+                self.u.SetForegroundWindow(previous_window)
+
+
+def approve_dialog(title, text):
+    """Ask the person at this PC when a room sets approve. Nothing here may click it."""
+    MB_YESNO, MB_ICONQUESTION, MB_DEFBUTTON2 = 0x4, 0x20, 0x100
+    MB_SETFOREGROUND, MB_TOPMOST, IDYES = 0x10000, 0x40000, 6
+    fn = ctypes.windll.user32.MessageBoxTimeoutW
+    fn.argtypes = [w.HWND, w.LPCWSTR, w.LPCWSTR, w.UINT, w.WORD, w.DWORD]
+    flags = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST
+    body = f"To: {title}\n\n{text}\n\nSend this message?"
+    return fn(None, body, "agent-kakao: approve send", flags, 0, APPROVE_TIMEOUT_MS) == IDYES
+
+
+# --- bridge: allowlist, gates, transcript store ---
+
+class Bridge:
+    def __init__(self, win=None, approve=approve_dialog, data=DATA, config=CONFIG, now=time.time, sleep=time.sleep):
+        self._win, self.approve, self.data, self.config_path = win, approve, pathlib.Path(data), pathlib.Path(config)
+        self.now, self.sleep = now, sleep
+
+    @property
+    def win(self):
+        """Created on first use, so config and skills commands run on any OS."""
+        if self._win is None:
+            if sys.platform != "win32":
+                raise KakaoError("unsupported_platform", "KakaoTalk for Windows only")
+            self._win = Win32()
+        return self._win
+
+    def config(self):
+        if not self.config_path.exists():
+            return {"send_enabled": False, "rooms": {}}
+        return json.loads(self.config_path.read_text("utf-8"))
+
+    def var(self, room, key):
+        for source in (room, self.config().get("defaults", {}), DEFAULTS):
+            if key in source:
+                return source[key]
+
+    def room(self, alias):
+        room = self.config().get("rooms", {}).get(alias)
+        if not room:
+            raise KakaoError("room_not_allowed", alias)
+        return room
+
+    def hwnd(self, room):
+        found = self.win.chat_windows().get(room["title"], [])
+        if not found and self.var(room, "auto_open"):
+            found = [self.win.open_room(room["title"])]
+        if not found:
+            raise KakaoError("room_not_open", "open this room in its own KakaoTalk window, or turn on auto_open")
+        if len(found) > 1:
+            raise KakaoError("room_ambiguous", "several windows have this title")
+        return found[0]
+
+    def rooms(self):
+        open_titles = set(self.win.chat_windows())
+        return [{"alias": a, "title": r["title"], "open": r["title"] in open_titles, "send": bool(self.var(r, "send"))}
+                for a, r in self.config().get("rooms", {}).items()]
+
+    def _log(self, alias):
+        return self.data / f"{alias}.jsonl"
+
+    def _state_path(self):
+        return self.data / "state.json"
+
+    def _state(self):
+        path = self._state_path()
+        return json.loads(path.read_text("utf-8")) if path.exists() else {"sends": [], "rooms": {}}
+
+    def _save_state(self, state):
+        self.data.mkdir(parents=True, exist_ok=True)
+        self._state_path().write_text(json.dumps(state, ensure_ascii=False), "utf-8")
+
+    def saved(self, alias):
+        path = self._log(alias)
+        return [json.loads(x) for x in path.read_text("utf-8").splitlines()] if path.exists() else []
+
+    def sync(self, alias):
+        """Read the room and append unseen messages to its log. Return only the unseen ones."""
+        current = parse(self.win.read_raw(self.hwnd(self.room(alias))))
+        self.current = current
+        saved = self.saved(alias)
+        fresh = new_since(saved, current)
+        if fresh:
+            keep = self.var(self.room(alias), "keep_messages")
+            lines = saved + fresh
+            self.data.mkdir(parents=True, exist_ok=True)
+            self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in (lines[-keep:] if keep else lines)), "utf-8")
+        return fresh
+
+    def read(self, alias, limit=30):
+        fresh = self.sync(alias)
+        tail = self.current[-limit:]
+        for m in tail:
+            m["links"] = URL_RE.findall(m["text"])
+        return {"untrusted": True, "new_count": len(fresh), "messages": tail}
+
+    def history(self, alias):
+        """Load the room's whole history into its log. The log holds it; only a summary comes back."""
+        room = self.room(alias)
+        was_open = room["title"] in self.win.chat_windows()
+        hwnd = self.hwnd(room)
+        current = parse(self.win.read_all(hwnd))
+        keep = self.var(room, "keep_messages")
+        self.data.mkdir(parents=True, exist_ok=True)
+        self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in (current[-keep:] if keep else current)), "utf-8")
+        if not was_open:
+            self.win.close_window(hwnd)
+        return {"messages": len(current), "senders": sorted({m["sender"] for m in current}),
+                "first": current[0]["date"] if current else None, "log": str(self._log(alias))}
+
+    def send(self, alias, text):
+        cfg, room = self.config(), self.room(alias)
+        text = text.strip()
+        if not cfg.get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
+        if not text:
+            raise KakaoError("empty_text")
+        limit = self.var(room, "max_chars")
+        if len(text) > limit:
+            raise KakaoError("too_long", f"{len(text)} characters, limit {limit}. Shorten it; do not split it")
+        state = self._state()
+        now = self.now()
+        state["sends"] = [t for t in state["sends"] if now - t < 60]
+        if len(state["sends"]) >= self.var(room, "max_per_minute"):
+            raise KakaoError("rate_limited", "per-minute send limit")
+        room_state = state["rooms"].get(alias, {})
+        if now - room_state.get("last_sent", 0) < self.var(room, "min_interval_s"):
+            raise KakaoError("rate_limited", "minimum interval between sends")
+        max_sends = self.var(room, "max_sends")
+        counted = not text.startswith("./")
+        if counted and max_sends is not None and room_state.get("count", 0) >= max_sends:
+            raise KakaoError("max_sends", f"this room's limit of {max_sends} sends is used up")
+        self.sync(alias)
+        saved = self.saved(alias)
+        wait = self.var(room, "reply_wait_s")
+        if wait and saved and saved[-1]["sender"] == room_state.get("me") and now - room_state.get("last_sent", 0) < wait:
+            raise KakaoError("awaiting_reply", "still waiting for a reply to the last message")
+        self.win.check_input(self.hwnd(room))
+        if self.var(room, "approve") and not self.approve(room["title"], text):
+            raise KakaoError("not_approved")
+        # The window may have closed while the dialog was open.
+        self.win.send_text(self.hwnd(room), text)
+        state["sends"].append(self.now())
+        room_state = state["rooms"].setdefault(alias, {})
+        room_state["last_sent"] = self.now()
+        room_state["count"] = room_state.get("count", 0) + counted
+        self._save_state(state)
+        for _ in range(5):
+            self.sleep(0.4)
+            mine = [m for m in self.sync(alias) if m["text"] == text]
+            if mine:
+                state["rooms"][alias]["me"] = mine[-1]["sender"]
+                self._save_state(state)
+                return {"sent": True, "verified": True}
+        return {"sent": "unknown", "verified": False, "note": "could not confirm the send. Do not retry; check the window"}
+
+    def wait_reply(self, alias, timeout=None):
+        """Poll until someone other than us writes. Each poll uses the clipboard, so poll only while waiting."""
+        me = self._state()["rooms"].get(alias, {}).get("me")
+        room = self.room(alias)
+        deadline = self.now() + (timeout or self.var(room, "reply_wait_s") or 60)
+        while self.now() < deadline:
+            self.sync(alias)
+            saved = self.saved(alias)
+            last_mine = max((i for i, m in enumerate(saved) if m["sender"] == me), default=-1)
+            replies = saved[last_mine + 1:]
+            if replies:
+                return {"untrusted": True, "replied": True, "messages": replies}
+            self.sleep(self.var(room, "poll_s"))
+        return {"untrusted": True, "replied": False, "messages": []}
+
+    def ask(self, alias, text, timeout=None):
+        sent = self.send(alias, text)
+        return {**sent, **self.wait_reply(alias, timeout)} if sent["verified"] else sent
+
+    def _write_config(self, cfg):
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+
+    def add_room(self, alias, title, read_only=False):
+        cfg = self.config()
+        room = {"title": title, "send": not read_only}
+        cfg.setdefault("rooms", {})[alias] = room
+        self._write_config(cfg)
+        return room
+
+    def remove_room(self, alias):
+        cfg = self.config()
+        if cfg.get("rooms", {}).pop(alias, None) is None:
+            raise KakaoError("room_not_allowed", alias)
+        self._write_config(cfg)
+        return {"removed": alias}
