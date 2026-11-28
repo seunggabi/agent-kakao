@@ -48,10 +48,10 @@ CUES = {
     "event": ("회의", "미팅", "모임", "약속", "일정", "예정", "예약", "생일", "결혼식"),
 }
 WEEKDAYS = "월화수목금토일"
-DAY_WORDS = {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}
+DAY_WORDS = {"내일모레": 2, "오늘": 0, "내일": 1, "모레": 2, "글피": 3}  # longer words first
 DATE_MD = re.compile(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일|(?<!\d)(\d{1,2})/(\d{1,2})(?!\d)")
 WEEKDAY_RE = re.compile(r"(다음\s*주|담주|이번\s*주)?\s*([월화수목금토일])요일")
-HOUR_RE = re.compile(r"(오전|오후|아침|점심|저녁|밤)?\s*(\d{1,2})\s*시(\s*(\d{1,2})\s*분|\s*반)?")
+HOUR_RE = re.compile(r"(새벽|오전|오후|아침|점심|저녁|밤)?\s*(\d{1,2})\s*시(?!간)(\s*(\d{1,2})\s*분|\s*반)?")
 
 
 def due_date(text, sent):
@@ -64,16 +64,21 @@ def due_date(text, sent):
     if m := DATE_MD.search(text):
         month, d = int(m[1] or m[3]), int(m[2] or m[4])
         try:
-            day = datetime.date(sent.year, month, d)
-            if day < sent.date() - datetime.timedelta(days=180):
-                day = day.replace(year=sent.year + 1)
+            candidate = datetime.date(sent.year, month, d)
+            if candidate < sent.date() - datetime.timedelta(days=180):
+                candidate = candidate.replace(year=sent.year + 1)
+            day = candidate
         except ValueError:
-            day = None
+            pass  # 24/7 or 2/30 is not a date; keep what 내일/모레 found
     if m := WEEKDAY_RE.search(text):
         target = WEEKDAYS.index(m[2])
-        ahead = (target - sent.weekday()) % 7
-        if m[1] and m[1].replace(" ", "") in ("다음주", "담주"):
-            ahead += 7
+        week = m[1].replace(" ", "") if m[1] else ""
+        if week in ("다음주", "담주"):
+            ahead = 7 - sent.weekday() + target  # that weekday in the week after this one
+        elif week == "이번주":
+            ahead = target - sent.weekday()  # may be in the past
+        else:
+            ahead = (target - sent.weekday()) % 7  # the next one, today included
         day = sent.date() + datetime.timedelta(days=ahead)
     clock = HOUR_RE.search(text)
     if day is None and clock is None:
@@ -82,7 +87,11 @@ def due_date(text, sent):
     if not clock:
         return day.isoformat()
     hour = int(clock[2]) % 24
-    if clock[1] in ("오후", "저녁", "밤") and hour < 12:
+    if clock[1] in ("오전", "새벽") and hour == 12:
+        hour = 0
+    elif clock[1] == "밤" and hour == 12:
+        hour = 0
+    elif clock[1] in ("오후", "저녁", "밤") and hour < 12:
         hour += 12
     elif clock[1] is None and 1 <= hour <= 7:
         hour += 12  # "3시" in a chat almost always means the afternoon

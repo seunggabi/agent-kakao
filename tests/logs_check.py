@@ -20,10 +20,17 @@ sent = datetime.datetime(2026, 11, 27, 14, 0)  # a Friday
 assert logs.due_date("내일 3시에 봐요", sent) == "2026-11-28T15:00"
 assert logs.due_date("오전 10시 반 회의", sent) == "2026-11-27T10:30"
 assert logs.due_date("12월 3일까지 제출", sent) == "2026-12-03"
-assert logs.due_date("다음 주 월요일", sent) == "2026-11-30" or logs.due_date("다음 주 월요일", sent) == "2026-12-07"
+assert logs.due_date("다음 주 월요일", sent) == "2026-11-30", "Friday: next week's Monday is in 3 days"
+assert logs.due_date("다음주 금요일", sent) == "2026-12-04"
+assert logs.due_date("이번 주 수요일", sent) == "2026-11-25", "this week's Wednesday already passed"
 assert logs.due_date("월요일에 보자", sent) == "2026-11-30"
 assert logs.due_date("1/5 오후 7시", sent) == "2027-01-05T19:00", "January after November rolls to next year"
 assert logs.due_date("그냥 잡담", sent) is None
+assert logs.due_date("새벽 3시 출발", sent) == "2026-11-27T03:00"
+assert logs.due_date("밤 12시", sent) == "2026-11-27T00:00" and logs.due_date("오전 12시", sent) == "2026-11-27T00:00"
+assert logs.due_date("3시간 걸려요", sent) is None, "a duration is not a time"
+assert logs.due_date("내일모레 보자", sent) == "2026-11-29"
+assert logs.due_date("내일 24/7 열어요", sent) == "2026-11-28", "24/7 is not a date"
 
 found = logs.todos([M("갑", "금요일까지 보고서 보낼게요"), M("을", "ㅋㅋㅋ"), M("을", "내일 7시 저녁 약속 잊지마")], when)
 assert [f["message"]["text"][:3] for f in found] == ["금요일", "내일 "], found
