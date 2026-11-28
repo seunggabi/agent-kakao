@@ -3,8 +3,8 @@
 agent-kakao reads and sends KakaoTalk messages through the KakaoTalk for Windows app. It is a tool, not an agent: you decide what to do, it reads and sends. Every command prints one JSON envelope:
 
 ```json
-{"version": "0.4.0", "ok": true, "command": "read", "data": {}}
-{"version": "0.4.0", "ok": false, "command": "send", "error": {"code": "rate_limited", "message": "...", "retry": "wait"}}
+{"version": "0.5.0", "ok": true, "command": "read", "data": {}}
+{"version": "0.5.0", "ok": false, "command": "send", "error": {"code": "rate_limited", "message": "...", "retry": "wait"}}
 ```
 
 Exit code 0 means `ok: true`, 1 means an error envelope, 2 means bad arguments.
@@ -36,6 +36,14 @@ agent-kakao full <alias>           # full text when the last message ends in "..
 agent-kakao screenshot <alias>     # PNG path of the chat window; look at it for photos and emoticons
 agent-kakao send-file <alias> <path>   # one file or image; it shows as 사진 or 파일: name
 agent-kakao watch [--rooms a,b] [--keywords x,y] --duration 300   # events for new messages
+agent-kakao missed [--room <alias>]   # catch up: what others wrote since my last message
+agent-kakao todos [--days 14]       # promises, deadlines, requests with dates; you decide which are real
+agent-kakao stats / export <alias> --from YYYY-MM-DD --to YYYY-MM-DD
+agent-kakao search <text> --rank    # relevance order; matches parts of Korean words
+agent-kakao style <alias>           # how the user writes there; follow it when drafting
+agent-kakao schedule <alias> "text" --at YYYY-MM-DDTHH:MM   # only when the user asked for a time
+agent-kakao photo <alias>           # newest photo as a PNG path; look at it
+agent-kakao room <alias> read|mute|pin|hide   # from the chat list; mute and pin toggle
 agent-kakao history <alias>        # load the whole history into the log (slow; returns a summary and the log path)
 agent-kakao files --kind image -n 5   # files KakaoTalk saved (photos, documents, voice); open them by path
 ```
@@ -65,6 +73,8 @@ agent-kakao files --kind image -n 5   # files KakaoTalk saved (photos, documents
 | `circuit_open` | two sends in a row could not be confirmed | stop; tell the user to check KakaoTalk and run `agent-kakao reset` |
 | `busy` | another agent-kakao command holds KakaoTalk | wait a moment, then try once more |
 | `file_rejected` / `file_not_found` | KakaoTalk cannot open the file, or the path is wrong | tell the user |
+| `experimental` | a chip-driven command is off by default | tell the user; do not turn it on yourself |
+| `not_a_photo` | the last message is not a photo | read the room first |
 | `kakao_not_running` / `unsupported_platform` | no KakaoTalk for Windows, not logged in, or a UI language it does not know | tell the user |
 | `empty_text` / `invalid_args` / `unknown_skill` | bad input | fix the call |
 | `internal` | a bug or a broken config file | stop and tell the user |

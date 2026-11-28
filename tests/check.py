@@ -27,6 +27,11 @@ assert new_since(same * 2, same * 3) == same, "a repeated short message still co
 
 
 class FakeWin:
+    is_locked = False
+
+    def locked(self):
+        return self.is_locked
+
     def __init__(self, title="방"):
         self.title, self.lines, self.sent = title, [], []
         self.reply = None
@@ -455,3 +460,55 @@ with tempfile.TemporaryDirectory() as tmp:
     clock.t += 5
     assert code(lambda: b.send_file("a", str(pic))) == "max_sends", "files count toward the room limit"
 print("agent-kakao review fixes check ok")
+
+
+import datetime  # noqa: E402
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": {**ROOM, "signature": "- 자동 전송"}})
+    assert b.send("a", "안녕")["verified"] and win.sent[-1] == "안녕" + chr(10) + "- 자동 전송", "a room can sign what the tool sends"
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    win.is_locked = True
+    q = b.send("a", "잠금 중")
+    assert q["queued"] and win.sent == [], "a locked PC queues instead of typing into the lock screen"
+    assert b.flush()["locked"] is True and win.sent == []
+    later = (datetime.datetime.now() + datetime.timedelta(hours=1)).isoformat(timespec="minutes")
+    s_ = b.schedule("a", "나중에", later)
+    win.is_locked = False
+    out = b.flush()
+    assert [r["id"] for r in out["sent"]] == [q["id"]] and win.sent == ["잠금 중"], "only due items go out"
+    assert [i["id"] for i in b.queue()["items"]] == [s_["id"]]
+    assert b.cancel(s_["id"]) == {"cancelled": s_["id"]} and b.queue()["items"] == []
+    assert code(lambda: b.schedule("a", "과거", "2020-01-01T09:00")) == "invalid_args"
+    assert code(lambda: b.schedule("a", "x", "내일")) == "invalid_args"
+print("agent-kakao queue/schedule check ok")
+
+from agent_kakao import logs as _logs  # noqa: E402
+
+st = _logs.style([{"sender": "나", "text": t} for t in ("넵 알겠습니다", "ㅋㅋㅋ 좋아요", "내일 봐요~", "사진")] +
+                 [{"sender": "남", "text": "안녕"}], "나")
+assert st["messages"] == 3 and st["laugh"] == 0.33 and st["polite"] == 1.0 and "요" in "".join(st["endings"]), st
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM}, approve=True)
+    b.send("a", "시작")
+    win.lines.append("[상대] [09:00] 예전 질문")
+    real_sleep = clock.sleep
+    arrivals = [["[상대] [09:01] 그냥 잡담"], ["[상대] [09:02] @나 내일 회의 몇 시?"], ["[상대] [09:03] @나 또 질문"]]
+
+    def tick(s):
+        real_sleep(s)
+        if arrivals:
+            win.lines += arrivals.pop(0)
+    b.sleep = tick
+    seen = []
+    rules = [{"room": "a", "mention": True, "every_s": 60, "approve": True}]
+    out = b.autoreply(rules, lambda e: "3시예요" if "회의" in e["message"]["text"] else "", interval=5, duration=16,
+                      on_event=seen.append)
+    sent = [r for r in out["replies"] if r.get("verified")]
+    assert [r["reply"] for r in sent] == ["3시예요"], out
+    assert any(r.get("skipped") == "too_soon" for r in out["replies"]), "one reply per room per minute"
+    assert asked and asked[-1][1].startswith("[auto-reply]"), "a person approves each auto reply"
+print("agent-kakao style/autoreply check ok")

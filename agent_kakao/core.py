@@ -36,6 +36,8 @@ DEFAULTS = {
     "poll_s": 2,
     "auto_open": True,
     "duplicate_window_s": 60,
+    "signature": None,
+    "queue_when_locked": True,
     "max_unconfirmed": 2,
 }
 TESTED_KAKAO = ("26.10.0",)  # KakaoTalk versions this release was tried against
@@ -91,7 +93,9 @@ def parse(raw):
 
 DAY_RE = re.compile(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일")
 CLOCK_RE = re.compile(r"(오전|오후|AM|PM)?\s*(\d{1,2}):(\d{2})")
-AD_MARK = "(광고)"  # Korean law makes advertising messages start with this mark
+AD_MARK = "(광고)"
+# Words that mark marketing in channel messages; the copied text drops the (광고) label the list shows.
+PROMO_WORDS = ("(광고)", "수신거부", "수신 거부", "혜택", "쿠폰", "이벤트", "할인", "리워드", "특가", "프로모션", "무료")  # Korean law makes advertising messages start with this mark
 
 
 def when(message):
@@ -121,7 +125,7 @@ def overview(messages, keywords=()):
     for m in messages:
         senders[m["sender"]] = senders.get(m["sender"], 0) + 1
     links = [u for m in messages for u in URL_RE.findall(m["text"])]
-    ads = sum(1 for m in messages if m["text"].lstrip().startswith(AD_MARK))
+    ads = sum(1 for m in messages if AD_MARK in m["text"][:40])  # channels often put a header line before it
     hits = {k: sum(1 for m in messages if k.casefold() in m["text"].casefold()) for k in keywords}
     return {"messages": len(messages), "senders": dict(sorted(senders.items(), key=lambda kv: -kv[1])[:10]),
             "links": links[-20:], "keyword_hits": {k: n for k, n in hits.items() if n},
@@ -230,6 +234,13 @@ class Win32:
 
     def kakao_version(self):
         """File version of the running KakaoTalk.exe, such as 26.10.0.5364, or None."""
+        exe = self.kakao_exe()
+        if not exe:
+            return None
+        return self._file_version(exe)
+
+    def kakao_exe(self):
+        """Full path of the running KakaoTalk.exe, or None."""
         main = next((h for t in MAIN_TITLES if (h := self.u.FindWindowW(CHAT_CLASS, t))), None)
         if not main:
             return None
@@ -247,20 +258,33 @@ class Win32:
                 return None
         finally:
             self.k.CloseHandle(process)
+        return path.value
+
+    def _file_version(self, exe):
         v = ctypes.WinDLL("version")
         v.GetFileVersionInfoSizeW.argtypes = [w.LPCWSTR, ctypes.c_void_p]
         v.GetFileVersionInfoW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p]
         v.VerQueryValueW.argtypes = [ctypes.c_void_p, w.LPCWSTR, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(w.UINT)]
-        n = v.GetFileVersionInfoSizeW(path.value, None)
+        n = v.GetFileVersionInfoSizeW(exe, None)
         if not n:
             return None
         info = ctypes.create_string_buffer(n)
-        v.GetFileVersionInfoW(path.value, 0, n, info)
+        v.GetFileVersionInfoW(exe, 0, n, info)
         fixed, length = ctypes.c_void_p(), w.UINT()
         if not v.VerQueryValueW(info, "\\", ctypes.byref(fixed), ctypes.byref(length)):
             return None
         ms, ls = ctypes.cast(fixed, ctypes.POINTER(w.DWORD * 4)).contents[2:4]
         return f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
+
+    def locked(self):
+        """True while the Windows session is locked (or on the secure desktop), when keys cannot reach KakaoTalk."""
+        self.u.OpenInputDesktop.restype = w.HANDLE
+        desk = self.u.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_SWITCHDESKTOP
+        if not desk:
+            return True
+        self.u.CloseDesktop.argtypes = [w.HANDLE]
+        self.u.CloseDesktop(desk)
+        return False
 
     def chat_windows(self):
         """Map title to hwnds for open chat windows. The main window has no RichEdit, so it is not listed."""
@@ -826,6 +850,270 @@ class Win32:
             if previous_window and previous_window != hwnd:
                 self.u.SetForegroundWindow(previous_window)
 
+    # --- chat list right-click menu: read, mute, pin, hide, leave without opening the room ---
+
+    def _list_menu(self, main, row_y):
+        """Right-click a chat-list row and return (layout, groups in screen coordinates) or raise."""
+        ui, scr = self._screen()
+        lst = self._rect(self._visible_child(main, LIST_CLASS, ROOM_LIST_ID))
+        if self.u.GetForegroundWindow() != main:
+            raise KakaoError("focus_failed", "the KakaoTalk window lost the foreground; no click was made")
+        x, y = lst.left + 120, lst.top + row_y
+        area = (x - 10, y - 420, x + 320, y + 420)
+        for _ in range(2):  # right after a window closes, the first click can go to activating the list
+            scr.click(x, y, right=True)
+            time.sleep(0.6)
+            width, height, px = scr.grab(*area)
+            runs = [(ui.menu_box(width, height, px, c), c) for c in range(10, 20)]
+            found, probe = max(((r, c) for r, c in runs if r), key=lambda rc: rc[0][1] - rc[0][0], default=(None, 0))
+            if found and found[1] - found[0] >= 100:
+                break
+        if not found or found[1] - found[0] < 100:
+            # No menu is open, so no Escape: with nothing to close it hides KakaoTalk's main window.
+            raise KakaoError("menu_not_found", "the chat list menu did not appear")
+        left, right = ui.bright_run(width, px, found[0] + 3, probe)
+        rows = [(area[0] + left, area[1] + a, area[0] + right, area[1] + b) for a, b, _ in
+                ui.menu_rows(width, height, px, left, right, *found)]
+        groups = ui.menu_groups([(r[1], r) for r in rows])
+        layout = ui.LIST_MENUS.get(tuple(len(g) for g in groups))
+        if not layout:
+            scr.press(0x1B)
+            raise KakaoError("menu_unexpected", f"unknown menu layout {[len(g) for g in groups]}; nothing clicked")
+        return layout, [[r for _, r in g] for g in groups]
+
+    def _click_item(self, groups, at):
+        ui, scr = self._screen()
+        left, top, right, bottom = groups[at[0]][at[1]]
+        scr.click(left + 30, (top + bottom) // 2)
+        time.sleep(0.5)
+
+    def _search_first(self, title):
+        """Focus the main window, search the chat list for title and return (main, search edit)."""
+        main = next((h for t in MAIN_TITLES if (h := self.u.FindWindowW(CHAT_CLASS, t))), None)
+        if not main:
+            raise KakaoError("kakao_not_running")
+        self.u.ShowWindow(main, 9 if self.u.IsIconic(main) else 5)
+        if not self._focus(main, main) and self.u.GetForegroundWindow() != main:
+            self.u.SetForegroundWindow(main)
+            time.sleep(0.3)
+        edit = self._search_edit(main)
+        self._search(edit, title)
+        time.sleep(0.7)
+        return main, edit
+
+    def list_action(self, title, action, confirm=None):
+        """Apply a chat-list menu action to the room whose title matches exactly.
+
+        confirm(kind) is asked before any menu opens, so its dialog cannot leave a stale menu behind. The target is
+        checked through the rename dialog's text (normal rooms only; channel rooms are not in the search). For leave,
+        this clicks the menu item and leaves KakaoTalk's own confirmation to the person at the PC.
+        """
+        ui, scr = self._screen()
+        if confirm and not confirm("room"):
+            raise KakaoError("not_approved")
+        cursor = scr.cursor()
+        edit = None
+        try:
+            for row in range(MAX_ROWS_TRIED):
+                main, edit = self._search_first(title)
+                row_y = ROW_FIRST_Y + row * ROW_HEIGHT
+                try:
+                    layout, groups = self._list_menu(main, row_y)
+                except KakaoError as e:
+                    if e.code == "menu_not_found":
+                        break  # fewer search results than rows tried
+                    raise
+                if layout["kind"] != "chat":
+                    scr.press(0x1B)  # the menu is open
+                    raise KakaoError("not_supported", "channel rooms are handled through `leave --channel` and `channels`")
+                before = set(self._process_windows(main, CHAT_CLASS))
+                self._click_item(groups, layout["rename"])
+                dialog = next((h for h in self._process_windows(main, CHAT_CLASS) if h not in before), None)
+                name_box = next((k for k in self._children(dialog) if self._text(self.u.GetClassNameW, k) == "Edit"),
+                                None) if dialog else None
+                name = self._control_text(name_box) if name_box else None
+                if dialog:
+                    self.close_window(dialog)  # never saved: closing cancels the rename
+                    time.sleep(0.3)
+                if name != title:
+                    continue  # another row; the search shows partial matches too
+                # ponytail: a new message between this check and the click can reorder the results. The window is
+                # about a second; check the title again after the click if that ever bites.
+                layout, groups = self._list_menu(main, row_y)
+                if action not in layout:
+                    scr.press(0x1B)
+                    raise KakaoError("not_supported", f"{action} is not in the menu for this {layout['kind']} room")
+                if action == "read":
+                    scr.press(ord("R"))  # the open menu's shortcut for mark as read
+                    time.sleep(0.4)
+                else:
+                    self._click_item(groups, layout[action])
+                out = {"room": title, "action": action, "kind": layout["kind"]}
+                if action == "leave":
+                    out["note"] = "KakaoTalk now asks for confirmation; the person at the PC decides there"
+                return out
+            raise KakaoError("room_not_found", "no chat-list row with exactly this title")
+        finally:
+            if edit and self.u.IsWindow(edit):
+                self._search(edit, "")
+            scr.move(*cursor)
+
+    CHIP_Y = 152  # filter chips row, in main-window pixels
+
+    def _select_chip(self, main, pick):
+        """Click a filter chip chosen by pick(chips) and confirm it turned selected."""
+        ui, scr = self._screen()
+        for attempt in range(3):
+            self.u.SetForegroundWindow(main)
+            time.sleep(0.3)
+            if not self.u.IsWindowVisible(main) or self.u.GetForegroundWindow() != main:
+                raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; no chip was clicked")
+            try:
+                return self._click_chip(main, pick)
+            except KakaoError:
+                if attempt == 2:
+                    raise
+
+    def _click_chip(self, main, pick):
+        ui, scr = self._screen()
+        m = self._rect(main)
+        width, _, px = scr.grab(m.left, m.top + self.CHIP_Y, m.right, m.top + self.CHIP_Y + 1)
+        found = ui.chips(width, px, 0)
+        if len(found) < 2:
+            raise KakaoError("chips_not_found", "the chat list filter chips are not visible")
+        index = pick(len(found))
+        left, right, _ = found[index]
+        if self.u.GetForegroundWindow() != main:
+            raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; no chip was clicked")
+        scr.click(m.left + (left + right) // 2, m.top + self.CHIP_Y)
+        time.sleep(0.7)
+        width, _, px = scr.grab(m.left, m.top + self.CHIP_Y, m.right, m.top + self.CHIP_Y + 1)
+        # A selected chip is near-black; its left padding shows it whatever the label and badge look like.
+        if not any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 3, left + 12)):
+            raise KakaoError("chips_not_found", "the filter chip did not turn on")
+
+    def channel_rooms(self, limit=5):
+        """Open the 채널 filter, read the first rooms (opening marks them read) and switch back to 전체."""
+        ui, scr = self._screen()
+        main, edit = self._search_first("")
+        cursor = scr.cursor()
+        rooms = []
+        try:
+            self._select_chip(main, lambda n: n - 1)  # 채널 is the last wide chip
+            self._prove_channel_filter(main)
+            lst_handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+            client = w.RECT()
+            self.u.GetClientRect(lst_handle, ctypes.byref(client))
+            for row in range(limit):
+                y = ROW_FIRST_Y + row * ROW_HEIGHT
+                if y >= client.bottom:
+                    break
+                before = {h for hs in self.chat_windows().values() for h in hs}
+                self._double_click(lst_handle, max(1, client.right // 2), y)
+                opened = None
+                for _ in range(30):
+                    time.sleep(0.1)
+                    opened = next(((t, h) for t, hs in self.chat_windows().items() for h in hs if h not in before), None)
+                    if opened:
+                        break
+                if not opened:
+                    break
+                title, hwnd = opened
+                try:
+                    messages = parse(self.read_raw(hwnd))
+                except KakaoError:
+                    messages = []
+                self.close_window(hwnd)
+                time.sleep(0.3)
+                promo = sum(1 for m in messages if any(k in m["text"] for k in PROMO_WORDS))
+                rooms.append({"title": title, "kind": "channel", "messages": len(messages), "promotional": promo,
+                              "promotional_share": round(promo / len(messages), 2) if messages else 0,
+                              "senders": overview(messages)["senders"], "last": messages[-1] if messages else None})
+        finally:
+            if self.u.IsWindowVisible(main) and self.u.GetForegroundWindow() == main:
+                try:
+                    self._select_chip(main, lambda n: 0)  # back to 전체
+                except KakaoError:
+                    pass
+            scr.move(*cursor)
+        return rooms
+
+    def _open_row(self, main, row):
+        """Double-click a chat-list row and return (title, hwnd) of the window it opened, or None."""
+        lst_handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+        client = w.RECT()
+        self.u.GetClientRect(lst_handle, ctypes.byref(client))
+        y = ROW_FIRST_Y + row * ROW_HEIGHT
+        if y >= client.bottom:
+            return None
+        before = {h for hs in self.chat_windows().values() for h in hs}
+        self._double_click(lst_handle, max(1, client.right // 2), y)
+        for _ in range(30):
+            time.sleep(0.1)
+            opened = next(((t, h) for t, hs in self.chat_windows().items() for h in hs if h not in before), None)
+            if opened:
+                return opened
+        return None
+
+    def _prove_channel_filter(self, main):
+        """Raise unless the chat list shows channel rooms: the first row's menu must have the channel layout."""
+        ui, scr = self._screen()
+        layout, _ = self._list_menu(main, ROW_FIRST_Y)
+        scr.press(0x1B)  # the menu is open
+        time.sleep(0.2)
+        if layout["kind"] != "channel":
+            raise KakaoError("menu_unexpected", "the filter shown is not the channel filter; nothing opened")
+
+    def leave_channel(self, title, confirm, limit=10):
+        """Click "leave" for a channel room found in the 채널 filter; KakaoTalk's own confirmation stays with the person.
+        confirm() is asked before any click. Rows are opened (marking them read) to find the exact title."""
+        ui, scr = self._screen()
+        if not confirm("channel"):
+            raise KakaoError("not_approved")
+        main, edit = self._search_first("")
+        cursor = scr.cursor()
+        chip_set = False
+        try:
+            self._select_chip(main, lambda n: n - 1)
+            chip_set = True
+            self._prove_channel_filter(main)
+            for row in range(limit):
+                opened = self._open_row(main, row)
+                if not opened:
+                    break
+                found, hwnd = opened
+                self.close_window(hwnd)
+                time.sleep(0.3)
+                if found != title:
+                    continue
+                self.u.SetForegroundWindow(main)
+                time.sleep(0.3)
+                self._prove_channel_filter(main)  # the filter must still be on before touching that row
+                layout, groups = self._list_menu(main, ROW_FIRST_Y + row * ROW_HEIGHT)
+                if layout["kind"] != "channel":
+                    scr.press(0x1B)
+                    raise KakaoError("menu_unexpected", "this row's menu is not a channel menu; nothing left")
+                self._click_item(groups, layout["leave"])
+                chip_set = False  # leave the filter as is while KakaoTalk's confirmation is up
+                return {"room": title, "action": "leave", "kind": "channel",
+                        "note": "KakaoTalk now asks for confirmation; the person at the PC decides there"}
+            raise KakaoError("room_not_found", "no channel room with exactly this title near the top of the 채널 filter")
+        finally:
+            if chip_set and self.u.IsWindowVisible(main) and self.u.GetForegroundWindow() == main:
+                try:
+                    self._select_chip(main, lambda n: 0)
+                except KakaoError:
+                    pass
+            scr.move(*cursor)
+
+    def _open_title_at(self, main, row):
+        opened = self._open_row(main, row)
+        if not opened:
+            return None
+        self.close_window(opened[1])
+        time.sleep(0.3)
+        return opened[0]
+
     def _copy_bubble(self, hwnd, rows, i):
         """Use the menu's copy item (two rows above delete) and return what it put on the clipboard."""
         ui, scr = self._screen()
@@ -914,8 +1202,9 @@ def approve_dialog(title, text):
     fn = ctypes.windll.user32.MessageBoxTimeoutW
     fn.argtypes = [w.HWND, w.LPCWSTR, w.LPCWSTR, w.UINT, w.WORD, w.DWORD]
     flags = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST
-    body = f"To: {title}\n\n{text}\n\nSend this message?"
-    return fn(None, body, "agent-kakao: approve send", flags, 0, APPROVE_TIMEOUT_MS) == IDYES
+    question = "Do this?" if text.startswith("[") else "Send this message?"  # [edit], [leave ...], [auto-reply]
+    body = f"To: {title}\n\n{text}\n\n{question}"
+    return fn(None, body, "agent-kakao: approve", flags, 0, APPROVE_TIMEOUT_MS) == IDYES
 
 
 # --- bridge: allowlist, gates, transcript store ---
@@ -1090,18 +1379,22 @@ class Bridge:
         self.win.check_input(self.hwnd(room))
         return state, now
 
-    def send(self, alias, text):
+    def send(self, alias, text, queue=True, approved=False):
         cfg, room = self.config(), self.room(alias)
         text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not cfg.get("send_enabled") or not self.var(room, "send"):
             raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
         if not text:
             raise KakaoError("empty_text")
+        if queue and self.var(room, "queue_when_locked") and self.win.locked():
+            return self._enqueue(alias, text, None)  # unsigned: flush sends it through here again
+        if signature := self.var(room, "signature"):
+            text = f"{text}\n{signature}"  # marks messages the tool sent, when the room asks for it
         limit = self.var(room, "max_chars")
         if len(text) > limit:
             raise KakaoError("too_long", f"{len(text)} characters, limit {limit}. Shorten it; do not split it")
         state, now = self._gates(alias, room, text)
-        if self.var(room, "approve") and not self.approve(room["title"], text):
+        if self.var(room, "approve") and not approved and not self.approve(room["title"], text):
             raise KakaoError("not_approved")
         self.win.check_input(self.hwnd(room))  # the user may have started typing during the dialog
         # The window may have closed while the dialog was open.
@@ -1153,7 +1446,7 @@ class Bridge:
 
     def ask(self, alias, text, timeout=None):
         with self.lock():
-            sent = self.send(alias, text)
+            sent = self.send(alias, text, queue=False)  # ask waits for a reply, so it cannot wait in a queue
         if not sent["verified"]:
             return sent
         try:
@@ -1288,19 +1581,101 @@ class Bridge:
             out[alias] = fresh[-limit:]
         return {"untrusted": True, "since": since.isoformat(timespec="minutes"), "rooms": out, "errors": errors}
 
-    def search(self, query, alias=None, context=2, limit=30):
-        """Search saved logs (no KakaoTalk access). Run history first for a room's older messages."""
-        if not query.strip():
-            raise KakaoError("empty_text", "give a search term")
-        logs = [self._log(alias)] if alias else sorted(self.data.glob("*.jsonl"))
-        results = []
-        for path in logs:
-            name = path.stem
+    def _logs(self, alias=None):
+        """(room, messages) for one room's log or every log. No KakaoTalk access."""
+        paths = [self._log(alias)] if alias else sorted(self.data.glob("*.jsonl"))
+        for path in paths:
             if not path.exists():
                 raise KakaoError("no_log", f"no log for {alias}; run read or history first")
-            messages = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
-            results += [{"room": name, **hit} for hit in search_messages(messages, query, context)]
+            yield path.stem, [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+
+    def search(self, query, alias=None, context=2, limit=30, rank=False):
+        """Search saved logs (no KakaoTalk access). Run history first for a room's older messages.
+        rank orders hits by BM25 relevance (words and Korean two-letter pieces) instead of time."""
+        from . import logs
+        if not query.strip():
+            raise KakaoError("empty_text", "give a search term")
+        results = []
+        for name, messages in self._logs(alias):
+            if rank:
+                for score, i in logs.bm25(messages, query):
+                    results.append({"room": name, "score": round(score, 3), "index": i, "message": messages[i],
+                                    "before": messages[max(0, i - context):i], "after": messages[i + 1:i + 1 + context]})
+            else:
+                results += [{"room": name, **hit} for hit in search_messages(messages, query, context)]
+        if rank:
+            results.sort(key=lambda r: -r["score"])
+            return {"untrusted": True, "query": query, "total": len(results), "hits": results[:limit]}
         return {"untrusted": True, "query": query, "total": len(results), "hits": results[-limit:]}
+
+    def missed(self, alias=None, peek=False):
+        """What others wrote since my last message or since the last catch-up, per room.
+        Refreshes open rooms first. Marks the catch-up point unless peek is set."""
+        state = self._state()
+        rooms, errors = {}, {}
+        targets = [alias] if alias else self._aliases()
+        for a in targets:
+            try:
+                self.sync(a)
+            except KakaoError as e:
+                errors[a] = e.code
+        for name, messages in self._logs(alias):
+            room_state = state["rooms"].get(name, {})
+            me = room_state.get("me")
+            start = max((i for i, m in enumerate(messages) if me and m["sender"] == me), default=-1)
+            mark = room_state.get("caught_up")
+            if isinstance(mark, dict):
+                i, key = mark["count"] - 1, mark["last"]
+                fits = 0 <= i < len(messages) and [messages[i].get("date"), messages[i].get("time"), messages[i]["text"]] == key
+                at = i if fits else max((k for k, m in enumerate(messages)
+                                         if [m.get("date"), m.get("time"), m["text"]] == key), default=-1)
+                start = max(start, at)
+            fresh = [m for m in messages[start + 1:] if m["sender"] != me]
+            if fresh:
+                rooms[name] = {"messages": fresh[-100:], "count": len(fresh), "omitted": max(0, len(fresh) - 100),
+                               "overview": overview(fresh, self.config().get("keywords", []))}
+            if not peek and messages:
+                last = messages[-1]
+                state["rooms"].setdefault(name, {})["caught_up"] = {
+                    "count": len(messages), "last": [last.get("date"), last.get("time"), last["text"]]}
+        if not peek:
+            self._save_state(state)
+        return {"untrusted": True, "rooms": rooms, "errors": errors}
+
+    def todos(self, alias=None, days=14):
+        """Promises, deadlines, requests and dated events from the logs of the last N days, oldest first."""
+        import datetime
+        from . import logs
+        start = datetime.date.today() - datetime.timedelta(days=days)
+        found = []
+        for name, messages in self._logs(alias):
+            recent = logs.in_range(messages, when, start=start)
+            found += [{"room": name, **item} for item in logs.todos(recent, when)]
+        found.sort(key=lambda f: f["due"] or "9999")
+        return {"untrusted": True, "since": start.isoformat(), "total": len(found), "items": found[:200]}
+
+    def stats(self, alias=None):
+        from . import logs
+        return {"rooms": {name: logs.stats(messages, when) for name, messages in self._logs(alias)}}
+
+    def export(self, alias, start=None, end=None, fmt="md"):
+        """Write a room's saved log for a date range (YYYY-MM-DD) to a Markdown or JSONL file."""
+        import datetime
+        from . import logs
+
+        def day(value):
+            try:
+                return datetime.date.fromisoformat(value) if value else None
+            except ValueError:
+                raise KakaoError("invalid_args", f"dates look like 2026-11-29, not {value}")
+        first, last = day(start), day(end)
+        name, messages = next(self._logs(alias))
+        picked = logs.in_range(messages, when, first, last)
+        folder = self.data / "exports"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{name}_{start or 'all'}_{end or 'now'}.{'md' if fmt == 'md' else 'jsonl'}"
+        path.write_text(logs.to_markdown(name, picked, when) if fmt == "md" else logs.to_jsonl(picked), "utf-8")
+        return {"path": str(path), "messages": len(picked), "format": fmt}
 
     def digest(self, minutes=None, refresh=True):
         """Per-room overview for an agent to summarize: counts, senders, links, keyword hits, advertising flag.
@@ -1437,6 +1812,250 @@ class Bridge:
         state["unconfirmed"] = state.get("unconfirmed", 0) + 1
         self._save_state(state)
         return {"sent": "unknown", "verified": False, "note": "could not confirm the file in the chat. Do not retry; check the window"}
+
+    # --- queue and schedule: messages that go out later, through send() and all its gates ---
+
+    def _enqueue(self, alias, text, at):
+        import uuid
+        item = {"id": uuid.uuid4().hex[:8], "room": alias, "text": text, "at": at, "added": self.now()}
+        with self.lock():
+            state = self._state()
+            state.setdefault("queue", []).append(item)
+            self._save_state(state)
+        return {"queued": True, "id": item["id"], "at": at, "note": "sent later by `agent-kakao run` or `flush`, under the same limits"}
+
+    def schedule(self, alias, text, at):
+        """Send text at a local time (YYYY-MM-DDTHH:MM). Checked now against the room's switches, sent by `run`."""
+        import datetime
+        try:
+            due = datetime.datetime.fromisoformat(at)
+        except ValueError:
+            raise KakaoError("invalid_args", "time looks like 2026-11-30T09:00")
+        if due.tzinfo is not None:
+            raise KakaoError("invalid_args", "give local time without a UTC offset, like 2026-11-30T09:00")
+        if due < datetime.datetime.now() - datetime.timedelta(minutes=1):
+            raise KakaoError("invalid_args", "that time has passed")
+        room = self.room(alias)
+        if not self.config().get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "this room cannot be sent to")
+        if not text.strip():
+            raise KakaoError("empty_text")
+        signature = self.var(room, "signature")
+        size = len(text.strip()) + (len(signature) + 1 if signature else 0)
+        if size > self.var(room, "max_chars"):
+            raise KakaoError("too_long", f"{size} characters with the signature, limit {self.var(room, 'max_chars')}")
+        return self._enqueue(alias, text.strip(), due.isoformat(timespec="minutes"))
+
+    def queue(self):
+        return {"items": self._state().get("queue", [])}
+
+    def cancel(self, item_id):
+        with self.lock():
+            state = self._state()
+            before = state.get("queue", [])
+            state["queue"] = [q for q in before if q["id"] != item_id]
+            if len(state["queue"]) == len(before):
+                raise KakaoError("not_found", item_id)
+            self._save_state(state)
+        return {"cancelled": item_id}
+
+    def flush(self, on_result=None):
+        """Send queued and due scheduled messages, oldest first, while the PC is unlocked. Items are taken out of the
+        queue one at a time under the lock, so two runners never send the same item; every outcome is reported."""
+        import datetime
+        results = []
+        while True:
+            with self.lock():
+                if self.win.locked():
+                    break
+                state = self._state()
+                now = datetime.datetime.now()
+                due = sorted((q for q in state.get("queue", []) if not q["at"] or datetime.datetime.fromisoformat(q["at"]) <= now),
+                             key=lambda q: q["at"] or "")
+                if not due:
+                    break
+                item = due[0]
+                state["queue"] = [q for q in state["queue"] if q["id"] != item["id"]]
+                self._save_state(state)  # out before sending: a crash must not send it twice
+                try:
+                    out = self.send(item["room"], item["text"], queue=False)
+                except KakaoError as e:
+                    out = {"error": e.code}
+                except Exception as e:  # noqa: BLE001 - one bad item must not hide the others
+                    out = {"error": "internal", "message": f"{type(e).__name__}: {e}"}
+            result = {"id": item["id"], "room": item["room"], **out}
+            results.append(result)
+            if on_result:
+                on_result(result)
+            self.sleep(1)
+        waiting = len(self._state().get("queue", []))
+        return {"sent": results, "waiting": waiting, "locked": self.win.locked()}
+
+    def run(self, interval=30, once=False, on_result=None):
+        """Keep flushing the queue and schedule. For Task Scheduler, run `agent-kakao run --once` every minute."""
+        done = []
+        while True:
+            out = self.flush(on_result)
+            done += out["sent"]
+            if once:
+                return {"sent": done, "waiting": out["waiting"], "locked": out["locked"]}
+            self.sleep(max(10, interval))
+
+    def autoreply(self, rules, ask_reply, interval=15, duration=None, on_event=None):
+        """Watch rooms and answer messages that match a rule. ask_reply(event) returns the reply text (from a hook);
+        every reply goes through send(), so the room's switches, limits and approval apply.
+
+        A rule: {"room": alias, "keywords": [...], "mention": bool, "every_s": 60, "approve": true}.
+        Mention matches @name for the names in the config's mention_names or my name in that room.
+        """
+        rooms = [r["room"] for r in rules]
+        names = self.config().get("mention_names", [])
+        last_reply = {}
+        replies = []
+        sent_texts = set()
+        for r in rules:
+            if not r.get("keywords") and not r.get("mention") and not r.get("all"):
+                raise KakaoError("invalid_args", "give keywords or mention (or all) for each room")
+
+        def handle(event):
+            rule = next(r for r in rules if r["room"] == event["room"])
+            text = event["message"]["text"]
+            signature = self.var(self.room(event["room"]), "signature")
+            if (signature and text.rstrip().endswith(signature)) or text in sent_texts:
+                return  # our own reply, seen before our name in that room is known
+            me = self._state()["rooms"].get(event["room"], {}).get("me")
+            mentioned = any(f"@{n}" in text for n in names + ([me] if me else []))
+            hit = [k for k in rule.get("keywords", []) if k and k.casefold() in text.casefold()]
+            if not (hit or (rule.get("mention") and mentioned) or rule.get("all")):
+                return
+            if self.now() - last_reply.get(event["room"], 0) < rule.get("every_s", 60):
+                replies.append({"room": event["room"], "skipped": "too_soon"})
+                return
+            reply = (ask_reply(event) or "").strip()
+            if not reply:
+                replies.append({"room": event["room"], "skipped": "no_reply"})
+                return
+            room = self.room(event["room"])
+            if rule.get("approve", True) and not self.approve(room["title"], f"[auto-reply] {text[:200]}\n->\n{reply}"):
+                replies.append({"room": event["room"], "skipped": "not_approved"})
+                return
+            try:
+                with self.lock():
+                    out = self.send(event["room"], reply, queue=False, approved=rule.get("approve", True))
+                sent_texts.add(reply)
+            except KakaoError as e:
+                out = {"error": e.code}
+            last_reply[event["room"]] = self.now()
+            result = {"room": event["room"], "to": text[:200], "reply": reply, **out}
+            replies.append(result)
+            if on_event:
+                on_event({"event": "auto_reply", **result})
+
+        self.watch(rooms, (), interval, duration, handle)
+        return {"replies": replies}
+
+    def _experimental(self, name):
+        if not self.config().get("experimental"):
+            raise KakaoError("experimental", f"{name} clicks KakaoTalk's filter chips, which can misfire. "
+                             "Set \"experimental\": true in config.json to use it, and watch the screen")
+
+    def room_action(self, alias, action):
+        """read, mute (toggle), pin (toggle) or hide a room from the chat list without opening it."""
+        if action not in ("read", "mute", "pin", "hide"):
+            raise KakaoError("invalid_args", "action is read, mute, pin or hide")
+        room = self.room(alias)
+        if not self.config().get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "changing a room needs the same switches as sending to it")
+        confirm = None
+        if action == "hide":
+            def confirm(kind):
+                return self.approve(room["title"], "[hide room] 대화 목록에서 이 방을 숨깁니다.")
+        return {**self.win.list_action(room["title"], action, confirm), "note": "mute and pin toggle the current setting"}
+
+    def channels(self, limit=5):
+        """Channel (business) rooms at the top of the 채널 filter, with how much of each looks like advertising."""
+        self._experimental("channels")
+        rooms = self.win.channel_rooms(max(1, min(limit, 10)))
+        for r in rooms:
+            r.pop("last", None)
+        return {"untrusted": True, "rooms": rooms,
+                "note": "opening each room marked it read; leave one with `agent-kakao leave \"<title>\"` (asks first)"}
+
+    def leave_channel(self, title):
+        """Leave a channel (business) room by its exact title. Always asks a person first."""
+        self._experimental("leave --channel")
+        if not self.config().get("send_enabled"):
+            raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
+
+        def confirm(kind):
+            return self.approve(title, "[leave channel room] 이 채널 채팅방에서 나갑니다. 대화 내용이 사라집니다.")
+        return self.win.leave_channel(title, confirm)
+
+    def leave(self, alias):
+        """Click leave for a room. Always asks a person first; KakaoTalk then asks them to confirm."""
+        room = self.room(alias)
+        if not self.config().get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "leaving needs the room's send switch, like sending")
+
+        def confirm(kind):
+            return self.approve(room["title"], f"[leave {kind} room] 이 채팅방에서 나갑니다. 되돌릴 수 없습니다.")
+        return self.win.list_action(room["title"], "leave", confirm)
+
+    def photo(self, alias):
+        """Save the newest photo in a room as a PNG: double-click it and capture KakaoTalk's photo viewer, then close
+        the viewer. The last message must be a photo; the click lands on the lowest block in the chat."""
+        from . import ui
+        room = self.room(alias)
+        self.sync(alias)
+        if not self.current or not re.match(r"^사진( \d+장)?$", self.current[-1]["text"]):
+            raise KakaoError("not_a_photo", "the room's last message is not a photo")
+        hwnd = self.hwnd(room)
+        control = self.win._child(hwnd, LIST_CLASS)
+        self.win.u.PostMessageW(control, self.win.WM_KEYDOWN, 0x23, 1)  # End: newest message in view
+        time.sleep(0.05)
+        self.win.u.PostMessageW(control, self.win.WM_KEYUP, 0x23, 1 | 0xC0000000)
+        time.sleep(0.6)
+        width, height, px = ui.window_capture(hwnd)
+        win, lst = self.win._rect(hwnd), self.win._rect(control)
+        x0, y0 = lst.left - win.left, lst.top - win.top
+        lw, lh = lst.right - lst.left, lst.bottom - lst.top
+        sub = b"".join(px[((y0 + y) * width + x0) * 4:((y0 + y) * width + x0 + lw) * 4] for y in range(lh))
+        box = ui.last_block(lw, lh, sub, ui.pixel(sub, lw, 2, 2))
+        if not box:
+            raise KakaoError("bubble_not_found", "no photo block at the bottom of the chat")
+        left, top, right, bottom = box
+        # Double-click the photo: KakaoTalk's viewer shows it at full size and the click clears the selection tint.
+        scr = self.win._screen()[1]
+        before = set(self.win._process_windows(hwnd, CHAT_CLASS))
+        cursor = scr.cursor()
+        try:
+            if not self.win._focus(hwnd, self.win._child(hwnd, EDIT_CLASS)):
+                raise KakaoError("focus_failed", "could not bring the chat window forward")
+            cx, cy = lst.left + (left + right) // 2, lst.top + (top + bottom) // 2
+            scr.click(cx, cy)
+            scr.click(cx, cy)
+            viewer = None
+            for _ in range(30):
+                time.sleep(0.1)
+                viewer = next((h for h in self.win._process_windows(hwnd, CHAT_CLASS) if h not in before), None)
+                if viewer:
+                    break
+        finally:
+            scr.move(*cursor)
+        if not viewer:
+            raise KakaoError("viewer_not_found", "the photo viewer did not open")
+        time.sleep(0.8)
+        try:
+            vw, vh, vpx = ui.window_capture(viewer)
+        finally:
+            self.win.close_window(viewer)
+        folder = self.data / "photos"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
+        path.write_bytes(ui.png_bytes(vw, vh, vpx))
+        left, top, right, bottom = 0, 0, vw, vh
+        return {"path": str(path), "width": right - left, "height": bottom - top, "message": self.current[-1],
+                "untrusted": True, "note": "the viewer window, photo included; open the PNG to look at it"}
 
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)

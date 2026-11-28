@@ -2,6 +2,10 @@
 
 KakaoTalk for AI agents: read and send KakaoTalk messages through the **KakaoTalk for Windows** app, as a CLI and an MCP server.
 
+> **Unofficial.** Not made or endorsed by Kakao Corp. Automating KakaoTalk can break its terms, and Kakao can restrict your account. Use it on your own account, at a human pace, at your own risk. Read [Responsible use](docs/RESPONSIBLE_USE.md) first.
+>
+> **비공식 도구입니다.** 카카오와 무관하며, 카카오톡 자동화는 약관 위반으로 계정이 제한될 수 있습니다. 본인 계정에서 사람 속도로, 본인 책임하에 쓰세요. 먼저 [책임 있는 사용](docs/RESPONSIBLE_USE.md)을 읽어 주세요.
+
 AI 에이전트가 윈도우 카카오톡 PC 앱으로 허용된 방만 읽고 보내게 하는 CLI·MCP 서버입니다. 모든 명령은 JSON 한 덩어리를 출력합니다. 한국어 사용법: [docs/USAGE.ko.md](docs/USAGE.ko.md)
 
 ```bash
@@ -10,7 +14,7 @@ agent-kakao read family -n 20
 
 ```json
 {
-  "version": "0.4.0",
+  "version": "0.5.0",
   "ok": true,
   "command": "read",
   "data": {
@@ -41,12 +45,21 @@ No bulk sends and no auto-replies by design. More in [docs/EXAMPLES.md](docs/EXA
 
 Windows 10 or 11, KakaoTalk for Windows, Python 3.11 or later. Standard library only.
 
-```bash
-pip install git+https://github.com/seunggabi/agent-kakao
-agent-kakao status
+One line in PowerShell (installs with pipx or pip, fixes `PATH`, runs `doctor`):
+
+```powershell
+irm https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.ps1 | iex
+agent-kakao init
 ```
 
-If `agent-kakao` is not found, add Python's `Scripts` folder to `PATH`, or use `pipx install` / `uv tool install` with the same URL.
+Or by hand:
+
+```bash
+pip install git+https://github.com/seunggabi/agent-kakao        # or: pipx install git+https://...
+uvx --from git+https://github.com/seunggabi/agent-kakao agent-kakao mcp   # run the MCP server without installing
+agent-kakao doctor        # health checks you can paste in an issue (no room titles or paths)
+agent-kakao self-update   # upgrade later
+```
 
 ## Set up
 
@@ -89,6 +102,10 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `keywords` | none | words `digest` counts and `watch` looks for |
 | `duplicate_window_s` | 60 | refuse the same text to the same room within this many seconds |
 | `max_unconfirmed` | 2 | unconfirmed sends in a row before sending stops |
+| `signature` | none | a line added under messages the tool sends |
+| `queue_when_locked` | `true` | queue sends while Windows is locked; `run` or `flush` sends them later |
+| `mention_names` | none | names `autoreply --mention` answers to (besides your own name in the room) |
+| `experimental` | `false` | allow chip-driven commands (`channels`, `leave --channel`) that can misfire |
 | `files` | `false` | top-level switch for `files` (the download folder holds files from every room) |
 | `download_dir` | `Documents\카카오톡 받은 파일` | where KakaoTalk saves files |
 | `send` | `false` | sends to this room |
@@ -121,6 +138,17 @@ agent-kakao full me                        # full text of a long message (전체
 agent-kakao screenshot me                  # PNG of the chat window
 agent-kakao send-file me C:\path\photo.jpg
 agent-kakao watch --keywords 급함 --hook "python notify.py"
+agent-kakao missed                         # what others wrote since my last message or the last catch-up
+agent-kakao todos --days 7                 # promises, deadlines and requests, with the date they point at
+agent-kakao stats --room me                # counts by sender, date and hour
+agent-kakao export me --from 2026-11-01 --to 2026-11-30   # Markdown (or --format jsonl)
+agent-kakao search 회의 --rank              # BM25 relevance instead of time order
+agent-kakao style me                       # how I write in that room, for drafting replies
+agent-kakao schedule me "회의 10분 전" --at 2026-11-30T09:50   # sent by `agent-kakao run`
+agent-kakao photo me                       # the newest photo through KakaoTalk's viewer, as a PNG
+agent-kakao room me read                   # also mute, pin (toggles) and hide, from the chat list
+agent-kakao autoreply --rooms me --mention --hook "python reply.py"   # approval on by default
+agent-kakao doctor                         # health checks safe to paste in an issue
 agent-kakao edit me "fixed text"        # change the message agent-kakao just sent
 agent-kakao unsend me --everyone       # delete it for everyone (KakaoTalk allows about 5 minutes)
 agent-kakao files --kind audio -n 5    # files KakaoTalk saved: path, kind, size, time
@@ -168,11 +196,14 @@ Use `agent-kakao` for KakaoTalk. Before the first use, run `agent-kakao skills g
 - `edit` and `unsend` work only on the room's last message, and only when it is the message agent-kakao sent or edited last. Your hand-typed messages are never touched, even in your own chat.
 - KakaoTalk offers edit and delete only in the right-click menu, which is not in the accessibility tree. `edit` and `unsend` find your bubble and the menu items by pixels and press the real mouse for about two seconds. They are tuned for the default light theme at 100% display scale. Both first jump to the newest message. Before typing, `edit` checks that the input box holds exactly the original text; before deleting, `unsend` copies the bubble through its own menu and compares the text. Both re-read the room to confirm the result, and stop without clicking further when the screen does not look as expected.
 - "Delete for everyone" is tested against the menu layout, not yet in a chat with another person.
+- Chat-list actions (`room`, `leave`) find a room through the chat-list search and check its exact title in the rename dialog first. Channel rooms do not show up in that search; `channels` and `leave --channel` reach them through the 채널 filter chip, which can misfire, so they need `"experimental": true`.
+- `mute` and `pin` toggle: running them twice puts the setting back.
+- Reactions are not in the PC app's menus, and reacting is not supported.
 - A KakaoTalk update that changes window classes or menus will break it.
 
 ## Terms
 
-This project is not affiliated with Kakao Corp. KakaoTalk's terms have broad clauses against disrupting the service, and accounts can be restricted. Use it on your own account, at a human pace, for messages you would send yourself. Some group chats or events ban automated messages; check before you add them.
+This project is not affiliated with Kakao Corp. KakaoTalk's terms have broad clauses against disrupting the service, and accounts can be restricted. Use it on your own account, at a human pace, for messages you would send yourself. Some group chats or events ban automated messages; check before you add them. What the project will and will not do, and how to reach the maintainer: [docs/RESPONSIBLE_USE.md](docs/RESPONSIBLE_USE.md).
 
 ## Tests
 
@@ -180,6 +211,7 @@ This project is not affiliated with Kakao Corp. KakaoTalk's terms have broad cla
 python tests/check.py       # core logic with a fake window
 python tests/cli_check.py   # envelope, retry hints, MCP surface
 python tests/ui_check.py    # pixel helpers on synthetic captures
+python tests/logs_check.py  # ranking, promises, stats, export
 ```
 
 Neither touches KakaoTalk.
@@ -188,6 +220,12 @@ Neither touches KakaoTalk.
 
 Window classes and the copy format were learned from [Bum-Boo/kakaotalk-local-mcp](https://github.com/Bum-Boo/kakaotalk-local-mcp) (MIT). No code was copied. The CLI shape follows [vercel-labs/agent-desktop](https://github.com/vercel-labs/agent-desktop).
 
+## Star history
+
+[![Star History Chart](https://api.star-history.com/svg?repos=seunggabi/agent-kakao&type=Date)](https://star-history.com/#seunggabi/agent-kakao&Date)
+
 ## License
 
 MIT
+
+<!-- mcp-name: io.github.seunggabi/agent-kakao -->

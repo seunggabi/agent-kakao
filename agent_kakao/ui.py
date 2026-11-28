@@ -160,6 +160,42 @@ def last_bubble(width, height, bgra):
     return None
 
 
+def menu_groups(rows, gap=30):
+    """Split menu rows into the groups separators make: the step between items is ~24px, across a separator ~35px."""
+    groups = []
+    for row in rows:
+        if groups and row[0] - groups[-1][-1][0] <= gap:
+            groups[-1].append(row)
+        else:
+            groups.append([row])
+    return groups
+
+
+# Chat-list right-click menus by group sizes. Positions are (group, item).
+LIST_MENUS = {
+    (1, 2, 3, 2): {"kind": "chat", "rename": (1, 0), "pin": (1, 1), "mute": (2, 0), "read": (2, 1), "hide": (3, 1)},
+    (1, 1, 3, 2): {"kind": "channel", "pin": (1, 0), "mute": (2, 0), "read": (2, 1), "leave": (3, 1)},
+}
+
+
+def chips(width, bgra, y, start=60):
+    """Filter chips on one pixel row: (left, right, selected). Chips are light-grey pills on white; the selected one
+    is near-black. Small ones (the add-folder button) are left out."""
+    found, left = [], None
+    for x in range(start, width):
+        px = pixel(bgra, width, x, y)
+        on = min(px) < 250
+        if on and left is None:
+            left, dark = x, 0
+        if on:
+            dark += max(px) < 60
+        if not on and left is not None:
+            if x - left >= 40:
+                found.append((left, x, dark > (x - left) // 3))
+            left = None
+    return found
+
+
 def bright(px):
     return min(px) >= 215
 
@@ -290,3 +326,27 @@ def png_bytes(width, height, bgra):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b"")
+
+
+def last_block(width, height, bgra, background, min_w=60, min_h=40):
+    """The lowest block of content (a photo, a bubble) in a chat-list capture: rows with a wide run of pixels that
+    differ from the background. Returns (left, top, right, bottom) or None."""
+    def differs(px):
+        return any(abs(a - b) > 24 for a, b in zip(px, background))
+
+    def span(y):
+        xs = [x for x in range(0, width - 16, 2) if differs(pixel(bgra, width, x, y))]
+        return (xs[0], xs[-1]) if len(xs) * 2 >= min_w else None
+
+    bottom = None
+    for y in range(height - 1, -1, -1):
+        s = span(y)
+        if s and bottom is None:
+            bottom, left, right = y, s[0], s[1]
+        elif s:
+            left, right = min(left, s[0]), max(right, s[1])
+        elif bottom is not None:
+            if bottom - y >= min_h:
+                return left, y + 1, right + 2, bottom + 1
+            bottom = None
+    return None
