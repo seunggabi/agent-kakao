@@ -875,6 +875,15 @@ class Win32:
         if not picked:
             # No menu is open, so no Escape: with nothing to close it hides KakaoTalk's main window.
             raise KakaoError("menu_not_found", "the chat list menu did not appear")
+        # The menu slides and fades in; take its position only once two reads a moment apart agree.
+        for _ in range(6):
+            time.sleep(0.25)
+            w2, h2, px2 = scr.grab(*area)
+            again = ui.pick_menu(w2, h2, px2, y - area[1])
+            same = again and again[0] == picked[0] and [r[:2] for r in ui.menu_rows(w2, h2, px2, again[2], again[3], *again[0])] ==                 [r[:2] for r in ui.menu_rows(width, height, px, picked[2], picked[3], *picked[0])]
+            width, height, px, picked = w2, h2, px2, again or picked
+            if same:
+                break
         for attempt in range(3):  # a menu near the screen bottom fades in; read it again until it is whole
             found, probe, left, right = picked
             rows = [(area[0] + left, area[1] + a, area[0] + right, area[1] + b) for a, b, _ in
@@ -1282,11 +1291,13 @@ class Win32:
         r = self._rect(dialog)
         width, height = r.right - r.left, r.bottom - r.top
         if not (200 <= width <= 340 and 120 <= height <= 260):
+            self.close_window(dialog, wait=2)  # some other dialog (a misread item): cancel it, nothing changes
             return False
         cw, ch, px = ui.window_capture(dialog)
         centre = cw // 2
         split = any(max(ui.pixel(px, cw, x, y)) < 240 for y in range(ch - 40, ch - 10) for x in range(centre - 3, centre + 4))
         if not split:
+            self.close_window(dialog, wait=2)
             return False  # not the two-button confirmation
         if self.u.GetForegroundWindow() != dialog:
             self._focus(dialog, dialog)
@@ -1362,54 +1373,58 @@ class Win32:
             self._select_channel_chip(main)
             self._prove_channel_filter(main)
             k = 0  # rows from the bottom that are kept and skipped
-            for _ in range(limit):
-                self._bring(main)
-                self._list_end(main)
-                y = self._row_y_from_bottom(main, k)
-                if y < ROW_FIRST_Y:
-                    stopped = "top_reached"
-                    break
-                opened = self._open_at(main, y)
-                if not opened:
-                    stopped = "could_not_open"
-                    break
-                title, hwnd = opened
-                try:
-                    messages = parse(self.read_raw(hwnd))
-                except KakaoError:
-                    messages = []
-                self.close_window(hwnd, wait=3)
-                dated = [t for t in (when(m) for m in messages) if t]
-                newest = max(dated) if dated else None
-                if title in keep:
-                    kept.append(title)
-                    k += 1
-                    continue
-                if newest is None and unknown == "keep":
-                    kept.append(title)
-                    k += 1
-                    continue
-                if newest is None and unknown != "leave":
-                    stopped = f"no_date:{title}"
-                    break
-                if newest is not None and newest >= cutoff:
-                    stopped = f"recent:{title}:{newest.date()}"
-                    break
-                time.sleep(0.8)  # the closed room window fades out over the list; let it finish
-                self._bring(main)
-                self._list_end(main)
-                layout, groups = self._list_menu(main, y)
-                if layout["kind"] != "channel":
-                    scr.press(0x1B)
-                    results.append({"room": title, "left": False, "error": "menu_unexpected"})
-                    break
-                before = set(self._process_windows(main, CHAT_CLASS))
-                self._click_item(groups, layout["leave"])
-                ok = self._confirm_in_window(main, before)
-                results.append({"room": title, "left": ok, "newest": newest.date().isoformat() if newest else None})
-                if not ok:
-                    break
-                time.sleep(0.4)
+            try:
+                for _ in range(limit):
+                    self._bring(main)
+                    self._list_end(main)
+                    y = self._row_y_from_bottom(main, k)
+                    if y < ROW_FIRST_Y:
+                        stopped = "top_reached"
+                        break
+                    opened = self._open_at(main, y)
+                    if not opened:
+                        stopped = "could_not_open"
+                        break
+                    title, hwnd = opened
+                    try:
+                        messages = parse(self.read_raw(hwnd))
+                    except KakaoError:
+                        messages = []
+                    self.close_window(hwnd, wait=3)
+                    dated = [t for t in (when(m) for m in messages) if t]
+                    newest = max(dated) if dated else None
+                    if title in keep:
+                        kept.append(title)
+                        k += 1
+                        continue
+                    if newest is None and unknown == "keep":
+                        kept.append(title)
+                        k += 1
+                        continue
+                    if newest is None and unknown != "leave":
+                        stopped = f"no_date:{title}"
+                        break
+                    if newest is not None and newest >= cutoff:
+                        stopped = f"recent:{title}:{newest.date()}"
+                        break
+                    time.sleep(0.8)  # the closed room window fades out over the list; let it finish
+                    self._bring(main)
+                    self._list_end(main)
+                    layout, groups = self._list_menu(main, y)
+                    if layout["kind"] != "channel":
+                        scr.press(0x1B)
+                        results.append({"room": title, "left": False, "error": "menu_unexpected"})
+                        break
+                    before = set(self._process_windows(main, CHAT_CLASS))
+                    self._click_item(groups, layout["leave"])
+                    ok = self._confirm_in_window(main, before)
+                    results.append({"room": title, "left": ok, "newest": newest.date().isoformat() if newest else None})
+                    if not ok:
+                        break
+                    time.sleep(0.4)
+
+            except KakaoError as e:
+                stopped = f"error:{e.code}"  # keep what was done so far in the result
         finally:
             restored = self._restore_chip(main, had) if self.u.IsWindowVisible(main) else False
             scr.move(*cursor)
