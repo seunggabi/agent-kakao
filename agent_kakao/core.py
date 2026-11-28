@@ -856,7 +856,7 @@ class Win32:
         """Right-click a chat-list row and return (layout, groups in screen coordinates) or raise."""
         ui, scr = self._screen()
         lst = self._rect(self._visible_child(main, LIST_CLASS, ROOM_LIST_ID))
-        if self.u.GetForegroundWindow() != main:
+        if not self._bring(main):
             raise KakaoError("focus_failed", "the KakaoTalk window lost the foreground; no click was made")
         x, y = lst.left + 120, lst.top + row_y
         area = (x - 10, y - 420, x + 320, y + 420)
@@ -879,7 +879,15 @@ class Win32:
         rows = [(area[0] + left, area[1] + a, area[0] + right, area[1] + b) for a, b, _ in
                 ui.menu_rows(width, height, px, left, right, *found)]
         groups = ui.menu_groups([(r[1], r) for r in rows])
-        layout = ui.LIST_MENUS.get(tuple(len(g) for g in groups))
+        sizes = tuple(len(g) for g in groups)
+        layout = ui.LIST_MENUS.get(sizes)
+        if sizes == (1, 2, 3, 2):
+            # Same shape, different items: a normal room ends with 숨김 (short); a channel kept in favourites ends with
+            # 채팅방 나가기 (long) and has no rename. Tell them apart by the width of the last item's text.
+            top, bottom = groups[-1][-1][1][1] - area[1], groups[-1][-1][1][3] - area[1]
+            last = ui.text_width(width, px, left + 4, right - 4, top, bottom)
+            if last > 45:
+                layout = ui.LIST_MENUS["channel_favourite"]
         if not layout:
             scr.press(0x1B)
             raise KakaoError("menu_unexpected", f"unknown menu layout {[len(g) for g in groups]}; nothing clicked")

@@ -176,6 +176,7 @@ LIST_MENUS = {
     (1, 2, 3, 2): {"kind": "chat", "rename": (1, 0), "pin": (1, 1), "mute": (2, 0), "read": (2, 1), "hide": (3, 1)},
     (1, 1, 3, 2): {"kind": "channel", "pin": (1, 0), "mute": (2, 0), "read": (2, 1), "leave": (3, 1)},
     (1, 3, 3, 1): {"kind": "chat", "rename": (1, 0), "pin": (1, 1), "mute": (2, 0), "read": (2, 1), "leave": (3, 0)},  # open chat
+    "channel_favourite": {"kind": "channel", "pin": (1, 0), "mute": (2, 0), "read": (2, 1), "leave": (3, 1)},
 }
 
 
