@@ -1215,6 +1215,7 @@ class Win32:
         main, edit = self._search_first("")
         cursor = scr.cursor()
         chip_set = False
+        had = self._selected_chip(main)
         try:
             self._select_channel_chip(main)
             chip_set = True
@@ -1244,9 +1245,9 @@ class Win32:
                         "note": "KakaoTalk now asks for confirmation; the person at the PC decides there"}
             raise KakaoError("room_not_found", "no channel room with exactly this title near the top of the 채널 filter")
         finally:
-            if chip_set and self.u.IsWindowVisible(main) and self.u.GetForegroundWindow() == main:
+            if chip_set and self.u.IsWindowVisible(main):
                 try:
-                    self._reset_all_chip(main)
+                    self._restore_chip(main, had)
                 except KakaoError:
                     pass
             scr.move(*cursor)
@@ -1288,6 +1289,67 @@ class Win32:
         scr.click(r.left + width // 4, r.bottom - 23)  # the left button: 나가기
         time.sleep(0.8)
         return not (self.u.IsWindow(dialog) and self.u.IsWindowVisible(dialog))
+
+    def _selected_chip(self, main):
+        """Index of the selected chip while the row sits at its start, or None if it cannot tell."""
+        chips = self._chips_now(main)
+        if not chips or not 80 <= chips[0][0] <= 100:
+            return None
+        return next((i for i, c in enumerate(chips) if c[2]), None)
+
+    def _restore_chip(self, main, index):
+        """Back to the filter the person had: 전체, or the chip at index once the row is at its start."""
+        if not self._reset_all_chip(main):
+            return False
+        if index:
+            try:
+                self._select_chip(main, lambda n: index)
+            except KakaoError:
+                return False
+        return True
+
+    def leave_channels(self, wanted=None, keep=(), limit=30):
+        """Leave channel rooms in one pass over the 채널 filter: open each row once to read its title, leave it when it
+        is wanted (the list then moves up, so the same row is read again), otherwise move to the next row.
+        Stops at the first failure. Only rows near the top are reached; kept rooms there push the rest out of view."""
+        ui, scr = self._screen()
+        main, edit = self._search_first("")
+        cursor = scr.cursor()
+        had = self._selected_chip(main)
+        results, kept = [], []
+        try:
+            self._select_channel_chip(main)
+            self._prove_channel_filter(main)
+            time.sleep(0.5)
+            row = 0
+            for _ in range(limit):
+                opened = self._open_row(main, row)
+                if not opened:
+                    break
+                title, hwnd = opened
+                self.close_window(hwnd, wait=3)
+                if title in keep or (wanted is not None and title not in wanted):
+                    kept.append(title)
+                    row += 1
+                    continue
+                self._bring(main)
+                layout, groups = self._list_menu(main, ROW_FIRST_Y + row * ROW_HEIGHT)
+                if layout["kind"] != "channel":
+                    scr.press(0x1B)
+                    results.append({"room": title, "left": False, "error": "menu_unexpected"})
+                    break
+                before = set(self._process_windows(main, CHAT_CLASS))
+                self._click_item(groups, layout["leave"])
+                ok = self._confirm_in_window(main, before)
+                results.append({"room": title, "left": ok})
+                if not ok:
+                    break
+                time.sleep(0.4)  # the list moves up; read the same row again
+        finally:
+            restored = self._restore_chip(main, had) if self.u.IsWindowVisible(main) else False
+            scr.move(*cursor)
+        return {"left": [r["room"] for r in results if r["left"]], "failed": [r for r in results if not r["left"]],
+                "kept": kept, "filter_restored": restored}
 
     def _open_title_at(self, main, row):
         opened = self._open_row(main, row)
@@ -2255,6 +2317,13 @@ class Bridge:
         def confirm(kind):
             return yes or self.approve(title, "[leave channel room] 이 채널 채팅방에서 나갑니다. 대화 내용이 사라집니다.")
         return self.win.leave_channel(title, confirm, auto=yes)
+
+    def leave_channels(self, only=None, keep=(), limit=30):
+        """Leave many channel rooms in one pass (CLI only, experimental). No dialogs: the caller already chose."""
+        self._experimental("leave-channels")
+        if not self.config().get("send_enabled"):
+            raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
+        return self.win.leave_channels(set(only) if only else None, set(keep), max(1, min(limit, 60)))
 
     def leave(self, alias, yes=False):
         """Click leave for a room. Always asks a person first; KakaoTalk then asks them to confirm."""
