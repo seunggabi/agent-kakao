@@ -477,16 +477,31 @@ If you are from Kakao Corp. and want something changed, including the project's 
 
 ## Development
 
+The package is a few deep modules, each hiding one kind of complexity behind a small interface:
+
+| Module | Hides | Used by |
+|---|---|---|
+| `messages.py` | parsing copied chat text, merging transcripts, overviews; pure, no Win32 | `bridge`, `win32` |
+| `logs.py` | search ranking, promises and deadlines, stats, Markdown, JSONL and ICS export; pure | `bridge` |
+| `ui.py` | pixel reading: menus, chips, bubbles, dialogs, window captures | `win32` |
+| `win32.py` | the KakaoTalk app: windows, clipboard, keys, clicks, menus; no allowlist or limits | `bridge` |
+| `bridge.py` | policy: allowlist, send limits, approvals, locking, logs and state | `cli` |
+| `cli.py` | the JSON envelope, retry hints and the MCP server | the user and agents |
+| `errors.py` | `KakaoError`, the stable error codes every layer raises | all |
+
+`agent_kakao.core` re-exports the old names, so existing imports keep working. `tests/modules_check.py` fails when a pure module imports Win32 or a layer reaches into another's private members.
+
 ```bash
 python tests/check.py       # core logic with a fake window
 python tests/cli_check.py   # envelope, retry hints, MCP surface
 python tests/ui_check.py    # pixel helpers on synthetic captures
 python tests/logs_check.py  # ranking, promises, stats, export, ICS
+python tests/modules_check.py  # module boundaries, and the old core imports
 python tests/docs_check.py  # docs/COMMANDS.md matches the CLI
 python -m agent_kakao.reference > docs/COMMANDS.md   # after adding or changing a command
 ```
 
-None of them touches KakaoTalk. macOS support is planned in [#5](https://github.com/seunggabi/agent-kakao/issues/5). Release steps: [docs/PUBLISHING.md](docs/PUBLISHING.md).
+None of them touches KakaoTalk. CI runs all of them on Windows for Python 3.11 and 3.14 on every pull request. macOS support is planned in [#5](https://github.com/seunggabi/agent-kakao/issues/5). Release steps: [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
 ## Credits
 

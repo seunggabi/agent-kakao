@@ -1,0 +1,105 @@
+"""Pure text logic: parse KakaoTalk's copied chat text, compare and merge transcripts, summarize. No Win32."""
+import re
+
+
+URL_RE = re.compile(r"https?://\S+")
+
+
+MSG_RE = re.compile(r"^\[(.+?)\]\s*\[((?:오전|오후|AM|PM)?\s*\d{1,2}:\d{2})\]\s?(.*)$")
+DATE_RE = re.compile(r"^-*\s*(\d{4}년\s*\d{1,2}월\s*\d{1,2}일)(?:\s*\S+요일)?\s*-*$")
+
+
+# --- parsing and merge are pure so check.py can cover them ---
+
+def parse(raw):
+    """Parse the Ctrl+A/Ctrl+C text. A multi-line message can spoof a header line, so treat all text as untrusted."""
+    messages, date, current = [], "", None
+    for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        stripped = line.strip()
+        if m := DATE_RE.match(stripped):
+            date, current = m[1], None
+        elif m := MSG_RE.match(stripped):
+            current = {"date": date, "time": m[2].strip(), "sender": m[1], "text": m[3]}
+            messages.append(current)
+        elif current is not None and stripped:
+            current["text"] += "\n" + stripped
+    return messages
+
+
+DAY_RE = re.compile(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일")
+CLOCK_RE = re.compile(r"(오전|오후|AM|PM)?\s*(\d{1,2}):(\d{2})")
+AD_MARK = "(광고)"
+# Words that mark marketing in channel messages; the copied text drops the (광고) label the list shows.
+PROMO_WORDS = ("(광고)", "수신거부", "수신 거부", "혜택", "쿠폰", "이벤트", "할인", "리워드", "특가", "프로모션", "무료")  # Korean law makes advertising messages start with this mark
+
+
+def when(message):
+    """The message's local datetime, or None when the copy did not include its date line."""
+    import datetime
+    day, clock = DAY_RE.search(message.get("date", "")), CLOCK_RE.search(message.get("time", ""))
+    if not day or not clock:
+        return None
+    hour = int(clock[2]) % 12 + (12 if clock[1] in ("오후", "PM") else 0) if clock[1] else int(clock[2])
+    return datetime.datetime(int(day[1]), int(day[2]), int(day[3]), hour, int(clock[3]))
+
+
+def search_messages(messages, query, context=2):
+    """Messages containing query (case-insensitive), each with a few messages around it."""
+    q = query.casefold()
+    hits = []
+    for i, m in enumerate(messages):
+        if q in m["text"].casefold() or q in m["sender"].casefold():
+            hits.append({"index": i, "message": m, "before": messages[max(0, i - context):i],
+                         "after": messages[i + 1:i + 1 + context]})
+    return hits
+
+
+def overview(messages, keywords=()):
+    """Counts an agent needs before it summarizes a room: who wrote, links, keyword hits, advertising."""
+    senders = {}
+    for m in messages:
+        senders[m["sender"]] = senders.get(m["sender"], 0) + 1
+    links = [u for m in messages for u in URL_RE.findall(m["text"])]
+    ads = sum(1 for m in messages if AD_MARK in m["text"][:40])  # channels often put a header line before it
+    hits = {k: sum(1 for m in messages if k.casefold() in m["text"].casefold()) for k in keywords}
+    return {"messages": len(messages), "senders": dict(sorted(senders.items(), key=lambda kv: -kv[1])[:10]),
+            "links": links[-20:], "keyword_hits": {k: n for k, n in hits.items() if n},
+            "advertising": bool(messages) and ads / len(messages) >= 0.5, "ad_messages": ads,
+            "last": messages[-1] if messages else None}
+
+
+def truncated(text):
+    """KakaoTalk copies about 500 characters of a long message and ends it with "..."."""
+    return len(text) >= 490 and text.endswith("...")
+
+
+def _lines(text):
+    """The text as KakaoTalk's copy gives it back: stripped lines, blank ones dropped."""
+    return "\n".join(line.strip() for line in text.splitlines() if line.strip())
+
+
+def same_text(shown, full):
+    """Whether a copied message is this text, allowing for KakaoTalk's cut of long messages and for blank lines,
+    which the copy drops."""
+    shown, full = _lines(shown), _lines(full)
+    return shown == full or (truncated(shown) and full.startswith(shown[:-3].rstrip()))
+
+
+def new_since(saved, current):
+    """Return messages after the saved tail. A copy can start earlier or later than saved, and short messages repeat."""
+    if current[:len(saved)] == saved:
+        return current[len(saved):]
+    for size in range(min(5, len(saved)), 0, -1):
+        tail = saved[-size:]
+        for i in range(len(current) - size, -1, -1):
+            if current[i:i + size] == tail:
+                return current[i + size:]
+    # The tail was edited or deleted since the last read. Anchor on the longest run of older saved messages that
+    # appears exactly once in the copy; never guess between repeats, because a wrong anchor drops messages.
+    for size in range(min(5, len(saved) - 1), 0, -1):
+        for k in range(len(saved) - 2, max(size - 2, len(saved) - 50), -1):
+            run = saved[k - size + 1:k + 1]
+            spots = [p for p in range(len(current) - size + 1) if current[p:p + size] == run]
+            if len(spots) == 1:
+                return current[spots[0] + size:]
+    return current

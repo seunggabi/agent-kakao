@@ -757,7 +757,21 @@ agent-kakao는 PC 앞의 사람이 할 수 있는 일만 합니다. 공식 앱�
 
 ## 개발
 
-아래 시험은 모두 카톡을 건드리지 않습니다.
+패키지는 깊은 모듈 몇 개로 나뉩니다. 각 모듈은 한 종류의 복잡함을 작은 인터페이스 뒤에 숨깁니다.
+
+| 모듈 | 숨기는 것 | 쓰는 곳 |
+|---|---|---|
+| `messages.py` | 복사한 대화 해석, 기록 합치기, 개요. 순수 로직이고 Win32를 쓰지 않음 | `bridge`, `win32` |
+| `logs.py` | 검색 순위, 약속과 마감, 통계, Markdown·JSONL·ICS 내보내기. 순수 로직 | `bridge` |
+| `ui.py` | 픽셀 읽기: 메뉴, 필터 칩, 말풍선, 확인 창, 창 캡처 | `win32` |
+| `win32.py` | 카톡 앱 조작: 창, 클립보드, 키, 클릭, 메뉴. 허용 목록이나 제한은 모름 | `bridge` |
+| `bridge.py` | 정책: 허용 목록, 전송 제한, 승인, 잠금, 로그와 상태 | `cli` |
+| `cli.py` | JSON 결과 형식, 재시도 안내, MCP 서버 | 사용자와 에이전트 |
+| `errors.py` | 모든 층이 쓰는 `KakaoError`와 고정 오류 코드 | 전체 |
+
+`agent_kakao.core`는 예전 이름을 그대로 내보내므로 기존 import는 계속 됩니다. `tests/modules_check.py`는 순수 모듈이 Win32를 가져오거나, 한 층이 다른 층의 비공개 멤버를 건드리면 실패합니다.
+
+아래 시험은 모두 카톡을 건드리지 않습니다. CI가 PR마다 Windows에서 Python 3.11과 3.14로 모두 돌립니다.
 
 ```powershell
 python tests/check.py
@@ -776,10 +790,14 @@ python tests/logs_check.py
 ```
 
 ```powershell
+python tests/modules_check.py
+```
+
+```powershell
 python tests/docs_check.py
 ```
 
-`check.py`는 가짜 창으로 핵심 로직을, `cli_check.py`는 결과 형식·재시도 안내·MCP 도구를, `ui_check.py`는 합성 화면으로 픽셀 도우미를, `logs_check.py`는 순위·약속·통계·내보내기·ICS를, `docs_check.py`는 `docs/COMMANDS.md`가 CLI와 맞는지 확인합니다.
+`check.py`는 가짜 창으로 핵심 로직을, `cli_check.py`는 결과 형식·재시도 안내·MCP 도구를, `ui_check.py`는 합성 화면으로 픽셀 도우미를, `logs_check.py`는 순위·약속·통계·내보내기·ICS를, `modules_check.py`는 모듈 경계와 예전 `core` import를, `docs_check.py`는 `docs/COMMANDS.md`가 CLI와 맞는지 확인합니다.
 
 명령을 추가하거나 바꾼 뒤에는 `docs/COMMANDS.md`를 다시 만듭니다. Windows PowerShell 5의 `>`는 UTF-16으로 저장하므로 cmd를 거칩니다.
 

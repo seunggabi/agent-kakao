@@ -1,0 +1,1064 @@
+"""The policy layer agents call: allowlist, send limits, approvals, logs and state, on top of Win32."""
+import ctypes
+import json
+import os
+import pathlib
+import re
+import sys
+import time
+from .errors import KakaoError
+from .messages import URL_RE, new_since, overview, parse, same_text, search_messages, truncated, when
+from .win32 import Win32, approve_dialog
+
+
+HOME = pathlib.Path(os.environ.get("AGENT_KAKAO_HOME") or pathlib.Path.home() / ".agent-kakao")
+CONFIG = HOME / "config.json"
+DATA = HOME / "data"
+
+
+# Risk variables. Each can be set in a room, then in config "defaults", then here.
+DEFAULTS = {
+    "send": False,
+    "approve": False,
+    "max_per_minute": 10,
+    "min_interval_s": 3,
+    "max_sends": None,
+    "max_chars": 1000,
+    "reply_wait_s": None,
+    "keep_messages": None,
+    "poll_s": 2,
+    "auto_open": True,
+    "duplicate_window_s": 60,
+    "signature": None,
+    "queue_when_locked": True,
+    "max_unconfirmed": 2,
+}
+TESTED_KAKAO = ("26.10.0",)  # KakaoTalk versions this release was tried against
+
+UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+KINDS = {
+    "image": {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".bmp"},
+    "audio": {".m4a", ".mp3", ".aac", ".wav", ".ogg", ".amr"},
+    "video": {".mp4", ".mov", ".avi", ".mkv", ".webm"},
+    "document": {".pdf", ".hwp", ".hwpx", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".csv", ".zip"},
+}
+
+
+def documents_dir():
+    """The Documents folder, following a OneDrive redirect."""
+    if sys.platform == "win32":
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:
+            return pathlib.Path(buf.value)
+    return pathlib.Path.home() / "Documents"
+
+
+def kind_of(path):
+    ext = path.suffix.lower()
+    return next((k for k, exts in KINDS.items() if ext in exts), "other")
+
+
+class Bridge:
+    def __init__(self, win=None, approve=approve_dialog, data=DATA, config=CONFIG, now=time.time, sleep=time.sleep):
+        self._win, self.approve, self.data, self.config_path = win, approve, pathlib.Path(data), pathlib.Path(config)
+        self.now, self.sleep = now, sleep
+
+    def lock(self):
+        """One KakaoTalk action at a time across CLI and MCP processes: they share the clipboard, focus and mouse."""
+        import contextlib
+        import msvcrt
+
+        @contextlib.contextmanager
+        def held():
+            if getattr(self, "_lock_depth", 0):  # already held by this process: nest without locking again
+                self._lock_depth += 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth -= 1
+                return
+            self.data.mkdir(parents=True, exist_ok=True)
+            with open(self.data / "ui.lock", "a+b") as f:
+                deadline = self.now() + 60
+                while True:
+                    try:
+                        f.seek(0)
+                        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        if self.now() > deadline:
+                            raise KakaoError("busy", "another agent-kakao command is using KakaoTalk")
+                        time.sleep(0.2)
+                self._lock_depth = 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth = 0
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        return held()
+
+    @property
+    def win(self):
+        """Created on first use, so config and skills commands run on any OS."""
+        if self._win is None:
+            if sys.platform != "win32":
+                raise KakaoError("unsupported_platform", "KakaoTalk for Windows only")
+            self._win = Win32()
+        return self._win
+
+    def config(self):
+        if not self.config_path.exists():
+            return {"send_enabled": False, "rooms": {}}
+        return json.loads(self.config_path.read_text("utf-8"))
+
+    def var(self, room, key):
+        for source in (room, self.config().get("defaults", {}), DEFAULTS):
+            if key in source:
+                return source[key]
+
+    def room(self, alias):
+        """An allowlisted alias, or, with read_any/send_any on, any exact chat title."""
+        cfg = self.config()
+        room = cfg.get("rooms", {}).get(alias)
+        if room:
+            return room
+        if cfg.get("read_any") or cfg.get("send_any"):
+            return {"title": alias, "send": bool(cfg.get("send_any"))}
+        raise KakaoError("room_not_allowed", f"{alias}; add it, or turn on read_any")
+
+    def hwnd(self, room):
+        found = self.win.chat_windows().get(room["title"], [])
+        if not found and self.var(room, "auto_open"):
+            found = [self.win.open_room(room["title"])]
+        if not found:
+            raise KakaoError("room_not_open", "open this room in its own KakaoTalk window, or turn on auto_open")
+        if len(found) > 1:
+            raise KakaoError("room_ambiguous", "several windows have this title")
+        return found[0]
+
+    def rooms(self):
+        open_titles = set(self.win.chat_windows())
+        return [{"alias": a, "title": r["title"], "open": r["title"] in open_titles, "send": bool(self.var(r, "send"))}
+                for a, r in self.config().get("rooms", {}).items()]
+
+    def _log(self, alias):
+        return self.data / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".jsonl")
+
+    def _state_path(self):
+        return self.data / "state.json"
+
+    def state(self):
+        path = self._state_path()
+        return json.loads(path.read_text("utf-8")) if path.exists() else {"sends": [], "rooms": {}}
+
+    def _save_state(self, state):
+        self.data.mkdir(parents=True, exist_ok=True)
+        self._state_path().write_text(json.dumps(state, ensure_ascii=False), "utf-8")
+
+    def saved(self, alias):
+        path = self._log(alias)
+        return [json.loads(x) for x in path.read_text("utf-8").splitlines()] if path.exists() else []
+
+    def sync(self, alias):
+        """Read the room and append unseen messages to its log. Return only the unseen ones."""
+        current = parse(self.win.read_raw(self.hwnd(self.room(alias))))
+        self.current = current
+        saved = self.saved(alias)
+        fresh = new_since(saved, current)
+        if fresh:
+            keep = self.var(self.room(alias), "keep_messages")
+            lines = saved + fresh
+            self.data.mkdir(parents=True, exist_ok=True)
+            self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in (lines[-keep:] if keep else lines)), "utf-8")
+        return fresh
+
+    def read(self, alias, limit=30):
+        fresh = self.sync(alias)
+        tail = self.current[-limit:]
+        for m in tail:
+            m["links"] = URL_RE.findall(m["text"])
+        return {"untrusted": True, "new_count": len(fresh), "messages": tail}
+
+    def history(self, alias):
+        """Load the room's whole history into its log. The log holds it; only a summary comes back."""
+        room = self.room(alias)
+        was_open = room["title"] in self.win.chat_windows()
+        hwnd = self.hwnd(room)
+        current = parse(self.win.read_all(hwnd))
+        saved = self.saved(alias)
+        if len(current) < len(saved):
+            # The load stopped short or local history was cleared; keep the log and add only what is new.
+            current = saved + new_since(saved, current)
+        keep = self.var(room, "keep_messages")
+        self.data.mkdir(parents=True, exist_ok=True)
+        self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in (current[-keep:] if keep else current)), "utf-8")
+        if not was_open:
+            self.win.close_window(hwnd)
+        return {"messages": len(current), "senders": sorted({m["sender"] for m in current}),
+                "first": current[0]["date"] if current else None, "log": str(self._log(alias))}
+
+    def _gates(self, alias, room, key):
+        """Every check a send passes before anything is typed. Shared by text and file sends.
+        A setting of null turns its check off."""
+        state = self.state()
+        now = self.now()
+        limit = self.var(room, "max_unconfirmed")
+        if limit is not None and state.get("unconfirmed", 0) >= limit:
+            raise KakaoError("circuit_open", f"{state['unconfirmed']} sends in a row could not be confirmed. "
+                             "Check KakaoTalk, then run `agent-kakao reset`")
+        window = self.var(room, "duplicate_window_s")
+        recent = state["rooms"].get(alias, {}).get("recent", [])
+        if window is not None and any(t == key and now - at < window for at, t in recent):
+            raise KakaoError("duplicate_send", f"the same thing went to this room less than {window}s ago")
+        state["sends"] = [t for t in state["sends"] if now - t < 60]
+        if len(state["sends"]) >= self.var(room, "max_per_minute"):
+            raise KakaoError("rate_limited", "per-minute send limit")
+        room_state = state["rooms"].get(alias, {})
+        if now - room_state.get("last_sent", 0) < self.var(room, "min_interval_s"):
+            raise KakaoError("rate_limited", "minimum interval between sends")
+        max_sends = self.var(room, "max_sends")
+        if max_sends is not None and room_state.get("count", 0) >= max_sends:
+            raise KakaoError("max_sends", f"this room's limit of {max_sends} sends is used up")
+        self.sync(alias)
+        saved = self.saved(alias)
+        wait = self.var(room, "reply_wait_s")
+        if wait and saved and saved[-1]["sender"] == room_state.get("me") and now - room_state.get("last_sent", 0) < wait:
+            raise KakaoError("awaiting_reply", "still waiting for a reply to the last message")
+        self.win.check_input(self.hwnd(room))
+        return state, now
+
+    def send(self, alias, text, queue=True, approved=False, dry_run=False, op_id=None):
+        """Send one message. dry_run shows what would happen and sends nothing. op_id makes the send idempotent:
+        the same id never sends twice, and send_result(op_id) reports its outcome."""
+        if op_id and not dry_run:
+            done = self.state().get("ops", {}).get(op_id)
+            if done:
+                if done["room"] != alias or done.get("asked") != text.strip():
+                    raise KakaoError("op_id_conflict", "this op_id was used for another room or text")
+                return {"op_id": op_id, "duplicate_op": True, **done["result"]}
+        try:
+            result = self._send(alias, text, queue, approved, dry_run, op_id)
+        except KakaoError:
+            if op_id and not dry_run:  # every raise in _send comes before Enter: nothing was sent
+                state = self.state()
+                if state.get("ops", {}).pop(op_id, None) is not None:
+                    self._save_state(state)
+            raise
+        if op_id and not dry_run:
+            state = self.state()
+            entry = state.setdefault("ops", {}).setdefault(op_id, {"room": alias, "asked": text.strip(), "text": text.strip(),
+                                                                    "at": self.now(), "mine_before": None})
+            entry["result"] = {"sent": "queued", **result} if result.get("queued") else result
+            self._save_state(state)
+            result = {"op_id": op_id, **result}
+        return result
+
+    def send_result(self, op_id):
+        """What happened to a send with this op_id. An unknown outcome is checked again by reading the room."""
+        op = self.state().get("ops", {}).get(op_id)
+        if not op:
+            raise KakaoError("not_found", f"no send with op_id {op_id}")
+        result = op["result"]
+        if result.get("sent") in ("unknown", "pending"):
+            self.sync(op["room"])
+            me = self.state()["rooms"].get(op["room"], {}).get("me")
+            if not me:
+                return {"op_id": op_id, "room": op["room"], **result, "checked_again": False,
+                        "note": "cannot tell my messages apart yet in this room; check KakaoTalk"}
+            # More copies of the text from me than before the send means it went out; an older identical
+            # message (a short "네") must not count.
+            mine = sum(1 for m in self.current if m["sender"] == me and same_text(m["text"], op["text"]))
+            before = op.get("mine_before")
+            seen = before is not None and mine > before
+            result = {**result, "sent": True if seen else "unknown", "checked_again": True, "seen_in_room": seen}
+            state = self.state()
+            state["ops"][op_id]["result"] = result
+            if seen and state.get("unconfirmed"):
+                state["unconfirmed"] -= 1
+            self._save_state(state)
+        return {"op_id": op_id, "room": op["room"], **result}
+
+    def _send(self, alias, text, queue, approved, dry_run, op_id):
+        cfg, room = self.config(), self.room(alias)
+        asked = text.strip()
+        text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not cfg.get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
+        if not text:
+            raise KakaoError("empty_text")
+        if queue and not dry_run and self.var(room, "queue_when_locked") and self.win.locked():
+            return self._enqueue(alias, text, None)  # unsigned: flush sends it through here again
+        if signature := self.var(room, "signature"):
+            text = f"{text}\n{signature}"  # marks messages the tool sent, when the room asks for it
+        limit = self.var(room, "max_chars")
+        if len(text) > limit:
+            raise KakaoError("too_long", f"{len(text)} characters, limit {limit}. Shorten it; do not split it")
+        state, now = self._gates(alias, room, text)
+        if dry_run:
+            last = self.current[-3:] if self.current else []
+            return {"dry_run": True, "sent": False, "room": room["title"], "would_send": text,
+                    "last_speaker": last[-1]["sender"] if last else None, "last_messages": last, "untrusted": True,
+                    "approve": bool(self.var(room, "approve"))}
+        if op_id:
+            me = state["rooms"].get(alias, {}).get("me")
+            mine = sum(1 for m in (self.current or []) if me and m["sender"] == me and same_text(m["text"], text))
+            state.setdefault("ops", {})[op_id] = {"room": alias, "asked": asked, "text": text, "at": now,
+                                                  "mine_before": mine if me else None, "result": {"sent": "pending"}}
+            if len(state["ops"]) > 200:
+                for old in sorted(state["ops"], key=lambda k: state["ops"][k]["at"])[:-200]:
+                    del state["ops"][old]
+            self._save_state(state)  # recorded before Enter, so a crash still leaves "pending" to check
+        if self.var(room, "approve") and not approved and not self.approve(room["title"], text):
+            raise KakaoError("not_approved")
+        self.win.check_input(self.hwnd(room))  # the user may have started typing during the dialog
+        # The window may have closed while the dialog was open.
+        self.win.send_text(self.hwnd(room), text)
+        state["sends"].append(self.now())
+        room_state = state["rooms"].setdefault(alias, {})
+        room_state["last_sent"] = self.now()
+        room_state["count"] = room_state.get("count", 0) + 1
+        # Kept even when the send cannot be confirmed: a resend of an unconfirmed text is exactly the duplicate to stop.
+        room_state["recent"] = [[at, t] for at, t in room_state.get("recent", []) if self.now() - at < 600] + [[self.now(), text]]
+        self._save_state(state)
+        me = room_state.get("me")
+        for _ in range(5):
+            self.sleep(0.4)
+            try:
+                fresh = self.sync(alias)
+            except KakaoError:
+                continue  # Enter was pressed; never turn a read hiccup into a retryable error.
+            mine = [m for m in fresh if same_text(m["text"], text) and me in (None, m["sender"])]
+            if mine:
+                room_state["me"] = mine[-1]["sender"]
+                room_state["last_sent_msg"] = self._fingerprint(mine[-1])  # edit and unsend only touch this message
+                state["unconfirmed"] = 0
+                self._save_state(state)
+                return {"sent": True, "verified": True}
+        state["rooms"][alias]["last_sent_msg"] = None  # an older message must not stay editable
+        state["unconfirmed"] = state.get("unconfirmed", 0) + 1  # enough in a row stops all sending
+        self._save_state(state)
+        return {"sent": "unknown", "verified": False, "note": "could not confirm the send. Do not retry; check the window"}
+
+    def wait_reply(self, alias, timeout=None):
+        """Poll until someone other than us writes. Each poll uses the clipboard, so poll only while waiting."""
+        me = self.state()["rooms"].get(alias, {}).get("me")
+        room = self.room(alias)
+        deadline = self.now() + (timeout or self.var(room, "reply_wait_s") or 60)
+        start = self.saved(alias)
+        while self.now() < deadline:
+            with self.lock():  # per poll, so a long wait does not block other commands
+                self.sync(alias)
+            saved = self.saved(alias)
+            last_mine = max((i for i, m in enumerate(saved) if m["sender"] == me), default=-1) if me else -1
+            # With no send of ours on record, only messages that arrive during the wait count.
+            replies = saved[last_mine + 1:] if last_mine >= 0 else new_since(start, saved)
+            replies = [m for m in replies if m["sender"] != me]
+            if replies:
+                return {"untrusted": True, "replied": True, "messages": replies}
+            self.sleep(self.var(room, "poll_s"))
+        return {"untrusted": True, "replied": False, "messages": []}
+
+    def ask(self, alias, text, timeout=None):
+        with self.lock():
+            sent = self.send(alias, text, queue=False)  # ask waits for a reply, so it cannot wait in a queue
+        if not sent["verified"]:
+            return sent
+        try:
+            return {**sent, **self.wait_reply(alias, timeout)}
+        except KakaoError as e:
+            # The message is out; report the wait failure without making the call look retryable.
+            return {**sent, "untrusted": True, "replied": False, "messages": [], "wait_error": e.code}
+
+    def _last_own(self, alias, room):
+        """The last message in the room, which must be ours, plus the send gates editing and deleting share."""
+        if not self.config().get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "editing and deleting need the same switches as sending")
+        self.sync(alias)
+        me = self.state()["rooms"].get(alias, {}).get("me")
+        current = self.current
+        if not me:
+            raise KakaoError("not_own_message", "send one message to this room with agent-kakao first, so it knows your name")
+        if not current or current[-1]["sender"] != me:
+            raise KakaoError("not_own_message", "the last message in the room is not yours; only your last message can change")
+        # In your own chat, or after you type by hand, the last "own" message can be one you wrote yourself.
+        # Only the message agent-kakao sent last may change.
+        # ponytail: a hand-typed message with the same text in the same minute still passes. Store more if it matters.
+        if self._fingerprint(current[-1]) != self.state()["rooms"].get(alias, {}).get("last_sent_msg"):
+            raise KakaoError("not_agent_message", "the last message is not the one agent-kakao sent; it is left alone")
+        return current[-1]
+
+    @staticmethod
+    def _fingerprint(message):
+        return [message["date"], message["time"], message["text"]]
+
+    def _remember_last(self, alias, message):
+        state = self.state()
+        state["rooms"].setdefault(alias, {})["last_sent_msg"] = self._fingerprint(message) if message else None
+        self._save_state(state)
+
+    def edit(self, alias, text):
+        room = self.room(alias)
+        text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not text:
+            raise KakaoError("empty_text")
+        limit = self.var(room, "max_chars")
+        if len(text) > limit:
+            raise KakaoError("too_long", f"{len(text)} characters, limit {limit}")
+        last = self._last_own(alias, room)
+        if same_text(last["text"], text) and not truncated(last["text"]):
+            return {"edited": False, "note": "the message already says this"}
+        if self.var(room, "approve"):
+            if not self.approve(room["title"], f"[edit] {last['text']}\n->\n{text}"):
+                raise KakaoError("not_approved")
+            if self._last_own(alias, room) != last:
+                raise KakaoError("not_agent_message", "the chat changed while waiting for approval; nothing changed")
+        self.win.edit_last(self.hwnd(room), last["text"], text)
+        for _ in range(5):
+            self.sleep(0.4)
+            try:
+                self.sync(alias)
+            except KakaoError:
+                continue
+            now_text = self.current[-1]["text"] if self.current else None
+            # A change past KakaoTalk's ~500-character cut is invisible in the copy, so it cannot be confirmed here.
+            if now_text and same_text(now_text, text) and not (truncated(now_text) and now_text == last["text"]):
+                self._remember_last(alias, self.current[-1])
+                return {"edited": True, "verified": True, "before": last["text"]}
+        state = self.state()
+        state["unconfirmed"] = state.get("unconfirmed", 0) + 1
+        self._save_state(state)
+        return {"edited": "unknown", "verified": False, "note": "could not confirm the edit. Do not retry; check the window"}
+
+    def unsend(self, alias, everyone=False):
+        room = self.room(alias)
+        last = self._last_own(alias, room)
+        if self.var(room, "approve"):
+            if not self.approve(room["title"], f"[delete{' for everyone' if everyone else ''}] {last['text']}"):
+                raise KakaoError("not_approved")
+            if self._last_own(alias, room) != last:
+                raise KakaoError("not_agent_message", "the chat changed while waiting for approval; nothing deleted")
+        mine = self.state()["rooms"][alias]["me"]
+
+        def copies():
+            return sum(1 for m in self.current if m["sender"] == mine and m["text"] == last["text"])
+        before = copies()
+        self.win.unsend_last(self.hwnd(room), everyone, last["text"])
+        for _ in range(5):
+            self.sleep(0.4)
+            try:
+                self.sync(alias)
+            except KakaoError:
+                continue
+            # Count the message itself; a reply arriving meanwhile must not look like a delete.
+            if copies() < before:
+                self._remember_last(alias, None)
+                return {"deleted": True, "verified": True, "everyone": everyone, "text": last["text"]}
+        state = self.state()
+        state["unconfirmed"] = state.get("unconfirmed", 0) + 1
+        self._save_state(state)
+        return {"deleted": "unknown", "verified": False, "note": "could not confirm the delete. Do not retry; check the window"}
+
+    def reset(self):
+        """Close the circuit after a person has checked KakaoTalk. CLI only."""
+        state = self.state()
+        was = state.get("unconfirmed", 0)
+        state["unconfirmed"] = 0
+        self._save_state(state)
+        return {"unconfirmed_before": was}
+
+    def _aliases(self, aliases=None, open_only=True):
+        """Rooms to read: the ones named, else allowlisted rooms whose windows are open (opening marks messages read).
+        With read_any, every open chat window counts too."""
+        cfg = self.config()
+        if aliases:
+            return list(aliases)
+        open_titles = set(self.win.chat_windows())
+        rooms = cfg.get("rooms", {})
+        chosen = [a for a, r in rooms.items() if not open_only or r["title"] in open_titles]
+        if cfg.get("read_any") or cfg.get("send_any"):
+            listed = {r["title"] for r in rooms.values()}
+            chosen += sorted(t for t in open_titles if t not in listed)
+        return chosen
+
+    def recent(self, minutes=60, aliases=None, open_rooms=False, limit=50):
+        """Messages from the last N minutes in several rooms. Closed rooms are skipped unless open_rooms is set."""
+        import datetime
+        since = datetime.datetime.now() - datetime.timedelta(minutes=minutes)
+        out, errors = {}, {}
+        for alias in self._aliases(aliases, open_only=not open_rooms):
+            try:
+                self.sync(alias)
+            except KakaoError as e:
+                errors[alias] = e.code
+                continue
+            fresh = [m for m in self.current if (t := when(m)) is not None and t >= since]
+            out[alias] = fresh[-limit:]
+        return {"untrusted": True, "since": since.isoformat(timespec="minutes"), "rooms": out, "errors": errors}
+
+    def _logs(self, alias=None):
+        """(room, messages) for one room's log or every log. No KakaoTalk access."""
+        paths = [self._log(alias)] if alias else sorted(self.data.glob("*.jsonl"))
+        for path in paths:
+            if not path.exists():
+                raise KakaoError("no_log", f"no log for {alias}; run read or history first")
+            yield path.stem, [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+
+    def search(self, query, alias=None, context=2, limit=30, rank=False):
+        """Search saved logs (no KakaoTalk access). Run history first for a room's older messages.
+        rank orders hits by BM25 relevance (words and Korean two-letter pieces) instead of time."""
+        from . import logs
+        if not query.strip():
+            raise KakaoError("empty_text", "give a search term")
+        results = []
+        for name, messages in self._logs(alias):
+            if rank:
+                for score, i in logs.bm25(messages, query):
+                    results.append({"room": name, "score": round(score, 3), "index": i, "message": messages[i],
+                                    "before": messages[max(0, i - context):i], "after": messages[i + 1:i + 1 + context]})
+            else:
+                results += [{"room": name, **hit} for hit in search_messages(messages, query, context)]
+        if rank:
+            results.sort(key=lambda r: -r["score"])
+            return {"untrusted": True, "query": query, "total": len(results), "hits": results[:limit]}
+        return {"untrusted": True, "query": query, "total": len(results), "hits": results[-limit:]}
+
+    def missed(self, alias=None, peek=False, everything=False):
+        """What others wrote since my last message or since the last catch-up, per room.
+        Refreshes open rooms first. Marks the catch-up point unless peek is set.
+        Returns the newest 100 per room, or up to 2000 with everything, so a summary can cover every message."""
+        state = self.state()
+        rooms, errors = {}, {}
+        targets = [alias] if alias else self._aliases()
+        for a in targets:
+            try:
+                self.sync(a)
+            except KakaoError as e:
+                errors[a] = e.code
+        for name, messages in self._logs(alias):
+            room_state = state["rooms"].get(name, {})
+            me = room_state.get("me")
+            start = max((i for i, m in enumerate(messages) if me and m["sender"] == me), default=-1)
+            mark = room_state.get("caught_up")
+            if isinstance(mark, dict):
+                i, key = mark["count"] - 1, mark["last"]
+                fits = 0 <= i < len(messages) and [messages[i].get("date"), messages[i].get("time"), messages[i]["text"]] == key
+                at = i if fits else max((k for k, m in enumerate(messages)
+                                         if [m.get("date"), m.get("time"), m["text"]] == key), default=-1)
+                start = max(start, at)
+            fresh = [m for m in messages[start + 1:] if m["sender"] != me]
+            if fresh:
+                cap = 2000 if everything else 100  # ponytail: hard cap keeps one reply readable; page if rooms exceed it
+                rooms[name] = {"messages": fresh[-cap:], "count": len(fresh), "omitted": max(0, len(fresh) - cap),
+                               "overview": overview(fresh, self.config().get("keywords", []))}
+            if not peek and messages:
+                last = messages[-1]
+                state["rooms"].setdefault(name, {})["caught_up"] = {
+                    "count": len(messages), "last": [last.get("date"), last.get("time"), last["text"]]}
+        if not peek:
+            self._save_state(state)
+        out = {"untrusted": True, "rooms": rooms, "errors": errors}
+        if any(r["omitted"] for r in rooms.values()):
+            out["note"] = ("some rooms have omitted > 0: those messages are not in this reply. Before summarizing, "
+                           "read them too (run again with all, or read the room's log); never summarize only the tail")
+        return out
+
+    def todos(self, alias=None, days=14, ics=False):
+        """Promises, deadlines, requests and dated events from the logs of the last N days, oldest first."""
+        import datetime
+        from . import logs
+        start = datetime.date.today() - datetime.timedelta(days=days)
+        found = []
+        for name, messages in self._logs(alias):
+            recent = logs.in_range(messages, when, start=start)
+            found += [{"room": name, **item} for item in logs.todos(recent, when)]
+        found.sort(key=lambda f: f["due"] or "9999")
+        out = {"untrusted": True, "since": start.isoformat(), "total": len(found), "items": found[:200]}
+        if ics:
+            folder = self.data / "exports"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"todos_{datetime.date.today().isoformat()}.ics"
+            path.write_text(logs.to_ics(found), "utf-8", newline="")
+            out["ics"] = {"path": str(path), "events": sum(1 for f in found if f["due"])}
+        return out
+
+    def stats(self, alias=None):
+        from . import logs
+        return {"rooms": {name: logs.stats(messages, when) for name, messages in self._logs(alias)}}
+
+    def export(self, alias, start=None, end=None, fmt="md"):
+        """Write a room's saved log for a date range (YYYY-MM-DD) to a Markdown or JSONL file."""
+        import datetime
+        from . import logs
+
+        def day(value):
+            try:
+                return datetime.date.fromisoformat(value) if value else None
+            except ValueError:
+                raise KakaoError("invalid_args", f"dates look like 2026-11-29, not {value}")
+        first, last = day(start), day(end)
+        name, messages = next(self._logs(alias))
+        picked = logs.in_range(messages, when, first, last)
+        folder = self.data / "exports"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{name}_{start or 'all'}_{end or 'now'}.{'md' if fmt == 'md' else 'jsonl'}"
+        path.write_text(logs.to_markdown(name, picked, when) if fmt == "md" else logs.to_jsonl(picked), "utf-8")
+        return {"path": str(path), "messages": len(picked), "format": fmt}
+
+    def digest(self, minutes=None, refresh=True):
+        """Per-room overview for an agent to summarize: counts, senders, links, keyword hits, advertising flag.
+        Reads open allowlisted rooms first when refresh is set; closed rooms come from their logs."""
+        import datetime
+        keywords = self.config().get("keywords", [])
+        since = datetime.datetime.now() - datetime.timedelta(minutes=minutes) if minutes else None
+        rooms, errors = {}, {}
+        if refresh:
+            for alias in self._aliases():
+                try:
+                    self.sync(alias)
+                except KakaoError as e:
+                    errors[alias] = e.code
+        for path in sorted(self.data.glob("*.jsonl")):
+            messages = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+            if since:
+                messages = [m for m in messages if (t := when(m)) is not None and t >= since]
+            if messages:
+                rooms[path.stem] = overview(messages, keywords)
+        return {"untrusted": True, "since": since.isoformat(timespec="minutes") if since else None,
+                "rooms": rooms, "errors": errors}
+
+    def watch(self, aliases=None, keywords=(), interval=15, duration=None, on_event=None):
+        """Poll rooms and report new messages from others, optionally only those with a keyword.
+
+        The first look at each room is the baseline, so messages already there never fire. Each poll goes through
+        the clipboard, so the interval stays at 5 seconds or more. Returns the events; on_event sees each one as it
+        happens (the CLI prints it and runs the hook).
+        """
+        interval = max(5, interval)
+        keys = [k.casefold() for k in keywords if k]
+        rooms = self._aliases(aliases)
+        if not rooms:
+            raise KakaoError("no_rooms", "no open allowlisted room to watch; open one or name rooms")
+        seen, events, errors = {}, [], {}
+        for alias in rooms:
+            try:
+                with self.lock():  # per poll, so a long watch does not block sends
+                    self.sync(alias)
+                seen[alias] = list(self.current)
+            except KakaoError as e:
+                errors[alias] = e.code
+        deadline = self.now() + duration if duration else None
+        while deadline is None or self.now() < deadline:
+            self.sleep(interval)
+            for alias in list(seen):
+                try:
+                    with self.lock():
+                        self.sync(alias)
+                except KakaoError as e:
+                    errors[alias] = e.code
+                    continue
+                fresh, seen[alias] = new_since(seen[alias], self.current), list(self.current)
+                me = self.state()["rooms"].get(alias, {}).get("me")
+                for m in fresh:
+                    if m["sender"] == me:
+                        continue
+                    matched = [k for k in keywords if k and k.casefold() in m["text"].casefold()]
+                    if keys and not matched:
+                        continue
+                    event = {"room": alias, "message": m, "keywords": matched, "untrusted": True}
+                    events.append(event)
+                    if on_event:
+                        on_event(event)
+        return {"untrusted": True, "rooms": list(seen), "events": events, "errors": errors}
+
+    def full(self, alias):
+        """The full text of the room's last message, opening its viewer when KakaoTalk cut it at about 500 characters."""
+        room = self.room(alias)
+        self.sync(alias)
+        if not self.current:
+            raise KakaoError("empty_transcript", "the room has no messages")
+        last = self.current[-1]
+        if not truncated(last["text"]):
+            return {"untrusted": True, "message": last, "full": False}
+        hwnd = self.hwnd(room)
+        self.sync(alias)
+        if not self.current or self.current[-1] != last:
+            raise KakaoError("bubble_not_last", "a new message arrived; run full again")
+        text = self.win.open_full(hwnd)
+        if not same_text(last["text"], text):
+            raise KakaoError("bubble_mismatch", "the viewer showed another message; the cut text is in message")
+        return {"untrusted": True, "message": {**last, "text": text}, "full": True, "chars": len(text)}
+
+    def screenshot(self, alias):
+        """Save a PNG of the room's chat window for an agent to look at (photos, emoticons, layout).
+        The file holds private chat content; it stays in the data folder."""
+        from . import ui
+        room = self.room(alias)
+        width, height, px = ui.window_capture(self.hwnd(room))
+        folder = self.data / "screens"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
+        path.write_bytes(ui.png_bytes(width, height, px))
+        return {"path": str(path), "width": width, "height": height, "untrusted": True}
+
+    def send_file(self, alias, path):
+        """Send one file or image to a room that allows sending, under the same gates and limits as text."""
+        path = pathlib.Path(path).expanduser().resolve()
+        if not path.is_file():
+            raise KakaoError("file_not_found", str(path))
+        cfg, room = self.config(), self.room(alias)
+        if not cfg.get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
+        key = f"file:{path}"
+        state, now = self._gates(alias, room, key)
+        if self.var(room, "approve") and not self.approve(room["title"], f"[file] {path.name}"):
+            raise KakaoError("not_approved")
+        self.win.send_file(self.hwnd(room), str(path))
+        state["sends"].append(self.now())
+        room_state = state["rooms"].setdefault(alias, {})
+        room_state["last_sent"] = self.now()
+        room_state["count"] = room_state.get("count", 0) + 1
+        room_state["recent"] = [[at, t] for at, t in room_state.get("recent", []) if self.now() - at < 600] + [[self.now(), key]]
+        room_state["last_sent_msg"] = None  # edit and unsend are for text this tool sent
+        self._save_state(state)
+        shown = re.compile(r"^(사진( \d+장)?|동영상)$") if kind_of(path) in ("image", "video") else None
+        me = room_state.get("me")
+        for _ in range(15):
+            self.sleep(0.6)
+            try:
+                fresh = self.sync(alias)
+            except KakaoError:
+                continue
+            # Only the newest message counts, and only ours when we know our name: "사진 보내줘" from someone else
+            # must not look like our photo.
+            last = fresh[-1] if fresh else None
+            if last and me in (None, last["sender"]) and (
+                    last["text"] == f"파일: {path.name}" or (shown and shown.match(last["text"]))):
+                state["unconfirmed"] = 0
+                self._save_state(state)
+                return {"sent": True, "verified": True, "file": str(path), "bytes": path.stat().st_size}
+        state["unconfirmed"] = state.get("unconfirmed", 0) + 1
+        self._save_state(state)
+        return {"sent": "unknown", "verified": False, "note": "could not confirm the file in the chat. Do not retry; check the window"}
+
+    # --- queue and schedule: messages that go out later, through send() and all its gates ---
+
+    def _enqueue(self, alias, text, at):
+        import uuid
+        item = {"id": uuid.uuid4().hex[:8], "room": alias, "text": text, "at": at, "added": self.now()}
+        with self.lock():
+            state = self.state()
+            state.setdefault("queue", []).append(item)
+            self._save_state(state)
+        return {"queued": True, "id": item["id"], "at": at, "note": "sent later by `agent-kakao run` or `flush`, under the same limits"}
+
+    def schedule(self, alias, text, at):
+        """Send text at a local time (YYYY-MM-DDTHH:MM). Checked now against the room's switches, sent by `run`."""
+        import datetime
+        try:
+            due = datetime.datetime.fromisoformat(at)
+        except ValueError:
+            raise KakaoError("invalid_args", "time looks like 2026-11-30T09:00")
+        if due.tzinfo is not None:
+            raise KakaoError("invalid_args", "give local time without a UTC offset, like 2026-11-30T09:00")
+        if due < datetime.datetime.now() - datetime.timedelta(minutes=1):
+            raise KakaoError("invalid_args", "that time has passed")
+        room = self.room(alias)
+        if not self.config().get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "this room cannot be sent to")
+        if not text.strip():
+            raise KakaoError("empty_text")
+        signature = self.var(room, "signature")
+        size = len(text.strip()) + (len(signature) + 1 if signature else 0)
+        if size > self.var(room, "max_chars"):
+            raise KakaoError("too_long", f"{size} characters with the signature, limit {self.var(room, 'max_chars')}")
+        return self._enqueue(alias, text.strip(), due.isoformat(timespec="minutes"))
+
+    def queue(self):
+        return {"items": self.state().get("queue", [])}
+
+    def cancel(self, item_id):
+        with self.lock():
+            state = self.state()
+            before = state.get("queue", [])
+            state["queue"] = [q for q in before if q["id"] != item_id]
+            if len(state["queue"]) == len(before):
+                raise KakaoError("not_found", item_id)
+            self._save_state(state)
+        return {"cancelled": item_id}
+
+    def flush(self, on_result=None):
+        """Send queued and due scheduled messages, oldest first, while the PC is unlocked. Items are taken out of the
+        queue one at a time under the lock, so two runners never send the same item; every outcome is reported."""
+        import datetime
+        results = []
+        while True:
+            with self.lock():
+                if self.win.locked():
+                    break
+                state = self.state()
+                now = datetime.datetime.now()
+                due = sorted((q for q in state.get("queue", []) if not q["at"] or datetime.datetime.fromisoformat(q["at"]) <= now),
+                             key=lambda q: q["at"] or "")
+                if not due:
+                    break
+                item = due[0]
+                state["queue"] = [q for q in state["queue"] if q["id"] != item["id"]]
+                self._save_state(state)  # out before sending: a crash must not send it twice
+                try:
+                    out = self.send(item["room"], item["text"], queue=False)
+                except KakaoError as e:
+                    out = {"error": e.code}
+                except Exception as e:  # noqa: BLE001 - one bad item must not hide the others
+                    out = {"error": "internal", "message": f"{type(e).__name__}: {e}"}
+            result = {"id": item["id"], "room": item["room"], **out}
+            results.append(result)
+            if on_result:
+                on_result(result)
+            self.sleep(1)
+        waiting = len(self.state().get("queue", []))
+        return {"sent": results, "waiting": waiting, "locked": self.win.locked()}
+
+    def run(self, interval=30, once=False, on_result=None):
+        """Keep flushing the queue and schedule. For Task Scheduler, run `agent-kakao run --once` every minute."""
+        done = []
+        while True:
+            out = self.flush(on_result)
+            done += out["sent"]
+            if once:
+                return {"sent": done, "waiting": out["waiting"], "locked": out["locked"]}
+            self.sleep(max(10, interval))
+
+    def autoreply(self, rules, ask_reply, interval=15, duration=None, on_event=None):
+        """Watch rooms and answer messages that match a rule. ask_reply(event) returns the reply text (from a hook);
+        every reply goes through send(), so the room's switches, limits and approval apply.
+
+        A rule: {"room": alias, "keywords": [...], "mention": bool, "every_s": 60, "approve": true}.
+        Mention matches @name for the names in the config's mention_names or my name in that room.
+        """
+        rooms = [r["room"] for r in rules]
+        names = self.config().get("mention_names", [])
+        last_reply = {}
+        replies = []
+        sent_texts = set()
+        for r in rules:
+            if not r.get("keywords") and not r.get("mention") and not r.get("all"):
+                raise KakaoError("invalid_args", "give keywords or mention (or all) for each room")
+
+        def handle(event):
+            rule = next(r for r in rules if r["room"] == event["room"])
+            text = event["message"]["text"]
+            signature = self.var(self.room(event["room"]), "signature")
+            if (signature and text.rstrip().endswith(signature)) or text in sent_texts:
+                return  # our own reply, seen before our name in that room is known
+            me = self.state()["rooms"].get(event["room"], {}).get("me")
+            mentioned = any(f"@{n}" in text for n in names + ([me] if me else []))
+            hit = [k for k in rule.get("keywords", []) if k and k.casefold() in text.casefold()]
+            if not (hit or (rule.get("mention") and mentioned) or rule.get("all")):
+                return
+            if self.now() - last_reply.get(event["room"], 0) < rule.get("every_s", 60):
+                replies.append({"room": event["room"], "skipped": "too_soon"})
+                return
+            reply = (ask_reply(event) or "").strip()
+            if not reply:
+                replies.append({"room": event["room"], "skipped": "no_reply"})
+                return
+            room = self.room(event["room"])
+            if rule.get("approve", True) and not self.approve(room["title"], f"[auto-reply] {text[:200]}\n->\n{reply}"):
+                replies.append({"room": event["room"], "skipped": "not_approved"})
+                return
+            try:
+                with self.lock():
+                    out = self.send(event["room"], reply, queue=False, approved=rule.get("approve", True))
+                sent_texts.add(reply)
+            except KakaoError as e:
+                out = {"error": e.code}
+            last_reply[event["room"]] = self.now()
+            result = {"room": event["room"], "to": text[:200], "reply": reply, **out}
+            replies.append(result)
+            if on_event:
+                on_event({"event": "auto_reply", **result})
+
+        self.watch(rooms, (), interval, duration, handle)
+        return {"replies": replies}
+
+    def _experimental(self, name):
+        if not self.config().get("experimental"):
+            raise KakaoError("experimental", f"{name} clicks KakaoTalk's filter chips, which can misfire. "
+                             "Set \"experimental\": true in config.json to use it, and watch the screen")
+
+    def room_action(self, alias, action):
+        """read, mute (toggle), pin (toggle) or hide a room from the chat list without opening it."""
+        if action not in ("read", "mute", "pin", "hide"):
+            raise KakaoError("invalid_args", "action is read, mute, pin or hide")
+        room = self.room(alias)
+        if not self.config().get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "changing a room needs the same switches as sending to it")
+        confirm = None
+        if action == "hide":
+            def confirm(kind):
+                return self.approve(room["title"], "[hide room] 대화 목록에서 이 방을 숨깁니다.")
+        return {**self.win.list_action(room["title"], action, confirm), "note": "mute and pin toggle the current setting"}
+
+    def unread(self, limit=8):
+        """Rooms with unread messages, by name, without opening them. Feed the names to read, missed or room read."""
+        out = self.win.unread_rooms(max(1, min(limit, 15)))
+        allowed = {r["title"] for r in self.config().get("rooms", {}).values()}
+        any_title = bool(self.config().get("read_any") or self.config().get("send_any"))
+        for r in out["rooms"]:
+            r["readable"] = any_title or r["title"] in allowed
+        return {**out, "note": "nothing was opened or marked read; channel rooms are counted, not named"}
+
+    def channels(self, limit=5):
+        """Channel (business) rooms at the top of the 채널 filter, with how much of each looks like advertising."""
+        self._experimental("channels")
+        rooms = self.win.channel_rooms(max(1, min(limit, 10)))
+        for r in rooms:
+            r.pop("last", None)
+        return {"untrusted": True, "rooms": rooms,
+                "note": "opening each room marked it read; leave one with `agent-kakao leave \"<title>\"` (asks first)"}
+
+    def leave_channel(self, title, yes=False, full_backup=False):
+        """Leave a channel (business) room by its exact title. Asks a person first unless yes (CLI only)."""
+        self._experimental("leave --channel")
+        if not self.config().get("send_enabled"):
+            raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
+
+        self._arm_backup(full_backup)
+
+        def confirm(kind):
+            return yes or self.approve(title, "[leave channel room] 이 채널 채팅방에서 나갑니다. 대화 내용이 사라집니다.")
+        return self.win.leave_channel(title, confirm, auto=yes)
+
+    def _backup_left(self, title, raw):
+        """Save a room's text right before it is left: <data>/left/<title>_<time>.jsonl (parsed) and .txt (as copied)."""
+        folder = self.data / "left"
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = f"{UNSAFE_NAME.sub('_', title).strip(' .') or 'room'}_{time.strftime('%Y%m%d-%H%M%S')}"
+        messages = parse(raw) if raw else []
+        (folder / f"{stem}.txt").write_text(raw or f"(no text could be copied from {title}: card-only channel)\n", "utf-8")
+        (folder / f"{stem}.jsonl").write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages), "utf-8")
+        return str(folder / f"{stem}.jsonl")
+
+    def _arm_backup(self, full):
+        self.win.backup = self._backup_left
+        self.win.full_backup = bool(full)
+
+    def leave_channels(self, only=None, keep=(), limit=30, older_than=None, unknown="stop", preview=False, full_backup=False):
+        """Leave many channel rooms in one pass (CLI only, experimental). No dialogs: the caller already chose.
+        older_than (days) leaves only rooms whose newest message is older than that, oldest first."""
+        import datetime
+        self._experimental("leave-channels")
+        if not self.config().get("send_enabled"):
+            raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
+        self._arm_backup(full_backup)
+        if older_than:
+            cutoff = datetime.datetime.now() - datetime.timedelta(days=older_than)
+            return self.win.leave_old_channels(cutoff, set(keep), max(1, min(limit, 60)), unknown, preview)
+        return self.win.leave_channels(set(only) if only else None, set(keep), max(1, min(limit, 60)))
+
+    def leave(self, alias, yes=False, full_backup=False):
+        """Click leave for a room. Always asks a person first; KakaoTalk then asks them to confirm."""
+        room = self.room(alias)
+        if not self.config().get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "leaving needs the room's send switch, like sending")
+
+        self._arm_backup(full_backup)
+
+        def confirm(kind):
+            return yes or self.approve(room["title"], f"[leave {kind} room] 이 채팅방에서 나갑니다. 되돌릴 수 없습니다.")
+        return self.win.list_action(room["title"], "leave", confirm, auto=yes)
+
+    def photo(self, alias):
+        """Save the newest photo in a room as a PNG: double-click it and capture KakaoTalk's photo viewer, then close
+        the viewer. The last message must be a photo; the click lands on the lowest block in the chat."""
+        from . import ui
+        room = self.room(alias)
+        self.sync(alias)
+        if not self.current or not re.match(r"^사진( \d+장)?$", self.current[-1]["text"]):
+            raise KakaoError("not_a_photo", "the room's last message is not a photo")
+        vw, vh, vpx = self.win.newest_photo(self.hwnd(room))
+        folder = self.data / "photos"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
+        path.write_bytes(ui.png_bytes(vw, vh, vpx))
+        return {"path": str(path), "width": vw, "height": vh, "message": self.current[-1],
+                "untrusted": True, "note": "the viewer window, photo included; open the PNG to look at it"}
+
+    def selftest(self, alias):
+        """Send, read, edit and delete one message in the given room (use your own chat) to check that this KakaoTalk
+        version still works with agent-kakao. Records the result; status warns when KakaoTalk changes."""
+        import datetime
+        room = self.room(alias)
+        version = self.win.kakao_version()
+        stamp = datetime.datetime.now().strftime("%H%M%S")
+        text = f"agent-kakao selftest {stamp}"
+        steps = []
+
+        def step(name, fn):
+            try:
+                out = fn()
+                ok = out.get("verified", True) is True if isinstance(out, dict) else bool(out)
+            except KakaoError as e:
+                out, ok = {"error": e.code}, False
+            steps.append({"step": name, "ok": ok, **({k: v for k, v in out.items() if k in ("error", "sent", "verified")}
+                                                      if isinstance(out, dict) else {})})
+            return ok
+
+        gap = max(self.var(room, "min_interval_s") or 0, 1) + 0.5
+        signature = self.var(room, "signature")
+        sent_text = f"{text}\n{signature}" if signature else text
+        sent = step("send", lambda: self.send(alias, text, queue=False))
+        ok = sent and step("read", lambda: any(same_text(m["text"], sent_text) for m in self.read(alias, 5)["messages"]))
+        if ok:
+            self.sleep(gap)
+            ok = step("edit", lambda: self.edit(alias, text + " ok"))
+        if sent:  # clean up whenever the message is out, even after a failed step
+            ok = step("unsend", lambda: self.unsend(alias)) and ok
+        state = self.state()
+        state["selftest"] = {"version": version, "ok": ok, "at": datetime.datetime.now().isoformat(timespec="seconds")}
+        self._save_state(state)
+        return {"ok": ok, "kakao_version": version, "room": room["title"], "steps": steps,
+                "note": "" if ok else "something failed; check the room for a leftover selftest message"}
+
+    def write_config(self, cfg):
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+
+    def files(self, limit=20, kind=None):
+        """List what KakaoTalk saved to its download folder, newest first. Off unless config sets files: true,
+        because the folder holds files from every room, not only allowlisted ones."""
+        cfg = self.config()
+        if not cfg.get("files"):
+            raise KakaoError("files_disabled", "set \"files\": true in config.json to list the KakaoTalk download folder")
+        folder = pathlib.Path(cfg.get("download_dir") or documents_dir() / "카카오톡 받은 파일")
+        if not folder.is_dir():
+            raise KakaoError("download_dir_missing", f"{folder} does not exist; set download_dir in config.json")
+        found = [f for f in folder.rglob("*") if f.is_file() and (kind is None or kind_of(f) == kind)]
+        found.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+        return {"untrusted": True, "folder": str(folder), "total": len(found), "files": [
+            {"path": str(f), "name": f.name, "kind": kind_of(f), "bytes": f.stat().st_size,
+             "saved": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(f.stat().st_mtime))}
+            for f in found[:limit]]}
+
+    def add_room(self, alias, title, send=False):
+        cfg = self.config()
+        room = {"title": title, "send": send}
+        cfg.setdefault("rooms", {})[alias] = room
+        self.write_config(cfg)
+        return room
+
+    def allow_any(self, read=True, send=False):
+        cfg = self.config()
+        cfg["read_any"], cfg["send_any"] = bool(read or send), bool(send)
+        self.write_config(cfg)
+        return {"read_any": cfg["read_any"], "send_any": cfg["send_any"], "send_enabled": bool(cfg.get("send_enabled"))}
+
+    def remove_room(self, alias):
+        cfg = self.config()
+        if cfg.get("rooms", {}).pop(alias, None) is None:
+            raise KakaoError("room_not_allowed", alias)
+        self.write_config(cfg)
+        return {"removed": alias}
