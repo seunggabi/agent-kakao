@@ -219,10 +219,12 @@ COMMANDS = {
                                      rank=bool(a.get("rank")))),
     "missed": ("what others wrote since your last message or the last catch-up, per room",
                "Catch up: messages from others since your last message in each room, or since the last catch-up, with "
-               "an overview. Use it for \"what did I miss\". Marks the catch-up point unless peek is set. " + UNTRUSTED,
+               "an overview. Use it for \"what did I miss\". Marks the catch-up point unless peek is set. A summary must cover "
+               "every message: if a room shows omitted > 0, call again with all and read them all. " + UNTRUSTED,
                [("--room", {"type": "string"}, "only this alias; default: every room with a log"),
-                ("--peek", {"type": "boolean"}, "do not move the catch-up point")],
-               lambda b, a: b.missed(a.get("room"), bool(a.get("peek")))),
+                ("--peek", {"type": "boolean"}, "do not move the catch-up point"),
+                ("--all", {"type": "boolean"}, "return up to 2000 messages per room instead of the newest 100")],
+               lambda b, a: b.missed(a.get("room"), bool(a.get("peek")), bool(a.get("all")))),
     "todos": ("promises, deadlines, requests and dated events found in the logs",
               "Find messages that look like promises, deadlines, requests or dated events in the logs of the last N "
               "days, each with the date it points at (today/tomorrow, weekdays, M월 D일, N시). A heuristic: decide "

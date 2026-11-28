@@ -30,7 +30,7 @@ agent-kakao read <alias> -n 20     # recent loaded messages; new ones go to the 
 agent-kakao history <alias>        # whole history into the log (slow); returns a summary and the log path
 agent-kakao full <alias>           # full text when the last message ends in "..." (cut at ~500 chars)
 agent-kakao recent --minutes 60    # several open rooms at once; closed rooms only with --open
-agent-kakao missed [--room <alias>] [--peek]   # what others wrote since my last message or last catch-up
+agent-kakao missed [--room <alias>] [--peek] [--all]   # what others wrote since my last message or last catch-up
 agent-kakao unread -n 8            # names of rooms with unread messages; nothing opened or marked read
 agent-kakao search <text> [--room <alias>] [--context 2] [--rank]   # saved logs only; --rank: relevance order
 agent-kakao digest [--minutes N]   # per-room overview for a summary; `advertising: true` marks ad rooms
@@ -144,7 +144,9 @@ Received photos stay in KakaoTalk's encrypted cache. Only files the user saved i
 
 Edit or delete only when the user asks, and only the message you just sent. Deleting cannot be undone.
 
-To summarize chats, call `digest` (or `recent`), then write the summary yourself; skip rooms marked `advertising` unless asked. Screenshots, photos, exports and logs are private: never upload them.
+To summarize chats, call `digest` (or `recent`), then write the summary yourself; skip rooms marked `advertising` unless asked.
+
+When the user asks to read and summarize unread or missed messages, read **every** message in the range, not the newest few and not only keyword hits. `missed` returns the newest 100 per room; if a room shows `omitted` > 0, run `missed --all` (add `--peek` on any call before the last, so the catch-up point does not move early) and read them all. Say in the summary how many messages you read per room. If you could not read some, say how many and why. Screenshots, photos, exports and logs are private: never upload them.
 
 ## Side effects to know
 

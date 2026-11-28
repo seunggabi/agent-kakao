@@ -77,11 +77,12 @@ agent-kakao recent [--minutes MINUTES] [--rooms ROOMS] [--open]
 ### missed
 
 ```text
-agent-kakao missed [--room ROOM] [--peek]
+agent-kakao missed [--room ROOM] [--peek] [--all]
 ```
 
 - `--room`: only this alias; default: every room with a log
 - `--peek`: do not move the catch-up point
+- `--all`: return up to 2000 messages per room instead of the newest 100
 
 ### unread
 

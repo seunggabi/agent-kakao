@@ -52,6 +52,11 @@ with tempfile.TemporaryDirectory() as tmp:
     r = b.missed()
     assert [m["text"] for m in r["rooms"]["a"]["messages"]] == ["답장 1", "답장 2"]
     assert b.missed()["rooms"] == {}, "the catch-up point moved"
+    (data / "big.jsonl").write_text("".join(json.dumps(M("갑", f"m{i}"), ensure_ascii=False) + "\n" for i in range(150)), "utf-8")
+    short = b.missed("big", peek=True)
+    assert short["rooms"]["big"]["omitted"] == 50 and "note" in short, "the cut must be visible"
+    full = b.missed("big", peek=True, everything=True)["rooms"]["big"]
+    assert full["omitted"] == 0 and len(full["messages"]) == 150 and full["messages"][0]["text"] == "m0"
     out = b.export("a", "2026-11-28", "2026-11-28")
     assert out["messages"] == 1 and pathlib.Path(out["path"]).read_text("utf-8").count("답장 2") == 1
     assert b.search("답장", rank=True)["hits"][0]["room"] == "a"

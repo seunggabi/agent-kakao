@@ -2096,9 +2096,10 @@ class Bridge:
             return {"untrusted": True, "query": query, "total": len(results), "hits": results[:limit]}
         return {"untrusted": True, "query": query, "total": len(results), "hits": results[-limit:]}
 
-    def missed(self, alias=None, peek=False):
+    def missed(self, alias=None, peek=False, everything=False):
         """What others wrote since my last message or since the last catch-up, per room.
-        Refreshes open rooms first. Marks the catch-up point unless peek is set."""
+        Refreshes open rooms first. Marks the catch-up point unless peek is set.
+        Returns the newest 100 per room, or up to 2000 with everything, so a summary can cover every message."""
         state = self._state()
         rooms, errors = {}, {}
         targets = [alias] if alias else self._aliases()
@@ -2120,7 +2121,8 @@ class Bridge:
                 start = max(start, at)
             fresh = [m for m in messages[start + 1:] if m["sender"] != me]
             if fresh:
-                rooms[name] = {"messages": fresh[-100:], "count": len(fresh), "omitted": max(0, len(fresh) - 100),
+                cap = 2000 if everything else 100  # ponytail: hard cap keeps one reply readable; page if rooms exceed it
+                rooms[name] = {"messages": fresh[-cap:], "count": len(fresh), "omitted": max(0, len(fresh) - cap),
                                "overview": overview(fresh, self.config().get("keywords", []))}
             if not peek and messages:
                 last = messages[-1]
@@ -2128,7 +2130,11 @@ class Bridge:
                     "count": len(messages), "last": [last.get("date"), last.get("time"), last["text"]]}
         if not peek:
             self._save_state(state)
-        return {"untrusted": True, "rooms": rooms, "errors": errors}
+        out = {"untrusted": True, "rooms": rooms, "errors": errors}
+        if any(r["omitted"] for r in rooms.values()):
+            out["note"] = ("some rooms have omitted > 0: those messages are not in this reply. Before summarizing, "
+                           "read them too (run again with all, or read the room's log); never summarize only the tail")
+        return out
 
     def todos(self, alias=None, days=14, ics=False):
         """Promises, deadlines, requests and dated events from the logs of the last N days, oldest first."""
