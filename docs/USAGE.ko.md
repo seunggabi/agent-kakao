@@ -140,6 +140,7 @@ agent-kakao files --kind audio -n 5
 - `send me "내용" --op-id 작업1`: 같은 작업 ID로는 두 번 보내지 않습니다. 결과는 `send-result 작업1`로 확인합니다.
 - `selftest me`: 나와의 채팅에서 보내기·읽기·수정·삭제를 한 번 돌려 카톡 업데이트 뒤에도 동작하는지 확인합니다. 카톡 버전이 바뀌면 `status`가 알려줍니다.
 - `leave-channels --older-than 30 --unknown leave --keep "은행1,은행2" --preview`: 마지막 메시지가 N일보다 오래된 채널 방을 오래된 순서로 한 번에 나갑니다. `--preview`로 먼저 목록만 보고, 공공·금융·행사 채널이 섞였는지 확인한 뒤 `--preview` 없이 실행하세요(실험 기능, CLI 전용).
+- 방을 나가기 직전에 대화를 `~\.agent-kakao\data\left\<방>_<시각>.jsonl`(정리본)과 `.txt`(원문)로 저장합니다. `--full-backup`을 붙이면 위로 끝까지 스크롤해 전체 대화를 저장합니다(느림). 복사가 안 되는 카드형 채널은 그 사실만 기록합니다.
 - `leave ... --yes`: 승인 창 없이 나가고, 카톡의 나가기 확인 창도 대신 누릅니다(CLI 전용).
 - `channels`, `leave "<채널 이름>" --channel`: 채널 필터 칩을 눌러야 해서 오작동할 수 있습니다. 설정에 `"experimental": true`를 켜야 동작하고, 화면을 지켜보며 쓰세요.
 - `reset`: 확인 안 된 전송이 연달아 나와 전송이 멈췄을 때, 카톡을 확인한 뒤 다시 엽니다.

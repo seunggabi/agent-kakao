@@ -490,10 +490,12 @@ def parser():
     p.add_argument("--unknown", choices=["stop", "keep", "leave"], default="stop",
                    help="with --older-than, a room whose date cannot be read (card-only channels): stop, keep it, or leave it")
     p.add_argument("--preview", action="store_true", help="with --older-than, list what would be left and leave nothing")
+    p.add_argument("--full-backup", action="store_true", help="save each room's whole history before leaving (slower)")
     p = sub.add_parser("leave", help="leave a room (asks for approval every time; cannot be undone)")
     p.add_argument("alias", help="room alias, or with --channel the exact channel title from `channels`")
     p.add_argument("--channel", action="store_true", help="a channel (business) room, found through the 채널 filter")
     p.add_argument("--yes", action="store_true", help="no approval dialog, and press KakaoTalk's own 나가기 confirmation too")
+    p.add_argument("--full-backup", action="store_true", help="save the room's whole history before leaving (slower)")
     sub.add_parser("flush", help="send queued and due scheduled messages now (if the PC is unlocked)")
     p = sub.add_parser("run", help="keep sending queued and scheduled messages; --once for Task Scheduler")
     p.add_argument("--interval", type=int, default=30)
@@ -529,8 +531,10 @@ def main(argv=None):
         "reset": lambda: bridge.reset(),
         "init": lambda: init(bridge),
         "flush": lambda: bridge.flush(),
-        "leave": lambda: bridge.leave_channel(args.alias, args.yes) if args.channel else bridge.leave(args.alias, args.yes),
-        "leave-channels": lambda: bridge.leave_channels(split(args.only) or None, split(args.keep), args.max, args.older_than, args.unknown, args.preview),
+        "leave": lambda: (bridge.leave_channel(args.alias, args.yes, args.full_backup) if args.channel
+                          else bridge.leave(args.alias, args.yes, args.full_backup)),
+        "leave-channels": lambda: bridge.leave_channels(split(args.only) or None, split(args.keep), args.max, args.older_than, args.unknown,
+                                                    args.preview, args.full_backup),
         "autoreply": lambda: run_autoreply(bridge, args),
         "run": lambda: bridge.run(args.interval, args.once, lambda r: print(json.dumps(r, ensure_ascii=False), flush=True)),
         "self-update": self_update,
