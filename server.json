@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "name": "io.github.seunggabi/agent-kakao",
+  "description": "KakaoTalk for Windows as MCP tools: allowlisted rooms, verified sends, search, digests, files.",
+  "repository": {
+    "url": "https://github.com/seunggabi/agent-kakao",
+    "source": "github"
+  },
+  "version": "0.5.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "agent-kakao",
+      "version": "0.5.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}

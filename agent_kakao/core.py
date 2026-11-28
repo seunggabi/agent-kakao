@@ -230,6 +230,13 @@ class Win32:
 
     def kakao_version(self):
         """File version of the running KakaoTalk.exe, such as 26.10.0.5364, or None."""
+        exe = self.kakao_exe()
+        if not exe:
+            return None
+        return self._file_version(exe)
+
+    def kakao_exe(self):
+        """Full path of the running KakaoTalk.exe, or None."""
         main = next((h for t in MAIN_TITLES if (h := self.u.FindWindowW(CHAT_CLASS, t))), None)
         if not main:
             return None
@@ -247,15 +254,18 @@ class Win32:
                 return None
         finally:
             self.k.CloseHandle(process)
+        return path.value
+
+    def _file_version(self, exe):
         v = ctypes.WinDLL("version")
         v.GetFileVersionInfoSizeW.argtypes = [w.LPCWSTR, ctypes.c_void_p]
         v.GetFileVersionInfoW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p]
         v.VerQueryValueW.argtypes = [ctypes.c_void_p, w.LPCWSTR, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(w.UINT)]
-        n = v.GetFileVersionInfoSizeW(path.value, None)
+        n = v.GetFileVersionInfoSizeW(exe, None)
         if not n:
             return None
         info = ctypes.create_string_buffer(n)
-        v.GetFileVersionInfoW(path.value, 0, n, info)
+        v.GetFileVersionInfoW(exe, 0, n, info)
         fixed, length = ctypes.c_void_p(), w.UINT()
         if not v.VerQueryValueW(info, "\\", ctypes.byref(fixed), ctypes.byref(length)):
             return None

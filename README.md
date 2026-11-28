@@ -41,12 +41,21 @@ No bulk sends and no auto-replies by design. More in [docs/EXAMPLES.md](docs/EXA
 
 Windows 10 or 11, KakaoTalk for Windows, Python 3.11 or later. Standard library only.
 
-```bash
-pip install git+https://github.com/seunggabi/agent-kakao
-agent-kakao status
+One line in PowerShell (installs with pipx or pip, fixes `PATH`, runs `doctor`):
+
+```powershell
+irm https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.ps1 | iex
+agent-kakao init
 ```
 
-If `agent-kakao` is not found, add Python's `Scripts` folder to `PATH`, or use `pipx install` / `uv tool install` with the same URL.
+Or by hand:
+
+```bash
+pip install git+https://github.com/seunggabi/agent-kakao        # or: pipx install git+https://...
+uvx --from git+https://github.com/seunggabi/agent-kakao agent-kakao mcp   # run the MCP server without installing
+agent-kakao doctor        # health checks you can paste in an issue (no room titles or paths)
+agent-kakao self-update   # upgrade later
+```
 
 ## Set up
 
@@ -191,3 +200,5 @@ Window classes and the copy format were learned from [Bum-Boo/kakaotalk-local-mc
 ## License
 
 MIT
+
+<!-- mcp-name: io.github.seunggabi/agent-kakao -->
