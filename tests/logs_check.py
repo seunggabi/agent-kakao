@@ -57,3 +57,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert b.search("답장", rank=True)["hits"][0]["room"] == "a"
     assert b.stats()["rooms"]["a"]["messages"] == 3
 print("agent-kakao logs check ok")
+
+ics = logs.to_ics([{"room": "방", "kinds": ["deadline"], "due": "2026-11-28T15:00", "message": M("갑", "내일 3시, 보고서; 제출")},
+                   {"room": "방", "kinds": ["event"], "due": "2026-12-03", "message": M("을", "12월 3일 회식")},
+                   {"room": "방", "kinds": ["request"], "due": None, "message": M("을", "부탁해요")}])
+assert ics.startswith("BEGIN:VCALENDAR\r\n") and ics.count("BEGIN:VEVENT") == 2, "undated items are left out"
+assert "DTSTART:20261128T150000" in ics and "DTEND:20261128T160000" in ics
+assert "DTSTART;VALUE=DATE:20261203" in ics and "DTEND;VALUE=DATE:20261204" in ics
+assert "SUMMARY:내일 3시\, 보고서\; 제출" in ics, "commas and semicolons are escaped"
+print("agent-kakao ics check ok")
+
+long_item = {"room": "방", "kinds": ["event"], "due": "2026-12-03", "message": M("을", "가" * 120)}
+for line in logs.to_ics([long_item]).split("\r\n"):
+    assert len(line.encode("utf-8")) <= 75, (len(line.encode("utf-8")), line[:20])
+unfolded = logs.to_ics([long_item]).replace("\r\n ", "")
+assert "가" * 60 in unfolded, "folding keeps the text whole"
+print("agent-kakao ics folding check ok")

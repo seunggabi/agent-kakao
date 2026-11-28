@@ -134,6 +134,11 @@ agent-kakao files --kind audio -n 5
 - `leave <방>`: 방을 나갑니다. 매번 승인 창이 뜹니다.
 - `autoreply --rooms me --mention --hook "python reply.py"`: 키워드나 @멘션에 hook이 만든 답을 보냅니다. 기본으로 매번 승인을 받고, 방마다 1분에 한 번만 보냅니다.
 - `doctor`, `init`, `self-update`: 점검, 첫 설정, 업데이트입니다.
+- `unread`: 안 읽은 방의 이름을 방을 열지 않고 알려줍니다(읽음 처리 안 됨). 채널 방은 개수만 셉니다.
+- `todos --ics`: 날짜가 있는 약속·마감을 캘린더 파일(.ics)로도 저장합니다. 구글·아웃룩·애플 캘린더에서 가져오기 하면 됩니다.
+- `send me "내용" --dry-run`: 보낼 방, 마지막으로 말한 사람, 최근 3개 메시지만 보여주고 보내지 않습니다.
+- `send me "내용" --op-id 작업1`: 같은 작업 ID로는 두 번 보내지 않습니다. 결과는 `send-result 작업1`로 확인합니다.
+- `selftest me`: 나와의 채팅에서 보내기·읽기·수정·삭제를 한 번 돌려 카톡 업데이트 뒤에도 동작하는지 확인합니다. 카톡 버전이 바뀌면 `status`가 알려줍니다.
 - `channels`, `leave "<채널 이름>" --channel`: 채널 필터 칩을 눌러야 해서 오작동할 수 있습니다. 설정에 `"experimental": true`를 켜야 동작하고, 화면을 지켜보며 쓰세요.
 - `reset`: 확인 안 된 전송이 연달아 나와 전송이 멈췄을 때, 카톡을 확인한 뒤 다시 엽니다.
 - `files`: 카톡이 저장한 파일(`문서\카카오톡 받은 파일`)을 최신순으로 보여줍니다. 종류는 image, audio, video, document, other입니다.
