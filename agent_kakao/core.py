@@ -864,27 +864,33 @@ class Win32:
             raise KakaoError("focus_failed", "the KakaoTalk window lost the foreground; no click was made")
         x, y = lst.left + 120, lst.top + row_y
         area = (x - 10, y - 420, x + 320, y + 420)
+        picked = None
         for _ in range(2):  # right after a window closes, the first click can go to activating the list
             scr.click(x, y, right=True)
             time.sleep(0.6)
             width, height, px = scr.grab(*area)
-            runs = [(ui.menu_box(width, height, px, c), c) for c in range(10, 20)]
-            found, probe = max(((r, c) for r, c in runs if r), key=lambda rc: rc[0][1] - rc[0][0], default=(None, 0))
-            if found and found[1] - found[0] >= 100:
-                left, right = ui.bright_run(width, px, found[0] + 3, probe)
-                # A menu has a border on its left and is ~110-130 px wide. Empty list space below the last row is
-                # white from the capture's left edge onwards, so it is never taken for a menu.
-                if left >= 3 and right - left < 250:
-                    break
-                found = None
-        if not found or found[1] - found[0] < 100:
+            picked = ui.pick_menu(width, height, px, y - area[1])
+            if picked:
+                break
+        if not picked:
             # No menu is open, so no Escape: with nothing to close it hides KakaoTalk's main window.
             raise KakaoError("menu_not_found", "the chat list menu did not appear")
-        rows = [(area[0] + left, area[1] + a, area[0] + right, area[1] + b) for a, b, _ in
-                ui.menu_rows(width, height, px, left, right, *found)]
-        groups = ui.menu_groups([(r[1], r) for r in rows])
-        sizes = tuple(len(g) for g in groups)
+        for attempt in range(3):  # a menu near the screen bottom fades in; read it again until it is whole
+            found, probe, left, right = picked
+            rows = [(area[0] + left, area[1] + a, area[0] + right, area[1] + b) for a, b, _ in
+                    ui.menu_rows(width, height, px, left, right, *found)]
+            groups = ui.menu_groups([(r[1], r) for r in rows])
+            sizes = tuple(len(g) for g in groups)
+            if sizes in ui.LIST_MENUS or attempt == 2:
+                break
+            time.sleep(0.3)
+            width, height, px = scr.grab(*area)
+            picked = ui.pick_menu(width, height, px, y - area[1]) or picked
         layout = ui.LIST_MENUS.get(sizes)
+        if not layout and os.environ.get("AGENT_KAKAO_DEBUG"):
+            folder = pathlib.Path(os.environ["AGENT_KAKAO_DEBUG"])
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"menu_{int(time.time())}.png").write_bytes(ui.png_bytes(width, height, px))
         if sizes == (1, 2, 3, 2):
             # Same shape, different items: a normal room ends with 숨김 (short); a channel kept in favourites ends with
             # 채팅방 나가기 (long) and has no rename. Tell them apart by the width of the last item's text.
@@ -1389,6 +1395,7 @@ class Win32:
                 if newest is not None and newest >= cutoff:
                     stopped = f"recent:{title}:{newest.date()}"
                     break
+                time.sleep(0.8)  # the closed room window fades out over the list; let it finish
                 self._bring(main)
                 self._list_end(main)
                 layout, groups = self._list_menu(main, y)
