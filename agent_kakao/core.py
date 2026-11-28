@@ -1343,7 +1343,7 @@ class Win32:
             self.u.PostMessageW(control, self.WM_KEYUP, 0x23, 1 | 0xC0000000)
             time.sleep(0.5)
 
-    def leave_old_channels(self, cutoff, keep=(), limit=40):
+    def leave_old_channels(self, cutoff, keep=(), limit=40, unknown="stop"):
         """Leave channel rooms whose newest message is older than cutoff (a datetime), oldest first, from the bottom
         of the 채널 filter. Opening a room reads its newest message date. Stops at the first room that is recent
         enough (everything above it is newer), at a room whose date cannot be read, or at the first failure."""
@@ -1379,10 +1379,14 @@ class Win32:
                     kept.append(title)
                     k += 1
                     continue
-                if newest is None:
+                if newest is None and unknown == "keep":
+                    kept.append(title)
+                    k += 1
+                    continue
+                if newest is None and unknown != "leave":
                     stopped = f"no_date:{title}"
                     break
-                if newest >= cutoff:
+                if newest is not None and newest >= cutoff:
                     stopped = f"recent:{title}:{newest.date()}"
                     break
                 self._bring(main)
@@ -1395,7 +1399,7 @@ class Win32:
                 before = set(self._process_windows(main, CHAT_CLASS))
                 self._click_item(groups, layout["leave"])
                 ok = self._confirm_in_window(main, before)
-                results.append({"room": title, "left": ok, "newest": newest.date().isoformat()})
+                results.append({"room": title, "left": ok, "newest": newest.date().isoformat() if newest else None})
                 if not ok:
                     break
                 time.sleep(0.4)
@@ -2415,7 +2419,7 @@ class Bridge:
             return yes or self.approve(title, "[leave channel room] 이 채널 채팅방에서 나갑니다. 대화 내용이 사라집니다.")
         return self.win.leave_channel(title, confirm, auto=yes)
 
-    def leave_channels(self, only=None, keep=(), limit=30, older_than=None):
+    def leave_channels(self, only=None, keep=(), limit=30, older_than=None, unknown="stop"):
         """Leave many channel rooms in one pass (CLI only, experimental). No dialogs: the caller already chose.
         older_than (days) leaves only rooms whose newest message is older than that, oldest first."""
         import datetime
@@ -2424,7 +2428,7 @@ class Bridge:
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
         if older_than:
             cutoff = datetime.datetime.now() - datetime.timedelta(days=older_than)
-            return self.win.leave_old_channels(cutoff, set(keep), max(1, min(limit, 60)))
+            return self.win.leave_old_channels(cutoff, set(keep), max(1, min(limit, 60)), unknown)
         return self.win.leave_channels(set(only) if only else None, set(keep), max(1, min(limit, 60)))
 
     def leave(self, alias, yes=False):
