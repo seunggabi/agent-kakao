@@ -123,6 +123,18 @@ agent-kakao files --kind audio -n 5
 - `screenshot me`: 채팅창을 PNG로 저장합니다. 사진·이모티콘을 에이전트가 눈으로 볼 때 씁니다.
 - `send-file me C:\경로\사진.jpg`: 파일·사진을 보냅니다. 카톡이 열 수 없다고 하면 보내지 않고 멈춥니다.
 - `watch --keywords 급함 --hook "python notify.py"`: 새 메시지나 키워드를 감시합니다. hook에는 메시지가 표준입력으로만 갑니다.
+- `missed`: 내 마지막 메시지(또는 지난 확인) 이후 다른 사람이 쓴 것을 방별로 모읍니다. "놓친 것 정리해줘"에 씁니다.
+- `todos --days 7`: 약속·마감·부탁·일정처럼 보이는 메시지를 날짜와 함께 뽑습니다. 진짜인지는 에이전트가 판단합니다.
+- `stats`, `export me --from 2026-11-01 --to 2026-11-30`: 통계와 기간별 내보내기(Markdown 또는 JSONL)입니다.
+- `search 회의 --rank`: 관련도(BM25) 순으로 찾습니다. "회의록"도 "회의"로 찾습니다.
+- `style me`: 그 방에서 내가 쓰는 말투(길이, 어미, ㅋㅋ, 이모지, 예시)를 알려줍니다. 답장 초안에 씁니다.
+- `schedule me "내용" --at 2026-11-30T09:50`, `queue`, `cancel <id>`, `run`: 예약 전송입니다. PC가 잠겨 있을 때 보낸 메시지도 대기열에 들어갔다가 `run`이 보냅니다.
+- `photo me`: 마지막 사진을 카톡 사진 보기 창으로 열어 PNG로 저장합니다.
+- `room me read` / `mute` / `pin` / `hide`: 대화 목록에서 방을 열지 않고 읽음 처리, 알림 끄기·켜기, 고정, 숨김을 합니다. `mute`와 `pin`은 누를 때마다 바뀝니다.
+- `leave <방>`: 방을 나갑니다. 매번 승인 창이 뜹니다.
+- `autoreply --rooms me --mention --hook "python reply.py"`: 키워드나 @멘션에 hook이 만든 답을 보냅니다. 기본으로 매번 승인을 받고, 방마다 1분에 한 번만 보냅니다.
+- `doctor`, `init`, `self-update`: 점검, 첫 설정, 업데이트입니다.
+- `channels`, `leave "<채널 이름>" --channel`: 채널 필터 칩을 눌러야 해서 오작동할 수 있습니다. 설정에 `"experimental": true`를 켜야 동작하고, 화면을 지켜보며 쓰세요.
 - `reset`: 확인 안 된 전송이 연달아 나와 전송이 멈췄을 때, 카톡을 확인한 뒤 다시 엽니다.
 - `files`: 카톡이 저장한 파일(`문서\카카오톡 받은 파일`)을 최신순으로 보여줍니다. 종류는 image, audio, video, document, other입니다.
 
