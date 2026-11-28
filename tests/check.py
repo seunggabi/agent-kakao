@@ -244,3 +244,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [m["text"] for m in b.saved("a")] == ["과거", "최근"], "a short load never drops saved history"
 
 print("agent-kakao core check ok")
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {})
+    assert code(lambda: b.files()) == "files_disabled", "the download folder spans every room, so it is opt-in"
+    folder = pathlib.Path(tmp) / "받은 파일"
+    folder.mkdir()
+    for i, name in enumerate(["a.pdf", "b.m4a", "c.JPG", "d.xyz"]):
+        (folder / name).write_bytes(b"x" * (i + 1))
+        import os
+        os.utime(folder / name, (1000 + i, 1000 + i))
+    cfg = json.loads(b.config_path.read_text("utf-8")) | {"files": True, "download_dir": str(folder)}
+    b.config_path.write_text(json.dumps(cfg), "utf-8")
+    r = b.files()
+    assert [f["name"] for f in r["files"]] == ["d.xyz", "c.JPG", "b.m4a", "a.pdf"], "newest first"
+    assert [f["kind"] for f in r["files"]] == ["other", "image", "audio", "document"]
+    assert [f["name"] for f in b.files(kind="audio")["files"]] == ["b.m4a"] and len(b.files(limit=1)["files"]) == 1
+    cfg["download_dir"] = str(folder / "없음")
+    b.config_path.write_text(json.dumps(cfg), "utf-8")
+    assert code(lambda: b.files()) == "download_dir_missing"
+print("agent-kakao files check ok")

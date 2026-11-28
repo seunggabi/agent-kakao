@@ -2,7 +2,7 @@
 
 KakaoTalk for AI agents: read and send KakaoTalk messages through the **KakaoTalk for Windows** app, as a CLI and an MCP server.
 
-AI 에이전트가 윈도우 카카오톡 PC 앱으로 허용된 방만 읽고 보내게 하는 CLI·MCP 서버입니다. 모든 명령은 JSON 한 덩어리를 출력합니다.
+AI 에이전트가 윈도우 카카오톡 PC 앱으로 허용된 방만 읽고 보내게 하는 CLI·MCP 서버입니다. 모든 명령은 JSON 한 덩어리를 출력합니다. 한국어 사용법: [docs/USAGE.ko.md](docs/USAGE.ko.md)
 
 ```bash
 agent-kakao read family -n 20
@@ -71,6 +71,8 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | variable | default | what it limits |
 |---|---|---|
 | `send_enabled` | `false` | top-level switch for all sends |
+| `files` | `false` | top-level switch for `files` (the download folder holds files from every room) |
+| `download_dir` | `Documents\카카오톡 받은 파일` | where KakaoTalk saves files |
 | `send` | `false` | sends to this room |
 | `approve` | `false` | show a Yes/No dialog on this PC before each send (2-minute timeout) |
 | `max_per_minute` | 10 | sends per minute across rooms |
@@ -94,6 +96,7 @@ agent-kakao send me "hello"
 echo "hello" | agent-kakao send me --stdin
 agent-kakao ask me "question" --timeout 60 # send, then wait for a reply
 agent-kakao wait me
+agent-kakao files --kind audio -n 5    # files KakaoTalk saved: path, kind, size, time
 agent-kakao skills get kakao               # the agent guide
 ```
 
@@ -115,7 +118,7 @@ Use `agent-kakao` for KakaoTalk. Before the first use, run `agent-kakao skills g
 
 ### MCP
 
-`agent-kakao mcp` serves `kakao_status`, `kakao_rooms`, `kakao_read`, `kakao_history`, `kakao_send`, `kakao_ask`, `kakao_wait` and `kakao_skills` over stdio. Each returns the same envelope as the CLI.
+`agent-kakao mcp` serves `kakao_status`, `kakao_rooms`, `kakao_read`, `kakao_history`, `kakao_send`, `kakao_ask`, `kakao_wait`, `kakao_files` and `kakao_skills` over stdio. Each returns the same envelope as the CLI.
 
 ```json
 { "mcpServers": { "agent-kakao": { "command": "agent-kakao", "args": ["mcp"] } } }
@@ -129,7 +132,7 @@ Use `agent-kakao` for KakaoTalk. Before the first use, run `agent-kakao skills g
 - Opening a room marks its messages read.
 - `read` sees what the window has loaded (about 10 messages when it opens). Use `history` for more.
 - Draft detection knows the Korean input placeholders. Other UI languages stop with `input_not_empty`.
-- Photos show up as text like "사진"; their content is not read.
+- Photos show up as text like "사진". KakaoTalk keeps received media in an encrypted cache, which this tool does not decrypt. Save a photo, file or voice message in KakaoTalk, then `agent-kakao files` gives its path for the agent to open.
 - Rooms are matched by exact window title. Two chats with the same title (two friends with the same name) can be confused; give such rooms a unique name in KakaoTalk.
 - The MCP server cannot change the allowlist, but an agent that also has a shell or file access can run `agent-kakao add` or edit the config. Keep that in mind when you grant both.
 - Two processes sending at the same moment can both pass the rate limits (no lock on the state file).

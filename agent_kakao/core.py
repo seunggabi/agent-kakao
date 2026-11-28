@@ -38,6 +38,26 @@ DEFAULTS = {
 }
 
 URL_RE = re.compile(r"https?://\S+")
+KINDS = {
+    "image": {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".bmp"},
+    "audio": {".m4a", ".mp3", ".aac", ".wav", ".ogg", ".amr"},
+    "video": {".mp4", ".mov", ".avi", ".mkv", ".webm"},
+    "document": {".pdf", ".hwp", ".hwpx", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".csv", ".zip"},
+}
+
+
+def documents_dir():
+    """The Documents folder, following a OneDrive redirect."""
+    if sys.platform == "win32":
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:
+            return pathlib.Path(buf.value)
+    return pathlib.Path.home() / "Documents"
+
+
+def kind_of(path):
+    ext = path.suffix.lower()
+    return next((k for k, exts in KINDS.items() if ext in exts), "other")
 MSG_RE = re.compile(r"^\[(.+?)\]\s*\[((?:오전|오후|AM|PM)?\s*\d{1,2}:\d{2})\]\s?(.*)$")
 DATE_RE = re.compile(r"^-*\s*(\d{4}년\s*\d{1,2}월\s*\d{1,2}일)(?:\s*\S+요일)?\s*-*$")
 
@@ -628,6 +648,22 @@ class Bridge:
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+
+    def files(self, limit=20, kind=None):
+        """List what KakaoTalk saved to its download folder, newest first. Off unless config sets files: true,
+        because the folder holds files from every room, not only allowlisted ones."""
+        cfg = self.config()
+        if not cfg.get("files"):
+            raise KakaoError("files_disabled", "set \"files\": true in config.json to list the KakaoTalk download folder")
+        folder = pathlib.Path(cfg.get("download_dir") or documents_dir() / "카카오톡 받은 파일")
+        if not folder.is_dir():
+            raise KakaoError("download_dir_missing", f"{folder} does not exist; set download_dir in config.json")
+        found = [f for f in folder.rglob("*") if f.is_file() and (kind is None or kind_of(f) == kind)]
+        found.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+        return {"untrusted": True, "folder": str(folder), "total": len(found), "files": [
+            {"path": str(f), "name": f.name, "kind": kind_of(f), "bytes": f.stat().st_size,
+             "saved": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(f.stat().st_mtime))}
+            for f in found[:limit]]}
 
     def add_room(self, alias, title, send=False):
         cfg = self.config()
