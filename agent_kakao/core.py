@@ -1128,6 +1128,50 @@ class Bridge:
         return {"untrusted": True, "since": since.isoformat(timespec="minutes") if since else None,
                 "rooms": rooms, "errors": errors}
 
+    def watch(self, aliases=None, keywords=(), interval=15, duration=None, on_event=None):
+        """Poll rooms and report new messages from others, optionally only those with a keyword.
+
+        The first look at each room is the baseline, so messages already there never fire. Each poll goes through
+        the clipboard, so the interval stays at 5 seconds or more. Returns the events; on_event sees each one as it
+        happens (the CLI prints it and runs the hook).
+        """
+        interval = max(5, interval)
+        keys = [k.casefold() for k in keywords if k]
+        rooms = self._aliases(aliases)
+        if not rooms:
+            raise KakaoError("no_rooms", "no open allowlisted room to watch; open one or name rooms")
+        seen, events, errors = {}, [], {}
+        for alias in rooms:
+            try:
+                with self.lock():  # per poll, so a long watch does not block sends
+                    self.sync(alias)
+                seen[alias] = list(self.current)
+            except KakaoError as e:
+                errors[alias] = e.code
+        deadline = self.now() + duration if duration else None
+        while deadline is None or self.now() < deadline:
+            self.sleep(interval)
+            for alias in list(seen):
+                try:
+                    with self.lock():
+                        self.sync(alias)
+                except KakaoError as e:
+                    errors[alias] = e.code
+                    continue
+                fresh, seen[alias] = new_since(seen[alias], self.current), list(self.current)
+                me = self._state()["rooms"].get(alias, {}).get("me")
+                for m in fresh:
+                    if m["sender"] == me:
+                        continue
+                    matched = [k for k in keywords if k and k.casefold() in m["text"].casefold()]
+                    if keys and not matched:
+                        continue
+                    event = {"room": alias, "message": m, "keywords": matched, "untrusted": True}
+                    events.append(event)
+                    if on_event:
+                        on_event(event)
+        return {"untrusted": True, "rooms": list(seen), "events": events, "errors": errors}
+
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")

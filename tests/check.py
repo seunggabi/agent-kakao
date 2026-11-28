@@ -382,3 +382,19 @@ assert new_since(m, edited) == [{"text": "5 edited", "sender": "x"}], "an edited
 assert new_since(m, m[:5]) == [], "a deleted tail adds nothing"
 assert new_since(m, m[:5] + [{"text": "6", "sender": "x"}]) == [{"text": "6", "sender": "x"}]
 print("agent-kakao log cursor check ok")
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    win.lines = ["[상대] [09:00] 예전 회의 공지"]
+    seen = []
+    real_sleep = clock.sleep
+
+    def tick(s):
+        real_sleep(s)
+        if len(win.lines) == 1:
+            win.lines += ["[상대] [09:01] 점심 뭐 먹지", "[상대] [09:02] 회의 3시로 변경"]
+    b.sleep = tick
+    r = b.watch(["a"], ["회의"], interval=5, duration=11, on_event=seen.append)
+    assert [e["message"]["text"] for e in r["events"]] == ["회의 3시로 변경"], r
+    assert seen == r["events"] and r["events"][0]["keywords"] == ["회의"], "old messages never fire, only keyword hits"
+print("agent-kakao watch check ok")
