@@ -377,8 +377,12 @@ class Win32:
                 break
         return raw
 
-    def close_window(self, hwnd):
+    def close_window(self, hwnd, wait=0.0):
+        """Close a window; with wait, block until it is gone (up to that many seconds)."""
         self.u.PostMessageW(hwnd, 0x0010, 0, 0)
+        deadline = time.time() + wait
+        while wait and time.time() < deadline and self.u.IsWindow(hwnd) and self.u.IsWindowVisible(hwnd):
+            time.sleep(0.1)
 
     def _guard_clipboard(self):
         if self.u.CountClipboardFormats() and not self.u.IsClipboardFormatAvailable(self.CF_UNICODETEXT):
@@ -1070,8 +1074,7 @@ class Win32:
                     messages = parse(self.read_raw(hwnd))
                 except KakaoError:
                     messages = []
-                self.close_window(hwnd)
-                time.sleep(0.3)
+                self.close_window(hwnd, wait=3)
                 promo = sum(1 for m in messages if any(k in m["text"] for k in PROMO_WORDS))
                 rooms.append({"title": title, "kind": "channel", "messages": len(messages), "promotional": promo,
                               "promotional_share": round(promo / len(messages), 2) if messages else 0,
@@ -1178,13 +1181,20 @@ class Win32:
         y = ROW_FIRST_Y + row * ROW_HEIGHT
         if y >= client.bottom:
             return None
-        before = {h for hs in self.chat_windows().values() for h in hs}
-        self._double_click(lst_handle, max(1, client.right // 2), y)
-        for _ in range(30):
-            time.sleep(0.1)
-            opened = next(((t, h) for t, hs in self.chat_windows().items() for h in hs if h not in before), None)
-            if opened:
-                return opened
+        for attempt in range(2):
+            before = {h for hs in self.chat_windows().values() for h in hs}
+            self._double_click(lst_handle, max(1, client.right // 2), y)
+            for _ in range(30):
+                time.sleep(0.1)
+                opened = next(((t, h) for t, hs in self.chat_windows().items() for h in hs if h not in before), None)
+                if opened:
+                    return opened
+                # A room that is already open comes to the front instead of opening again.
+                front = self.u.GetForegroundWindow()
+                if front in before and front != main:
+                    title = next(t for t, hs in self.chat_windows().items() if front in hs)
+                    return title, front
+            self._bring(main)  # nothing opened: the first double-click may only have activated the list
         return None
 
     def _prove_channel_filter(self, main):
@@ -1209,13 +1219,13 @@ class Win32:
             self._select_channel_chip(main)
             chip_set = True
             self._prove_channel_filter(main)
+            time.sleep(1.0)  # windows closed by an earlier command can still be going away
             for row in range(limit):
                 opened = self._open_row(main, row)
                 if not opened:
                     break
                 found, hwnd = opened
-                self.close_window(hwnd)
-                time.sleep(0.3)
+                self.close_window(hwnd, wait=3)
                 if found != title:
                     continue
                 self._bring(main)
