@@ -1,0 +1,92 @@
+# Backend protocol
+
+A backend drives one KakaoTalk app on one OS. `Bridge` (policy) and `cli.py` reach it only through the methods below, through `bridge.win`. `agent_kakao.backends.pick()` returns the backend for `sys.platform`:
+
+| Platform | Backend | State |
+|---|---|---|
+| `win32` | `backends/windows.py`, class `Win32` | done |
+| `darwin` | `backends/macos.py`, class `MacOS` | in progress ([#5](https://github.com/seunggabi/agent-kakao/issues/5)); creating it raises `unsupported_platform` |
+| anything else | none | `unsupported_platform` |
+
+The backend knows nothing of allowlists, limits, approvals or logs. `tests/modules_check.py` fails when `bridge` or `cli` uses a private member (`win._x`) or a backend imports `bridge` or `cli`.
+
+## Rules every method keeps
+
+- Errors are `KakaoError(code, detail)`. The codes are part of the contract: agents branch on them.
+- Fail closed. When the backend cannot prove what is on screen (wrong window, menu, dialog, focus), it stops and raises before the click or key that would act. Errors raised partway through an action say what did not happen ("nothing sent", "nothing deleted").
+- A draft the person is typing is never touched: anything that types first checks the input box (`input_not_empty`).
+- The clipboard is restored after use. If it holds something other than text, the call stops with `clipboard_has_non_text` before touching it.
+- Focus and the mouse go back where they were.
+- A leave stops at KakaoTalk's own confirmation unless `auto` is passed. Nothing in the backend ever answers the approve dialog.
+- A handle (`hwnd`) is whatever the backend uses for a chat window. `Bridge` only gets it from `chat_windows` or `open_room` and passes it back unchanged.
+
+## App and windows
+
+| Method | Returns | Errors |
+|---|---|---|
+| `kakao_exe()` | path of the running KakaoTalk program, or `None` when it is not running | none |
+| `kakao_version()` | its file version such as `26.10.0.5364`, or `None` | none |
+| `locked()` | `True` while the session is locked, when keys cannot reach the app | none |
+| `chat_windows()` | `{title: [hwnd, ...]}` for open chat windows; the main window is not listed | none |
+| `open_room(title)` | hwnd of the chat window whose title is exactly `title` | `kakao_not_running`, `chat_tab_unavailable`, `search_unavailable`, `focus_failed`, `room_not_found` |
+| `close_window(hwnd, wait=0.0)` | nothing; with `wait`, blocks up to that many seconds until the window is gone | none |
+
+`open_room` searches the chat list and opens the match, which marks its messages read. A row with another title is closed again. It never walks the whole list.
+
+`cli status` and `cli doctor` use `chat_windows`, `kakao_version` and `kakao_exe`; `status` reports any `KakaoError` from them as `windows_error` instead of failing.
+
+## Reading
+
+| Method | Returns | Errors |
+|---|---|---|
+| `read_raw(hwnd)` | the chat's loaded text as KakaoTalk copies it (`[name] [time] text` lines, parsed by `messages.parse`) | `control_not_found`, `clipboard_busy`, `clipboard_has_non_text`, `empty_transcript` |
+| `read_all(hwnd)` | the same, after scrolling up until nothing older loads | as `read_raw` |
+| `open_full(hwnd)` | the full text of the lowest bubble's "view all" (전체보기) viewer, `\n` line ends | `focus_failed`, `bubble_not_found`, `viewer_not_found`, plus `read_raw`'s |
+| `newest_photo(hwnd)` | `(width, height, bgra_bytes)`: a capture of the newest photo in KakaoTalk's viewer, which is closed again | `control_not_found`, `focus_failed`, `bubble_not_found`, `viewer_not_found` |
+| `unread_rooms(limit=8)` | `{"rooms", "channels", "other_rows", "unnamed", "filter_reset"}` from the 안읽음 filter; no room is opened or marked read | `kakao_not_running`, `chat_tab_unavailable`, `search_unavailable`, `focus_failed`, `chips_not_found`, `menu_not_found`, `menu_unexpected`, `dialog_not_found` |
+| `channel_rooms(limit=5)` | `[{"title", "kind": "channel", "messages", "promotional", "promotional_share", "senders", "last"}, ...]` for rooms in the 채널 filter (`messages` is a count, `last` the newest parsed message), read by opening them (marks them read); the filter goes back to 전체 | `kakao_not_running`, `chat_tab_unavailable`, `search_unavailable`, `focus_failed`, `chips_not_found`, `menu_not_found`, `menu_unexpected`, plus `read_raw`'s |
+
+## Sending and changing messages
+
+| Method | Returns | Errors |
+|---|---|---|
+| `check_input(hwnd)` | the input box (backend-specific); raises if it holds a draft | `control_not_found`, `input_not_empty` |
+| `send_text(hwnd, text)` | nothing | `control_not_found`, `input_not_empty`, `clipboard_busy`, `clipboard_has_non_text`, `focus_failed`, `paste_mismatch` |
+| `send_file(hwnd, path)` | nothing | `control_not_found`, `input_not_empty`, `focus_failed`, `picker_not_found`, `picker_unexpected`, `file_dialog_not_found`, `file_rejected` |
+| `edit_last(hwnd, original, text)` | nothing | `input_not_empty`, `control_not_found`, `focus_failed`, `bubble_not_found`, `bubble_not_last`, `menu_not_found`, `menu_unexpected`, `edit_unverified`, `paste_mismatch`, clipboard errors |
+| `unsend_last(hwnd, everyone, expected)` | nothing | `input_not_empty`, `focus_failed`, `bubble_not_found`, `bubble_not_last`, `bubble_mismatch`, `menu_not_found`, `menu_unexpected`, `unsend_unavailable`, clipboard errors |
+
+Safety contract, which `Bridge` relies on to count sends and stop duplicates:
+
+- `send_text` puts `text` in the input box, reads the box back, and presses Enter only when it matches exactly and the chat window is in front. Otherwise it empties the box and raises `paste_mismatch`. After Enter it never raises: a failure restoring the clipboard is swallowed, because an error would invite a resend. So an error means nothing was sent, and a return means Enter was pressed (not that the message arrived; `Bridge` confirms that by reading the chat).
+- `send_file` raises before the final Enter on KakaoTalk's "send N files" dialog, and only for a picker or dialog opened by this call for this chat window. A file KakaoTalk refuses closes the dialog and raises `file_rejected`.
+- `edit_last` acts on the lowest own bubble only (`bubble_not_last` when the chat is scrolled up or something is below it). It checks that edit mode put exactly `original` in the input box (`edit_unverified`), then the new text (`paste_mismatch`), before Enter. After Enter it never raises.
+- `unsend_last` copies the lowest own bubble and deletes it only when the copy matches `expected` (`messages.same_text`), else `bubble_mismatch`. `everyone=True` raises `unsend_unavailable` when KakaoTalk no longer offers delete for everyone.
+
+## Chat-list actions and leaving
+
+| Method | Returns | Errors |
+|---|---|---|
+| `list_action(title, action, confirm=None, auto=False)` | `{"room", "action", "kind", "backup"?, "left"? or "note"?}` | `not_approved`, `kakao_not_running`, `chat_tab_unavailable`, `search_unavailable`, `focus_failed`, `menu_not_found`, `menu_unexpected`, `not_supported`, `room_not_found` |
+| `leave_channel(title, confirm, limit=10, auto=False)` | `{"room", "action": "leave", "kind": "channel", "backup", "left"? or "note"?}` | `not_approved`, `kakao_not_running`, `chat_tab_unavailable`, `search_unavailable`, `focus_failed`, `chips_not_found`, `menu_not_found`, `menu_unexpected`, `room_not_found` |
+| `leave_channels(wanted=None, keep=(), limit=30)` | `{"left", "failed", "backups", "kept", "filter_restored"}` | `kakao_not_running`, `chat_tab_unavailable`, `search_unavailable`, `focus_failed`, `chips_not_found`, `menu_not_found`, `menu_unexpected` |
+| `leave_old_channels(cutoff, keep=(), limit=40, unknown="stop", preview=False)` | `{"left", "failed", "kept", "stopped", "filter_restored"}`; with `preview`, `{"would_leave", ...}` and nothing is left | as `leave_channels`, but only while setting up the filter; later errors end the pass with `stopped: "error:<code>"` |
+
+- `action` is `read`, `mute`, `pin`, `hide` or `leave`. `not_supported` when the room's menu has no such item, or it is a channel room (those go through `leave_channel`).
+- `confirm(kind)` is called before any menu opens, with `kind` `"room"` or `"channel"`; a false answer raises `not_approved` and nothing is clicked. `Bridge` passes one that asks the person.
+- Leave clicks the menu item and stops at KakaoTalk's own confirmation, returning a `note`. Only with `auto=True` does it confirm there too and return `left`.
+- `leave_channels` and `leave_old_channels` stop at the first failure. `leave_old_channels` goes oldest first from the bottom of the 채널 filter and stops at the first room newer than `cutoff` (a `datetime`); a room whose date cannot be read stops it, or is kept with `unknown="keep"`.
+
+Two attributes, set by `Bridge` before a leave:
+
+- `backup`: `None` or `backup(title, raw_text) -> saved path`, called right before a room is left. The result is returned as `backup`. A room that cannot be copied is backed up as empty text rather than failing the leave.
+- `full_backup`: when true, the backup uses `read_all` instead of `read_raw`.
+
+## Approve dialog
+
+`agent_kakao.backends.approve_dialog(title, text) -> bool` asks the person at the computer before a send or change when a room sets `approve`. Only a click on Yes returns `True`; No, closing or the 120 s timeout return `False`. On macOS a dialog that cannot be shown also returns `False`. Text starting with `[` (such as `[edit]`, `[leave ...]`, `[file] name`) asks "Do this?", other text "Send this message?".
+
+- Windows: `MessageBoxTimeoutW`, topmost, No as the default button (`backends.windows.approve_dialog`).
+- macOS: `osascript` `display dialog` with No as the default button, giving up after 120 s. The chat-derived text is passed as an argument to the script, never put into its source.
+
+Findings about KakaoTalk for Mac that the macOS backend builds on are in [MACOS_NOTES.md](MACOS_NOTES.md).
