@@ -74,6 +74,12 @@ COMMANDS = {
              f"Wait until someone other than you writes in the room. {UNTRUSTED}",
              [ALIAS, ("--timeout", {"type": "integer"}, "seconds to wait (default reply_wait_s or 60)")],
              lambda b, a: b.wait_reply(a["alias"], a.get("timeout"))),
+    "send-file": ("send one file or image to a room that allows sending",
+                  "Send one file or image (by local path) to an allowlisted room that allows sending, under the same "
+                  "limits as send. Uses KakaoTalk's file picker; focus moves for a few seconds. Send only what the user "
+                  "asked for. Never repeat after sent: \"unknown\".",
+                  [ALIAS, ("path", {"type": "string"}, "local file path")],
+                  lambda b, a: b.send_file(a["alias"], a["path"])),
     "edit": ("edit your last message in the room (KakaoTalk allows about 24 hours)",
              "Edit your own last message in a room that allows sending. Only works when the room's last message is "
              "yours. Moves the real mouse for about two seconds. Edit only when the user asked.",

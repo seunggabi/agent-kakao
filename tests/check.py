@@ -417,3 +417,22 @@ with tempfile.TemporaryDirectory() as tmp:
     r = b.full("a")
     assert r["full"] and r["message"]["text"] == long
 print("agent-kakao long message check ok")
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    pic = pathlib.Path(tmp) / "a.png"
+    pic.write_bytes(b"x")
+    doc = pathlib.Path(tmp) / "보고서.pdf"
+    doc.write_bytes(b"x")
+    win.send_file = lambda hwnd, path: win.lines.append("[나] [10:00] " + ("사진" if path.endswith(".png") else "파일: 보고서.pdf"))
+    assert b.send_file("a", str(pic))["verified"]
+    assert code(lambda: b.send_file("a", str(pic))) == "duplicate_send"
+    clock.t += 5
+    assert b.send_file("a", str(doc))["verified"]
+    assert code(lambda: b.send_file("a", str(doc) + ".없음")) == "file_not_found"
+    win.send_file = lambda hwnd, path: None
+    clock.t += 5
+    pic2 = pathlib.Path(tmp) / "b.png"
+    pic2.write_bytes(b"x")
+    assert b.send_file("a", str(pic2))["sent"] == "unknown"
+print("agent-kakao send-file check ok")

@@ -729,6 +729,90 @@ class Win32:
         self.u.EnumWindows(self.enum_proc(collect), 0)
         return found
 
+    def _process_windows(self, hwnd, cls):
+        pid = w.DWORD()
+        self.u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        found = []
+
+        def collect(h, _):
+            p = w.DWORD()
+            self.u.GetWindowThreadProcessId(h, ctypes.byref(p))
+            if p.value == pid.value and self.u.IsWindowVisible(h) and self._text(self.u.GetClassNameW, h) == cls:
+                found.append(h)
+            return True
+        self.u.EnumWindows(self.enum_proc(collect), 0)
+        return found
+
+    def _control_text(self, hwnd):
+        size = self.u.SendMessageW(hwnd, self.WM_GETTEXTLENGTH, 0, 0) + 1
+        buf = ctypes.create_unicode_buffer(size)
+        self.u.SendMessageW(hwnd, self.WM_GETTEXT, size, ctypes.addressof(buf))
+        return buf.value
+
+    def send_file(self, hwnd, path):
+        """Ctrl+T opens KakaoTalk's file picker; type the path, open it, then press send on its "N files" dialog."""
+        from . import ui
+        edit = self.check_input(hwnd)
+        previous_window = self.u.GetForegroundWindow()
+        try:
+            if not self._focus(hwnd, edit):
+                raise KakaoError("focus_failed", "could not focus the input box; nothing sent")
+            before = set(self._process_windows(hwnd, CHAT_CLASS))
+            self.u.keybd_event(self.VK_CONTROL, 0, 0, 0)
+            self._tap(ord("T"))
+            self.u.keybd_event(self.VK_CONTROL, 0, 2, 0)
+            picker = None
+            for _ in range(40):
+                time.sleep(0.1)
+                if found := self._process_windows(hwnd, "#32770"):
+                    picker = found[0]
+                    break
+            if not picker:
+                raise KakaoError("picker_not_found", "the file picker did not open; nothing sent")
+            name = next((k for k in self._children(picker)
+                         if self._text(self.u.GetClassNameW, k) == "Edit" and self.u.GetDlgCtrlID(k) == 1148), None)
+            ok = next((k for k in self._children(picker)
+                       if self._text(self.u.GetClassNameW, k) == "Button" and self.u.GetDlgCtrlID(k) == 1), None)
+            buf = ctypes.create_unicode_buffer(path)
+            if name:
+                self.u.SendMessageW(name, self.WM_SETTEXT, 0, ctypes.addressof(buf))
+            if not name or not ok or self._control_text(name) != path:
+                self.u.PostMessageW(picker, 0x0111, 2, 0)  # IDCANCEL
+                raise KakaoError("picker_unexpected", "could not type the path into the file picker; nothing sent")
+            self.u.SendMessageW(ok, 0x00F5, 0, 0)  # BM_CLICK
+            dialog = None
+            for _ in range(50):
+                time.sleep(0.1)
+                if self._process_windows(hwnd, "#32770"):
+                    continue  # still the picker, or its own error box
+                new = [h for h in self._process_windows(hwnd, CHAT_CLASS) if h not in before]
+                if new:
+                    dialog = new[0]
+                    break
+            if not dialog:
+                for p in self._process_windows(hwnd, "#32770"):
+                    self.u.PostMessageW(p, 0x0111, 2, 0)
+                raise KakaoError("file_dialog_not_found", "KakaoTalk did not show its send dialog; nothing sent")
+            time.sleep(0.4)
+            width, height, px = ui.window_capture(dialog)
+            # A rejected file shows a red warning mark and only a confirm button.
+            red = sum(1 for y in range(0, height, 2) for x in range(0, width, 2)
+                      if (lambda b, g, r: r > 200 and g < 110 and b < 110)(*ui.pixel(px, width, x, y)))
+            if red > 8:
+                self.close_window(dialog)
+                raise KakaoError("file_rejected", "KakaoTalk cannot send this file (it says it cannot open it); nothing sent")
+            if self.u.GetForegroundWindow() != dialog:
+                self.u.SetForegroundWindow(dialog)
+                time.sleep(0.2)
+            if self.u.GetForegroundWindow() != dialog:
+                self.close_window(dialog)
+                raise KakaoError("focus_failed", "could not focus the send dialog; nothing sent")
+            self._tap(self.VK_RETURN)  # the dialog's only button: "send N files"
+            time.sleep(0.5)
+        finally:
+            if previous_window and previous_window != hwnd:
+                self.u.SetForegroundWindow(previous_window)
+
     def _copy_bubble(self, hwnd, rows, i):
         """Use the menu's copy item (two rows above delete) and return what it put on the clipboard."""
         ui, scr = self._screen()
@@ -1270,6 +1354,53 @@ class Bridge:
         path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
         path.write_bytes(ui.png_bytes(width, height, px))
         return {"path": str(path), "width": width, "height": height, "untrusted": True}
+
+    def send_file(self, alias, path):
+        """Send one file or image to a room that allows sending, under the same gates and limits as text."""
+        path = pathlib.Path(path).expanduser().resolve()
+        if not path.is_file():
+            raise KakaoError("file_not_found", str(path))
+        cfg, room = self.config(), self.room(alias)
+        if not cfg.get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
+        state = self._state()
+        now = self.now()
+        if state.get("unconfirmed", 0) >= self.var(room, "max_unconfirmed"):
+            raise KakaoError("circuit_open", "unconfirmed sends stopped sending; check KakaoTalk, then run `agent-kakao reset`")
+        key = f"file:{path}"
+        if any(t == key and now - at < self.var(room, "duplicate_window_s") for at, t in state["rooms"].get(alias, {}).get("recent", [])):
+            raise KakaoError("duplicate_send", "the same file went to this room less than a minute ago")
+        state["sends"] = [t for t in state["sends"] if now - t < 60]
+        if len(state["sends"]) >= self.var(room, "max_per_minute"):
+            raise KakaoError("rate_limited", "per-minute send limit")
+        if now - state["rooms"].get(alias, {}).get("last_sent", 0) < self.var(room, "min_interval_s"):
+            raise KakaoError("rate_limited", "minimum interval between sends")
+        self.sync(alias)
+        if self.var(room, "approve") and not self.approve(room["title"], f"[file] {path.name}"):
+            raise KakaoError("not_approved")
+        self.win.send_file(self.hwnd(room), str(path))
+        state["sends"].append(self.now())
+        room_state = state["rooms"].setdefault(alias, {})
+        room_state["last_sent"] = self.now()
+        room_state["count"] = room_state.get("count", 0) + 1
+        room_state["recent"] = [[at, t] for at, t in room_state.get("recent", []) if self.now() - at < 600] + [[self.now(), key]]
+        room_state["last_sent_msg"] = None  # edit and unsend are for text this tool sent
+        self._save_state(state)
+        expected = {"사진", "동영상", f"파일: {path.name}"} if kind_of(path) in ("image", "video") else {f"파일: {path.name}"}
+        me = room_state.get("me")
+        for _ in range(15):
+            self.sleep(0.6)
+            try:
+                fresh = self.sync(alias)
+            except KakaoError:
+                continue
+            if any(m["text"] in expected or m["text"].startswith("사진") for m in fresh if me in (None, m["sender"])):
+                state["unconfirmed"] = 0
+                self._save_state(state)
+                return {"sent": True, "verified": True, "file": str(path), "bytes": path.stat().st_size}
+        state["unconfirmed"] = state.get("unconfirmed", 0) + 1
+        self._save_state(state)
+        return {"sent": "unknown", "verified": False, "note": "could not confirm the file in the chat. Do not retry; check the window"}
 
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
