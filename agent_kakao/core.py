@@ -148,12 +148,14 @@ def new_since(saved, current):
         for i in range(len(current) - size, -1, -1):
             if current[i:i + size] == tail:
                 return current[i + size:]
-    # The tail was edited or deleted since the last read. Anchor on an older saved message that is still there,
-    # so the whole copy is not appended again.
-    for k in range(len(saved) - 2, max(-1, len(saved) - 50), -1):
-        for i in range(len(current) - 1, -1, -1):
-            if current[i] == saved[k]:
-                return [m for m in current[i + 1:] if m not in saved[k + 1:]]
+    # The tail was edited or deleted since the last read. Anchor on the longest run of older saved messages that
+    # appears exactly once in the copy; never guess between repeats, because a wrong anchor drops messages.
+    for size in range(min(5, len(saved) - 1), 0, -1):
+        for k in range(len(saved) - 2, max(size - 2, len(saved) - 50), -1):
+            run = saved[k - size + 1:k + 1]
+            spots = [p for p in range(len(current) - size + 1) if current[p:p + size] == run]
+            if len(spots) == 1:
+                return current[spots[0] + size:]
     return current
 
 
@@ -743,6 +745,11 @@ class Win32:
         self.u.EnumWindows(self.enum_proc(collect), 0)
         return found
 
+    def _owner(self, hwnd):
+        self.u.GetWindow.restype = w.HWND
+        self.u.GetWindow.argtypes = [w.HWND, w.UINT]
+        return self.u.GetWindow(hwnd, 4)  # GW_OWNER
+
     def _control_text(self, hwnd):
         size = self.u.SendMessageW(hwnd, self.WM_GETTEXTLENGTH, 0, 0) + 1
         buf = ctypes.create_unicode_buffer(size)
@@ -758,13 +765,16 @@ class Win32:
             if not self._focus(hwnd, edit):
                 raise KakaoError("focus_failed", "could not focus the input box; nothing sent")
             before = set(self._process_windows(hwnd, CHAT_CLASS))
+            pickers_before = set(self._process_windows(hwnd, "#32770"))
             self.u.keybd_event(self.VK_CONTROL, 0, 0, 0)
             self._tap(ord("T"))
             self.u.keybd_event(self.VK_CONTROL, 0, 2, 0)
             picker = None
             for _ in range(40):
                 time.sleep(0.1)
-                if found := self._process_windows(hwnd, "#32770"):
+                # Only a new picker owned by this chat window: one left open elsewhere would send to another room.
+                found = [p for p in self._process_windows(hwnd, "#32770") if p not in pickers_before and self._owner(p) == hwnd]
+                if found:
                     picker = found[0]
                     break
             if not picker:
@@ -785,14 +795,17 @@ class Win32:
                 time.sleep(0.1)
                 if self._process_windows(hwnd, "#32770"):
                     continue  # still the picker, or its own error box
-                new = [h for h in self._process_windows(hwnd, CHAT_CLASS) if h not in before]
+                new = [h for h in self._process_windows(hwnd, CHAT_CLASS) if h not in before and self._owner(h) == hwnd]
                 if new:
                     dialog = new[0]
                     break
             if not dialog:
-                for p in self._process_windows(hwnd, "#32770"):
-                    self.u.PostMessageW(p, 0x0111, 2, 0)
+                if self.u.IsWindow(picker):
+                    self.u.PostMessageW(picker, 0x0111, 2, 0)  # only the picker this call opened
                 raise KakaoError("file_dialog_not_found", "KakaoTalk did not show its send dialog; nothing sent")
+            rect = self._rect(dialog)
+            if not (200 <= rect.right - rect.left <= 420 and 120 <= rect.bottom - rect.top <= 600):
+                raise KakaoError("file_dialog_not_found", "the new window does not look like the send dialog; nothing sent")
             time.sleep(0.4)
             width, height, px = ui.window_capture(dialog)
             # A rejected file shows a red warning mark and only a confirm button.
@@ -919,6 +932,13 @@ class Bridge:
 
         @contextlib.contextmanager
         def held():
+            if getattr(self, "_lock_depth", 0):  # already held by this process: nest without locking again
+                self._lock_depth += 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth -= 1
+                return
             self.data.mkdir(parents=True, exist_ok=True)
             with open(self.data / "ui.lock", "a+b") as f:
                 deadline = self.now() + 60
@@ -931,9 +951,11 @@ class Bridge:
                         if self.now() > deadline:
                             raise KakaoError("busy", "another agent-kakao command is using KakaoTalk")
                         time.sleep(0.2)
+                self._lock_depth = 1
                 try:
                     yield
                 finally:
+                    self._lock_depth = 0
                     f.seek(0)
                     msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
         return held()
@@ -1038,25 +1060,19 @@ class Bridge:
         return {"messages": len(current), "senders": sorted({m["sender"] for m in current}),
                 "first": current[0]["date"] if current else None, "log": str(self._log(alias))}
 
-    def send(self, alias, text):
-        cfg, room = self.config(), self.room(alias)
-        text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-        if not cfg.get("send_enabled") or not self.var(room, "send"):
-            raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
-        if not text:
-            raise KakaoError("empty_text")
-        limit = self.var(room, "max_chars")
-        if len(text) > limit:
-            raise KakaoError("too_long", f"{len(text)} characters, limit {limit}. Shorten it; do not split it")
+    def _gates(self, alias, room, key):
+        """Every check a send passes before anything is typed. Shared by text and file sends.
+        A setting of null turns its check off."""
         state = self._state()
         now = self.now()
-        if state.get("unconfirmed", 0) >= self.var(room, "max_unconfirmed"):
+        limit = self.var(room, "max_unconfirmed")
+        if limit is not None and state.get("unconfirmed", 0) >= limit:
             raise KakaoError("circuit_open", f"{state['unconfirmed']} sends in a row could not be confirmed. "
                              "Check KakaoTalk, then run `agent-kakao reset`")
         window = self.var(room, "duplicate_window_s")
         recent = state["rooms"].get(alias, {}).get("recent", [])
-        if any(t == text and now - at < window for at, t in recent):
-            raise KakaoError("duplicate_send", f"the same text went to this room less than {window}s ago")
+        if window is not None and any(t == key and now - at < window for at, t in recent):
+            raise KakaoError("duplicate_send", f"the same thing went to this room less than {window}s ago")
         state["sends"] = [t for t in state["sends"] if now - t < 60]
         if len(state["sends"]) >= self.var(room, "max_per_minute"):
             raise KakaoError("rate_limited", "per-minute send limit")
@@ -1072,10 +1088,23 @@ class Bridge:
         if wait and saved and saved[-1]["sender"] == room_state.get("me") and now - room_state.get("last_sent", 0) < wait:
             raise KakaoError("awaiting_reply", "still waiting for a reply to the last message")
         self.win.check_input(self.hwnd(room))
+        return state, now
+
+    def send(self, alias, text):
+        cfg, room = self.config(), self.room(alias)
+        text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not cfg.get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
+        if not text:
+            raise KakaoError("empty_text")
+        limit = self.var(room, "max_chars")
+        if len(text) > limit:
+            raise KakaoError("too_long", f"{len(text)} characters, limit {limit}. Shorten it; do not split it")
+        state, now = self._gates(alias, room, text)
         if self.var(room, "approve") and not self.approve(room["title"], text):
             raise KakaoError("not_approved")
+        self.win.check_input(self.hwnd(room))  # the user may have started typing during the dialog
         # The window may have closed while the dialog was open.
-        # ponytail: no lock on state.json; two processes sending at once can both pass the limits. Add a lock file if that happens.
         self.win.send_text(self.hwnd(room), text)
         state["sends"].append(self.now())
         room_state = state["rooms"].setdefault(alias, {})
@@ -1110,7 +1139,8 @@ class Bridge:
         deadline = self.now() + (timeout or self.var(room, "reply_wait_s") or 60)
         start = self.saved(alias)
         while self.now() < deadline:
-            self.sync(alias)
+            with self.lock():  # per poll, so a long wait does not block other commands
+                self.sync(alias)
             saved = self.saved(alias)
             last_mine = max((i for i, m in enumerate(saved) if m["sender"] == me), default=-1) if me else -1
             # With no send of ours on record, only messages that arrive during the wait count.
@@ -1122,7 +1152,8 @@ class Bridge:
         return {"untrusted": True, "replied": False, "messages": []}
 
     def ask(self, alias, text, timeout=None):
-        sent = self.send(alias, text)
+        with self.lock():
+            sent = self.send(alias, text)
         if not sent["verified"]:
             return sent
         try:
@@ -1181,9 +1212,14 @@ class Bridge:
                 self.sync(alias)
             except KakaoError:
                 continue
-            if self.current and same_text(self.current[-1]["text"], text):
+            now_text = self.current[-1]["text"] if self.current else None
+            # A change past KakaoTalk's ~500-character cut is invisible in the copy, so it cannot be confirmed here.
+            if now_text and same_text(now_text, text) and not (truncated(now_text) and now_text == last["text"]):
                 self._remember_last(alias, self.current[-1])
                 return {"edited": True, "verified": True, "before": last["text"]}
+        state = self._state()
+        state["unconfirmed"] = state.get("unconfirmed", 0) + 1
+        self._save_state(state)
         return {"edited": "unknown", "verified": False, "note": "could not confirm the edit. Do not retry; check the window"}
 
     def unsend(self, alias, everyone=False):
@@ -1210,6 +1246,9 @@ class Bridge:
             if copies() < before:
                 self._remember_last(alias, None)
                 return {"deleted": True, "verified": True, "everyone": everyone, "text": last["text"]}
+        state = self._state()
+        state["unconfirmed"] = state.get("unconfirmed", 0) + 1
+        self._save_state(state)
         return {"deleted": "unknown", "verified": False, "note": "could not confirm the delete. Do not retry; check the window"}
 
     def reset(self):
@@ -1338,7 +1377,11 @@ class Bridge:
         last = self.current[-1]
         if not truncated(last["text"]):
             return {"untrusted": True, "message": last, "full": False}
-        text = self.win.open_full(self.hwnd(room))
+        hwnd = self.hwnd(room)
+        self.sync(alias)
+        if not self.current or self.current[-1] != last:
+            raise KakaoError("bubble_not_last", "a new message arrived; run full again")
+        text = self.win.open_full(hwnd)
         if not same_text(last["text"], text):
             raise KakaoError("bubble_mismatch", "the viewer showed another message; the cut text is in message")
         return {"untrusted": True, "message": {**last, "text": text}, "full": True, "chars": len(text)}
@@ -1363,19 +1406,8 @@ class Bridge:
         cfg, room = self.config(), self.room(alias)
         if not cfg.get("send_enabled") or not self.var(room, "send"):
             raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
-        state = self._state()
-        now = self.now()
-        if state.get("unconfirmed", 0) >= self.var(room, "max_unconfirmed"):
-            raise KakaoError("circuit_open", "unconfirmed sends stopped sending; check KakaoTalk, then run `agent-kakao reset`")
         key = f"file:{path}"
-        if any(t == key and now - at < self.var(room, "duplicate_window_s") for at, t in state["rooms"].get(alias, {}).get("recent", [])):
-            raise KakaoError("duplicate_send", "the same file went to this room less than a minute ago")
-        state["sends"] = [t for t in state["sends"] if now - t < 60]
-        if len(state["sends"]) >= self.var(room, "max_per_minute"):
-            raise KakaoError("rate_limited", "per-minute send limit")
-        if now - state["rooms"].get(alias, {}).get("last_sent", 0) < self.var(room, "min_interval_s"):
-            raise KakaoError("rate_limited", "minimum interval between sends")
-        self.sync(alias)
+        state, now = self._gates(alias, room, key)
         if self.var(room, "approve") and not self.approve(room["title"], f"[file] {path.name}"):
             raise KakaoError("not_approved")
         self.win.send_file(self.hwnd(room), str(path))
@@ -1386,7 +1418,7 @@ class Bridge:
         room_state["recent"] = [[at, t] for at, t in room_state.get("recent", []) if self.now() - at < 600] + [[self.now(), key]]
         room_state["last_sent_msg"] = None  # edit and unsend are for text this tool sent
         self._save_state(state)
-        expected = {"사진", "동영상", f"파일: {path.name}"} if kind_of(path) in ("image", "video") else {f"파일: {path.name}"}
+        shown = re.compile(r"^(사진( \d+장)?|동영상)$") if kind_of(path) in ("image", "video") else None
         me = room_state.get("me")
         for _ in range(15):
             self.sleep(0.6)
@@ -1394,7 +1426,11 @@ class Bridge:
                 fresh = self.sync(alias)
             except KakaoError:
                 continue
-            if any(m["text"] in expected or m["text"].startswith("사진") for m in fresh if me in (None, m["sender"])):
+            # Only the newest message counts, and only ours when we know our name: "사진 보내줘" from someone else
+            # must not look like our photo.
+            last = fresh[-1] if fresh else None
+            if last and me in (None, last["sender"]) and (
+                    last["text"] == f"파일: {path.name}" or (shown and shown.match(last["text"]))):
                 state["unconfirmed"] = 0
                 self._save_state(state)
                 return {"sent": True, "verified": True, "file": str(path), "bytes": path.stat().st_size}

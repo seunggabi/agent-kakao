@@ -436,3 +436,22 @@ with tempfile.TemporaryDirectory() as tmp:
     pic2.write_bytes(b"x")
     assert b.send_file("a", str(pic2))["sent"] == "unknown"
 print("agent-kakao send-file check ok")
+
+a, k, t, te, hi, k2 = ({"text": x, "sender": "s"} for x in ("a", "ㅋㅋ", "tail", "tail2", "hi", "ㅋㅋ"))
+assert new_since([a, k, t], [a, k, te, hi, k2]) == [te, hi, k2], "an edited tail keeps what came after it"
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    pic = pathlib.Path(tmp) / "c.png"
+    pic.write_bytes(b"x")
+    win.send_file = lambda hwnd, path: win.lines.append("[상대] [10:00] 사진 보내줘")
+    assert b.send_file("a", str(pic))["sent"] == "unknown", "someone else's 사진 message is not our photo"
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": {**ROOM, "max_sends": 1}})
+    b.send("a", "하나")
+    pic = pathlib.Path(tmp) / "d.png"
+    pic.write_bytes(b"x")
+    clock.t += 5
+    assert code(lambda: b.send_file("a", str(pic))) == "max_sends", "files count toward the room limit"
+print("agent-kakao review fixes check ok")

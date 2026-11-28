@@ -144,7 +144,8 @@ def last_bubble(width, height, bgra):
             k = kind(pixel(bgra, width, x, y))
             if k:
                 found.setdefault(k, []).append(x)
-        spans = {k: (xs[0], xs[-1]) for k, xs in found.items() if len(xs) >= 20}
+        # A bubble is narrower than the list; a light theme would make whole rows "white".
+        spans = {k: (xs[0], xs[-1]) for k, xs in found.items() if len(xs) >= 20 and xs[-1] - xs[0] < 0.8 * width}
         return next(iter(spans.items()), None)
 
     bottom = None
