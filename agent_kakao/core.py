@@ -856,7 +856,7 @@ class Win32:
         """Right-click a chat-list row and return (layout, groups in screen coordinates) or raise."""
         ui, scr = self._screen()
         lst = self._rect(self._visible_child(main, LIST_CLASS, ROOM_LIST_ID))
-        if self.u.GetForegroundWindow() != main:
+        if not self._bring(main):
             raise KakaoError("focus_failed", "the KakaoTalk window lost the foreground; no click was made")
         x, y = lst.left + 120, lst.top + row_y
         area = (x - 10, y - 420, x + 320, y + 420)
@@ -879,7 +879,15 @@ class Win32:
         rows = [(area[0] + left, area[1] + a, area[0] + right, area[1] + b) for a, b, _ in
                 ui.menu_rows(width, height, px, left, right, *found)]
         groups = ui.menu_groups([(r[1], r) for r in rows])
-        layout = ui.LIST_MENUS.get(tuple(len(g) for g in groups))
+        sizes = tuple(len(g) for g in groups)
+        layout = ui.LIST_MENUS.get(sizes)
+        if sizes == (1, 2, 3, 2):
+            # Same shape, different items: a normal room ends with 숨김 (short); a channel kept in favourites ends with
+            # 채팅방 나가기 (long) and has no rename. Tell them apart by the width of the last item's text.
+            top, bottom = groups[-1][-1][1][1] - area[1], groups[-1][-1][1][3] - area[1]
+            last = ui.text_width(width, px, left + 4, right - 4, top, bottom)
+            if last > 45:
+                layout = ui.LIST_MENUS["channel_favourite"]
         if not layout:
             scr.press(0x1B)
             raise KakaoError("menu_unexpected", f"unknown menu layout {[len(g) for g in groups]}; nothing clicked")
@@ -905,7 +913,7 @@ class Win32:
         time.sleep(0.7)
         return main, edit
 
-    def list_action(self, title, action, confirm=None):
+    def list_action(self, title, action, confirm=None, auto=False):
         """Apply a chat-list menu action to the room whose title matches exactly.
 
         confirm(kind) is asked before any menu opens, so its dialog cannot leave a stale menu behind. The target is
@@ -947,13 +955,16 @@ class Win32:
                 if action not in layout:
                     scr.press(0x1B)
                     raise KakaoError("not_supported", f"{action} is not in the menu for this {layout['kind']} room")
+                before_menu = set(self._process_windows(main, CHAT_CLASS))
                 if action == "read":
                     scr.press(ord("R"))  # the open menu's shortcut for mark as read
                     time.sleep(0.4)
                 else:
                     self._click_item(groups, layout[action])
                 out = {"room": title, "action": action, "kind": layout["kind"]}
-                if action == "leave":
+                if action == "leave" and auto:
+                    out["left"] = self._confirm_in_window(main, before_menu)
+                elif action == "leave":
                     out["note"] = "KakaoTalk now asks for confirmation; the person at the PC decides there"
                 return out
             raise KakaoError("room_not_found", "no chat-list row with exactly this title")
@@ -962,14 +973,42 @@ class Win32:
                 self._search(edit, "")
             scr.move(*cursor)
 
-    CHIP_Y = 152  # filter chips row, in main-window pixels
+    CHIP_Y = 152  # middle of the filter chips row, in main-window pixels: where clicks go
+    CHIP_SCAN = 142  # a row near the chips' top edge, above every label: a selected chip's white text would split it
+
+    def _chips_now(self, main):
+        ui, scr = self._screen()
+        m = self._rect(main)
+        width, _, px = scr.grab(m.left, m.top + self.CHIP_SCAN, m.right, m.top + self.CHIP_SCAN + 1)
+        return ui.chips(width, px, 0)
+
+    def _reset_all_chip(self, main):
+        """Back to 전체. Selecting a chip scrolls the chip row, so 전체 is the first chip only when the row sits at its
+        start (first chip near x 86-95); click the first visible chip until that holds. Other chips only filter."""
+        for _ in range(3):
+            if not self._bring(main):
+                raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; no chip was clicked")
+            chips = self._chips_now(main)
+            if chips and 80 <= chips[0][0] <= 100 and chips[0][2]:
+                return True
+            try:
+                self._click_chip(main, lambda n: 0)
+            except KakaoError:
+                pass  # the row scrolled under the click; look again
+        chips = self._chips_now(main)
+        return bool(chips) and 80 <= chips[0][0] <= 100 and chips[0][2]
+
+    def _select_channel_chip(self, main):
+        """채널 is the last chip, once the row is at its start (four chips in view)."""
+        if not self._reset_all_chip(main) or len(self._chips_now(main)) != 4:
+            raise KakaoError("chips_not_found", "could not put the chip row in its usual state; nothing clicked")
+        return self._select_chip(main, lambda n: n - 1)
 
     def _select_chip(self, main, pick):
         """Click a filter chip chosen by pick(chips) and confirm it turned selected."""
         ui, scr = self._screen()
         for attempt in range(3):
-            self.u.SetForegroundWindow(main)
-            time.sleep(0.3)
+            self._bring(main)
             if not self.u.IsWindowVisible(main) or self.u.GetForegroundWindow() != main:
                 raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; no chip was clicked")
             try:
@@ -981,20 +1020,22 @@ class Win32:
     def _click_chip(self, main, pick):
         ui, scr = self._screen()
         m = self._rect(main)
-        width, _, px = scr.grab(m.left, m.top + self.CHIP_Y, m.right, m.top + self.CHIP_Y + 1)
+        width, _, px = scr.grab(m.left, m.top + self.CHIP_SCAN, m.right, m.top + self.CHIP_SCAN + 1)
         found = ui.chips(width, px, 0)
         if len(found) < 2:
             raise KakaoError("chips_not_found", "the chat list filter chips are not visible")
         index = pick(len(found))
         left, right, _ = found[index]
+        if any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 8, left + 20)):
+            return left, right  # already selected; clicking again would turn it off
         if self.u.GetForegroundWindow() != main:
             raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; no chip was clicked")
         scr.click(m.left + (left + right) // 2, m.top + self.CHIP_Y)
         for _ in range(4):
             time.sleep(0.4)
-            width, _, px = scr.grab(m.left, m.top + self.CHIP_Y, m.right, m.top + self.CHIP_Y + 1)
+            width, _, px = scr.grab(m.left, m.top + self.CHIP_SCAN, m.right, m.top + self.CHIP_SCAN + 1)
             # A selected chip is near-black; its left padding shows it whatever the label and badge look like.
-            if any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 3, left + 12)):
+            if any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 8, left + 20)):
                 return left, right  # where the chip was, for checks that follow
         raise KakaoError("chips_not_found", "the filter chip did not turn on")
 
@@ -1005,7 +1046,7 @@ class Win32:
         cursor = scr.cursor()
         rooms = []
         try:
-            self._select_chip(main, lambda n: n - 1)  # 채널 is the last wide chip
+            self._select_channel_chip(main)
             self._prove_channel_filter(main)
             lst_handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
             client = w.RECT()
@@ -1038,7 +1079,7 @@ class Win32:
         finally:
             if self.u.IsWindowVisible(main) and self.u.GetForegroundWindow() == main:
                 try:
-                    self._select_chip(main, lambda n: 0)  # back to 전체
+                    self._reset_all_chip(main)  # back to 전체
                 except KakaoError:
                     pass
             scr.move(*cursor)
@@ -1054,6 +1095,8 @@ class Win32:
         chip_set = False
         reset = None
         try:
+            if not self._reset_all_chip(main):
+                raise KakaoError("chips_not_found", "could not put the chip row in its usual state; nothing clicked")
             bounds = self._select_chip(main, lambda n: 1)  # 안읽음 is the second chip, after 전체
             chip_set = True
             self._prove_unread_filter(main, bounds)
@@ -1064,8 +1107,7 @@ class Win32:
                 row_y = ROW_FIRST_Y + row * ROW_HEIGHT
                 if row_y >= client.bottom:
                     break
-                self.u.SetForegroundWindow(main)
-                time.sleep(0.2)
+                self._bring(main)
                 try:
                     layout, groups = self._list_menu(main, row_y)
                 except KakaoError as e:
@@ -1105,7 +1147,7 @@ class Win32:
         finally:
             if chip_set:
                 try:
-                    self._select_chip(main, lambda n: 0)  # back to 전체
+                    self._reset_all_chip(main)  # back to 전체
                     reset = True
                 except KakaoError:
                     reset = False
@@ -1118,13 +1160,13 @@ class Win32:
         if self.u.GetForegroundWindow() != main:
             raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; nothing opened")
         m = self._rect(main)
-        width, height, px = scr.grab(m.left, m.top + self.CHIP_Y - 6, m.right, m.top + self.CHIP_Y + 7)
+        width, height, px = scr.grab(m.left, m.top + self.CHIP_SCAN, m.right, m.top + self.CHIP_Y + 7)
         left, right = bounds  # measured before the click; a selected chip's white label splits it for chips()
         right = max(right, left + 90)  # the badge sits past the label
         # The count badge is orange-red; its digits are white, so look at several rows of the chip.
         badge = sum(1 for y in range(height) for x in range(left, right)
                     if (lambda b, g, r: r > 200 and 40 < g < 150 and b < 110)(*ui.pixel(px, width, x, y)))
-        dark = any(max(ui.pixel(px, width, x, 6)) < 60 for x in range(left + 3, left + 12))
+        dark = any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 8, left + 20))
         if not dark or badge < 3:
             raise KakaoError("menu_unexpected", "the selected filter does not look like 안읽음; nothing opened")
 
@@ -1154,7 +1196,7 @@ class Win32:
         if layout["kind"] != "channel":
             raise KakaoError("menu_unexpected", "the filter shown is not the channel filter; nothing opened")
 
-    def leave_channel(self, title, confirm, limit=10):
+    def leave_channel(self, title, confirm, limit=10, auto=False):
         """Click "leave" for a channel room found in the 채널 filter; KakaoTalk's own confirmation stays with the person.
         confirm() is asked before any click. Rows are opened (marking them read) to find the exact title."""
         ui, scr = self._screen()
@@ -1164,7 +1206,7 @@ class Win32:
         cursor = scr.cursor()
         chip_set = False
         try:
-            self._select_chip(main, lambda n: n - 1)
+            self._select_channel_chip(main)
             chip_set = True
             self._prove_channel_filter(main)
             for row in range(limit):
@@ -1176,14 +1218,17 @@ class Win32:
                 time.sleep(0.3)
                 if found != title:
                     continue
-                self.u.SetForegroundWindow(main)
-                time.sleep(0.3)
+                self._bring(main)
                 self._prove_channel_filter(main)  # the filter must still be on before touching that row
                 layout, groups = self._list_menu(main, ROW_FIRST_Y + row * ROW_HEIGHT)
                 if layout["kind"] != "channel":
                     scr.press(0x1B)
                     raise KakaoError("menu_unexpected", "this row's menu is not a channel menu; nothing left")
+                before_menu = set(self._process_windows(main, CHAT_CLASS))
                 self._click_item(groups, layout["leave"])
+                if auto:
+                    left = self._confirm_in_window(main, before_menu)
+                    return {"room": title, "action": "leave", "kind": "channel", "left": left}
                 chip_set = False  # leave the filter as is while KakaoTalk's confirmation is up
                 return {"room": title, "action": "leave", "kind": "channel",
                         "note": "KakaoTalk now asks for confirmation; the person at the PC decides there"}
@@ -1191,10 +1236,48 @@ class Win32:
         finally:
             if chip_set and self.u.IsWindowVisible(main) and self.u.GetForegroundWindow() == main:
                 try:
-                    self._select_chip(main, lambda n: 0)
+                    self._reset_all_chip(main)
                 except KakaoError:
                     pass
             scr.move(*cursor)
+
+    def _bring(self, main):
+        """Bring the main window forward the way a click would, which Windows allows; plain SetForegroundWindow is
+        refused while the person works in another app."""
+        if self.u.GetForegroundWindow() != main:
+            self._focus(main, main)
+            time.sleep(0.3)
+        return self.u.GetForegroundWindow() == main
+
+    def _confirm_in_window(self, main, before):
+        """Press 나가기 on KakaoTalk's leave confirmation: a small untitled window owned by the main window that
+        appears after the menu click, with two buttons along its bottom. Anything else is left alone."""
+        ui, scr = self._screen()
+        dialog = None
+        for _ in range(30):
+            time.sleep(0.1)
+            dialog = next((h for h in self._process_windows(main, CHAT_CLASS)
+                           if h not in before and self._owner(h) == main and not self._text(self.u.GetWindowTextW, h)), None)
+            if dialog:
+                break
+        if not dialog:
+            return False
+        r = self._rect(dialog)
+        width, height = r.right - r.left, r.bottom - r.top
+        if not (200 <= width <= 340 and 120 <= height <= 260):
+            return False
+        cw, ch, px = ui.window_capture(dialog)
+        centre = cw // 2
+        split = any(max(ui.pixel(px, cw, x, y)) < 240 for y in range(ch - 40, ch - 10) for x in range(centre - 3, centre + 4))
+        if not split:
+            return False  # not the two-button confirmation
+        if self.u.GetForegroundWindow() != dialog:
+            self._focus(dialog, dialog)
+        if self.u.GetForegroundWindow() != dialog:
+            return False
+        scr.click(r.left + width // 4, r.bottom - 23)  # the left button: 나가기
+        time.sleep(0.8)
+        return not (self.u.IsWindow(dialog) and self.u.IsWindowVisible(dialog))
 
     def _open_title_at(self, main, row):
         opened = self._open_row(main, row)
@@ -2153,25 +2236,25 @@ class Bridge:
         return {"untrusted": True, "rooms": rooms,
                 "note": "opening each room marked it read; leave one with `agent-kakao leave \"<title>\"` (asks first)"}
 
-    def leave_channel(self, title):
-        """Leave a channel (business) room by its exact title. Always asks a person first."""
+    def leave_channel(self, title, yes=False):
+        """Leave a channel (business) room by its exact title. Asks a person first unless yes (CLI only)."""
         self._experimental("leave --channel")
         if not self.config().get("send_enabled"):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
 
         def confirm(kind):
-            return self.approve(title, "[leave channel room] 이 채널 채팅방에서 나갑니다. 대화 내용이 사라집니다.")
-        return self.win.leave_channel(title, confirm)
+            return yes or self.approve(title, "[leave channel room] 이 채널 채팅방에서 나갑니다. 대화 내용이 사라집니다.")
+        return self.win.leave_channel(title, confirm, auto=yes)
 
-    def leave(self, alias):
+    def leave(self, alias, yes=False):
         """Click leave for a room. Always asks a person first; KakaoTalk then asks them to confirm."""
         room = self.room(alias)
         if not self.config().get("send_enabled") or not self.var(room, "send"):
             raise KakaoError("send_disabled", "leaving needs the room's send switch, like sending")
 
         def confirm(kind):
-            return self.approve(room["title"], f"[leave {kind} room] 이 채팅방에서 나갑니다. 되돌릴 수 없습니다.")
-        return self.win.list_action(room["title"], "leave", confirm)
+            return yes or self.approve(room["title"], f"[leave {kind} room] 이 채팅방에서 나갑니다. 되돌릴 수 없습니다.")
+        return self.win.list_action(room["title"], "leave", confirm, auto=yes)
 
     def photo(self, alias):
         """Save the newest photo in a room as a PNG: double-click it and capture KakaoTalk's photo viewer, then close

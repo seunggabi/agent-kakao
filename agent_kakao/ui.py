@@ -176,6 +176,7 @@ LIST_MENUS = {
     (1, 2, 3, 2): {"kind": "chat", "rename": (1, 0), "pin": (1, 1), "mute": (2, 0), "read": (2, 1), "hide": (3, 1)},
     (1, 1, 3, 2): {"kind": "channel", "pin": (1, 0), "mute": (2, 0), "read": (2, 1), "leave": (3, 1)},
     (1, 3, 3, 1): {"kind": "chat", "rename": (1, 0), "pin": (1, 1), "mute": (2, 0), "read": (2, 1), "leave": (3, 0)},  # open chat
+    "channel_favourite": {"kind": "channel", "pin": (1, 0), "mute": (2, 0), "read": (2, 1), "leave": (3, 1)},
 }
 
 
@@ -195,6 +196,43 @@ def chips(width, bgra, y, start=60):
                 found.append((left, x, dark > (x - left) // 3))
             left = None
     return found
+
+
+def confirm_box(width, height, bgra):
+    """KakaoTalk's in-window confirmation: a light box over a dimmed window, with two buttons along its bottom
+    separated by a thin vertical line. Returns (left, top, right, bottom, button_y) in capture pixels, or None."""
+    def light(px):
+        return min(px) >= 220  # the box and its faint separator lines; the dimmed window is darker
+
+    mid = width // 2
+    for x in (mid - 110, mid - 100, mid - 90):
+        best, start = None, None
+        for y in range(height + 1):
+            on = y < height and light(pixel(bgra, width, x, y))
+            if on and start is None:
+                start = y
+            elif not on and start is not None:
+                if best is None or y - start > best[1] - best[0]:
+                    best = (start, y)
+                start = None
+        if not best or not 120 <= best[1] - best[0] <= 300:
+            continue
+        top, bottom = best[0], best[1] - 1
+        left = right = x
+        while left > 0 and light(pixel(bgra, width, left - 1, top + 8)):
+            left -= 1
+        while right < width - 1 and light(pixel(bgra, width, right + 1, top + 8)):
+            right += 1
+        if not 200 <= right - left <= 340 or left < 3 or right > width - 4:
+            continue
+        if min(pixel(bgra, width, left - 3, (top + bottom) // 2)) >= 200:
+            continue  # not dimmed around it: not a modal box
+        centre = (left + right) // 2
+        split = any(max(pixel(bgra, width, cx, y)) < 240 for y in range(bottom - 35, bottom - 8)
+                    for cx in range(centre - 3, centre + 4))
+        if split:
+            return left, top, right, bottom, bottom - 20
+    return None
 
 
 def bright(px):

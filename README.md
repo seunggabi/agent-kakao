@@ -14,7 +14,7 @@ agent-kakao read family -n 20
 
 ```json
 {
-  "version": "0.6.0",
+  "version": "0.6.1",
   "ok": true,
   "command": "read",
   "data": {
@@ -203,6 +203,7 @@ Use `agent-kakao` for KakaoTalk. Before the first use, run `agent-kakao skills g
 - "Delete for everyone" is tested against the menu layout, not yet in a chat with another person.
 - Chat-list actions (`room`, `leave`) find a room through the chat-list search and check its exact title in the rename dialog first. Channel rooms do not show up in that search; `channels` and `leave --channel` reach them through the 채널 filter chip, which can misfire, so they need `"experimental": true`.
 - `mute` and `pin` toggle: running them twice puts the setting back.
+- `leave --yes` (CLI only) skips the approval dialog and also presses KakaoTalk's own 나가기 confirmation, after checking that window by owner, size and its two buttons.
 - Reactions are not in the PC app's menus, and reacting is not supported.
 - A KakaoTalk update that changes window classes or menus will break it.
 
