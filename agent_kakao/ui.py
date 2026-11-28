@@ -235,6 +235,22 @@ def confirm_box(width, height, bgra):
     return None
 
 
+def pick_menu(width, height, bgra, at, probes=range(10, 20)):
+    """The context menu in a capture whose click point is (10, at): a bright box starting at the click, preferring
+    one that opens downwards (top edge at the click) over one that opens upwards (bottom edge at the click), with its
+    left edge just right of the click. Returns ((top, bottom), probe, left, right) or None."""
+    found = [(r, c) for c in probes if (r := menu_box(width, height, bgra, c))]
+    for opens_down in (True, False):
+        for r, c in sorted(found, key=lambda rc: rc[0][0] - rc[0][1]):
+            edge = r[0] if opens_down else r[1]
+            if abs(edge - at) > 10 or r[1] - r[0] < 100:
+                continue
+            left, right = bright_run(width, bgra, r[0] + 3, c)
+            if 3 <= left <= 16 and right - left < 250:
+                return r, c, left, right
+    return None
+
+
 def bright(px):
     return min(px) >= 215
 

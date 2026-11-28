@@ -347,6 +347,10 @@ def run_autoreply(bridge, args):
                             lambda e: print(json.dumps(e, ensure_ascii=False), flush=True))
 
 
+def split(value):
+    return [v.strip() for v in (value or "").split(",") if v.strip()]
+
+
 def envelope(command, fn):
     try:
         return {"version": __version__, "ok": True, "command": command, "data": fn()}
@@ -478,6 +482,14 @@ def parser():
     p.add_argument("--no-approve", action="store_true", help="send without the approval dialog (the room's own approve still applies)")
     p.add_argument("--interval", type=int, default=15)
     p.add_argument("--duration", type=int)
+    p = sub.add_parser("leave-channels", help="leave many channel rooms in one pass, no dialogs (experimental)")
+    p.add_argument("--only", help="comma-separated channel titles to leave; default: every channel not kept")
+    p.add_argument("--keep", default="", help="comma-separated channel titles to keep, e.g. banks")
+    p.add_argument("--max", type=int, default=30, help="rows to check at most")
+    p.add_argument("--older-than", type=int, help="only rooms whose newest message is older than this many days (oldest first)")
+    p.add_argument("--unknown", choices=["stop", "keep", "leave"], default="stop",
+                   help="with --older-than, a room whose date cannot be read (card-only channels): stop, keep it, or leave it")
+    p.add_argument("--preview", action="store_true", help="with --older-than, list what would be left and leave nothing")
     p = sub.add_parser("leave", help="leave a room (asks for approval every time; cannot be undone)")
     p.add_argument("alias", help="room alias, or with --channel the exact channel title from `channels`")
     p.add_argument("--channel", action="store_true", help="a channel (business) room, found through the 채널 filter")
@@ -518,6 +530,7 @@ def main(argv=None):
         "init": lambda: init(bridge),
         "flush": lambda: bridge.flush(),
         "leave": lambda: bridge.leave_channel(args.alias, args.yes) if args.channel else bridge.leave(args.alias, args.yes),
+        "leave-channels": lambda: bridge.leave_channels(split(args.only) or None, split(args.keep), args.max, args.older_than, args.unknown, args.preview),
         "autoreply": lambda: run_autoreply(bridge, args),
         "run": lambda: bridge.run(args.interval, args.once, lambda r: print(json.dumps(r, ensure_ascii=False), flush=True)),
         "self-update": self_update,

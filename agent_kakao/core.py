@@ -377,8 +377,12 @@ class Win32:
                 break
         return raw
 
-    def close_window(self, hwnd):
+    def close_window(self, hwnd, wait=0.0):
+        """Close a window; with wait, block until it is gone (up to that many seconds)."""
         self.u.PostMessageW(hwnd, 0x0010, 0, 0)
+        deadline = time.time() + wait
+        while wait and time.time() < deadline and self.u.IsWindow(hwnd) and self.u.IsWindowVisible(hwnd):
+            time.sleep(0.1)
 
     def _guard_clipboard(self):
         if self.u.CountClipboardFormats() and not self.u.IsClipboardFormatAvailable(self.CF_UNICODETEXT):
@@ -860,27 +864,42 @@ class Win32:
             raise KakaoError("focus_failed", "the KakaoTalk window lost the foreground; no click was made")
         x, y = lst.left + 120, lst.top + row_y
         area = (x - 10, y - 420, x + 320, y + 420)
+        picked = None
         for _ in range(2):  # right after a window closes, the first click can go to activating the list
             scr.click(x, y, right=True)
             time.sleep(0.6)
             width, height, px = scr.grab(*area)
-            runs = [(ui.menu_box(width, height, px, c), c) for c in range(10, 20)]
-            found, probe = max(((r, c) for r, c in runs if r), key=lambda rc: rc[0][1] - rc[0][0], default=(None, 0))
-            if found and found[1] - found[0] >= 100:
-                left, right = ui.bright_run(width, px, found[0] + 3, probe)
-                # A menu has a border on its left and is ~110-130 px wide. Empty list space below the last row is
-                # white from the capture's left edge onwards, so it is never taken for a menu.
-                if left >= 3 and right - left < 250:
-                    break
-                found = None
-        if not found or found[1] - found[0] < 100:
+            picked = ui.pick_menu(width, height, px, y - area[1])
+            if picked:
+                break
+        if not picked:
             # No menu is open, so no Escape: with nothing to close it hides KakaoTalk's main window.
             raise KakaoError("menu_not_found", "the chat list menu did not appear")
-        rows = [(area[0] + left, area[1] + a, area[0] + right, area[1] + b) for a, b, _ in
-                ui.menu_rows(width, height, px, left, right, *found)]
-        groups = ui.menu_groups([(r[1], r) for r in rows])
-        sizes = tuple(len(g) for g in groups)
+        # The menu slides and fades in; take its position only once two reads a moment apart agree.
+        for _ in range(6):
+            time.sleep(0.25)
+            w2, h2, px2 = scr.grab(*area)
+            again = ui.pick_menu(w2, h2, px2, y - area[1])
+            same = again and again[0] == picked[0] and [r[:2] for r in ui.menu_rows(w2, h2, px2, again[2], again[3], *again[0])] ==                 [r[:2] for r in ui.menu_rows(width, height, px, picked[2], picked[3], *picked[0])]
+            width, height, px, picked = w2, h2, px2, again or picked
+            if same:
+                break
+        for attempt in range(3):  # a menu near the screen bottom fades in; read it again until it is whole
+            found, probe, left, right = picked
+            rows = [(area[0] + left, area[1] + a, area[0] + right, area[1] + b) for a, b, _ in
+                    ui.menu_rows(width, height, px, left, right, *found)]
+            groups = ui.menu_groups([(r[1], r) for r in rows])
+            sizes = tuple(len(g) for g in groups)
+            if sizes in ui.LIST_MENUS or attempt == 2:
+                break
+            time.sleep(0.3)
+            width, height, px = scr.grab(*area)
+            picked = ui.pick_menu(width, height, px, y - area[1]) or picked
         layout = ui.LIST_MENUS.get(sizes)
+        if not layout and os.environ.get("AGENT_KAKAO_DEBUG"):
+            folder = pathlib.Path(os.environ["AGENT_KAKAO_DEBUG"])
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"menu_{int(time.time())}.png").write_bytes(ui.png_bytes(width, height, px))
         if sizes == (1, 2, 3, 2):
             # Same shape, different items: a normal room ends with 숨김 (short); a channel kept in favourites ends with
             # 채팅방 나가기 (long) and has no rename. Tell them apart by the width of the last item's text.
@@ -1070,8 +1089,7 @@ class Win32:
                     messages = parse(self.read_raw(hwnd))
                 except KakaoError:
                     messages = []
-                self.close_window(hwnd)
-                time.sleep(0.3)
+                self.close_window(hwnd, wait=3)
                 promo = sum(1 for m in messages if any(k in m["text"] for k in PROMO_WORDS))
                 rooms.append({"title": title, "kind": "channel", "messages": len(messages), "promotional": promo,
                               "promotional_share": round(promo / len(messages), 2) if messages else 0,
@@ -1178,13 +1196,20 @@ class Win32:
         y = ROW_FIRST_Y + row * ROW_HEIGHT
         if y >= client.bottom:
             return None
-        before = {h for hs in self.chat_windows().values() for h in hs}
-        self._double_click(lst_handle, max(1, client.right // 2), y)
-        for _ in range(30):
-            time.sleep(0.1)
-            opened = next(((t, h) for t, hs in self.chat_windows().items() for h in hs if h not in before), None)
-            if opened:
-                return opened
+        for attempt in range(2):
+            before = {h for hs in self.chat_windows().values() for h in hs}
+            self._double_click(lst_handle, max(1, client.right // 2), y)
+            for _ in range(30):
+                time.sleep(0.1)
+                opened = next(((t, h) for t, hs in self.chat_windows().items() for h in hs if h not in before), None)
+                if opened:
+                    return opened
+                # A room that is already open comes to the front instead of opening again.
+                front = self.u.GetForegroundWindow()
+                if front in before and front != main:
+                    title = next(t for t, hs in self.chat_windows().items() if front in hs)
+                    return title, front
+            self._bring(main)  # nothing opened: the first double-click may only have activated the list
         return None
 
     def _prove_channel_filter(self, main):
@@ -1205,17 +1230,18 @@ class Win32:
         main, edit = self._search_first("")
         cursor = scr.cursor()
         chip_set = False
+        had = self._selected_chip(main)
         try:
             self._select_channel_chip(main)
             chip_set = True
             self._prove_channel_filter(main)
+            time.sleep(1.0)  # windows closed by an earlier command can still be going away
             for row in range(limit):
                 opened = self._open_row(main, row)
                 if not opened:
                     break
                 found, hwnd = opened
-                self.close_window(hwnd)
-                time.sleep(0.3)
+                self.close_window(hwnd, wait=3)
                 if found != title:
                     continue
                 self._bring(main)
@@ -1234,9 +1260,9 @@ class Win32:
                         "note": "KakaoTalk now asks for confirmation; the person at the PC decides there"}
             raise KakaoError("room_not_found", "no channel room with exactly this title near the top of the 채널 filter")
         finally:
-            if chip_set and self.u.IsWindowVisible(main) and self.u.GetForegroundWindow() == main:
+            if chip_set and self.u.IsWindowVisible(main):
                 try:
-                    self._reset_all_chip(main)
+                    self._restore_chip(main, had)
                 except KakaoError:
                     pass
             scr.move(*cursor)
@@ -1265,11 +1291,13 @@ class Win32:
         r = self._rect(dialog)
         width, height = r.right - r.left, r.bottom - r.top
         if not (200 <= width <= 340 and 120 <= height <= 260):
+            self.close_window(dialog, wait=2)  # some other dialog (a misread item): cancel it, nothing changes
             return False
         cw, ch, px = ui.window_capture(dialog)
         centre = cw // 2
         split = any(max(ui.pixel(px, cw, x, y)) < 240 for y in range(ch - 40, ch - 10) for x in range(centre - 3, centre + 4))
         if not split:
+            self.close_window(dialog, wait=2)
             return False  # not the two-button confirmation
         if self.u.GetForegroundWindow() != dialog:
             self._focus(dialog, dialog)
@@ -1278,6 +1306,181 @@ class Win32:
         scr.click(r.left + width // 4, r.bottom - 23)  # the left button: 나가기
         time.sleep(0.8)
         return not (self.u.IsWindow(dialog) and self.u.IsWindowVisible(dialog))
+
+    def _selected_chip(self, main):
+        """Index of the selected chip while the row sits at its start, or None if it cannot tell."""
+        chips = self._chips_now(main)
+        if not chips or not 80 <= chips[0][0] <= 100:
+            return None
+        return next((i for i, c in enumerate(chips) if c[2]), None)
+
+    def _restore_chip(self, main, index):
+        """Back to the filter the person had: 전체, or the chip at index once the row is at its start."""
+        if not self._reset_all_chip(main):
+            return False
+        if index:
+            try:
+                self._select_chip(main, lambda n: index)
+            except KakaoError:
+                return False
+        return True
+
+    def _row_y_from_bottom(self, main, k):
+        """Centre of the k-th row from the bottom of the chat list (k = 0 is the last row in view)."""
+        lst_handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+        client = w.RECT()
+        self.u.GetClientRect(lst_handle, ctypes.byref(client))
+        return client.bottom - ROW_HEIGHT // 2 - k * ROW_HEIGHT
+
+    def _open_at(self, main, y):
+        """Double-click the chat-list row at y (client pixels) and return (title, hwnd), or None."""
+        lst_handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+        client = w.RECT()
+        self.u.GetClientRect(lst_handle, ctypes.byref(client))
+        for attempt in range(2):
+            before = {h for hs in self.chat_windows().values() for h in hs}
+            self._double_click(lst_handle, max(1, client.right // 2), y)
+            for _ in range(30):
+                time.sleep(0.1)
+                opened = next(((t, h) for t, hs in self.chat_windows().items() for h in hs if h not in before), None)
+                if opened:
+                    return opened
+                front = self.u.GetForegroundWindow()
+                if front in before and front != main:
+                    return next(t for t, hs in self.chat_windows().items() if front in hs), front
+            self._bring(main)
+        return None
+
+    def _list_end(self, main):
+        """Jump the chat list to its last row: the oldest rooms, since it is sorted by the latest message."""
+        control = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+        for _ in range(2):
+            self.u.PostMessageW(control, self.WM_KEYDOWN, 0x23, 1)
+            time.sleep(0.05)
+            self.u.PostMessageW(control, self.WM_KEYUP, 0x23, 1 | 0xC0000000)
+            time.sleep(0.5)
+
+    def leave_old_channels(self, cutoff, keep=(), limit=40, unknown="stop", preview=False):
+        """Leave channel rooms whose newest message is older than cutoff (a datetime), oldest first, from the bottom
+        of the 채널 filter. Opening a room reads its newest message date. Stops at the first room that is recent
+        enough (everything above it is newer), at a room whose date cannot be read, or at the first failure."""
+        ui, scr = self._screen()
+        main, edit = self._search_first("")
+        cursor = scr.cursor()
+        had = self._selected_chip(main)
+        results, kept, stopped = [], [], None
+        try:
+            self._select_channel_chip(main)
+            self._prove_channel_filter(main)
+            k = 0  # rows from the bottom that are kept and skipped
+            try:
+                for _ in range(limit):
+                    self._bring(main)
+                    self._list_end(main)
+                    y = self._row_y_from_bottom(main, k)
+                    if y < ROW_FIRST_Y:
+                        stopped = "top_reached"
+                        break
+                    opened = self._open_at(main, y)
+                    if not opened:
+                        stopped = "could_not_open"
+                        break
+                    title, hwnd = opened
+                    try:
+                        messages = parse(self.read_raw(hwnd))
+                    except KakaoError:
+                        messages = []
+                    self.close_window(hwnd, wait=3)
+                    dated = [t for t in (when(m) for m in messages) if t]
+                    newest = max(dated) if dated else None
+                    if title in keep:
+                        kept.append(title)
+                        k += 1
+                        continue
+                    if newest is None and unknown == "keep":
+                        kept.append(title)
+                        k += 1
+                        continue
+                    if newest is None and unknown != "leave":
+                        stopped = f"no_date:{title}"
+                        break
+                    if newest is not None and newest >= cutoff:
+                        stopped = f"recent:{title}:{newest.date()}"
+                        break
+                    if preview:  # only list it; the next row up is the next oldest
+                        results.append({"room": title, "left": False, "would_leave": True,
+                                        "newest": newest.date().isoformat() if newest else None})
+                        k += 1
+                        continue
+                    time.sleep(0.8)  # the closed room window fades out over the list; let it finish
+                    self._bring(main)
+                    self._list_end(main)
+                    layout, groups = self._list_menu(main, y)
+                    if layout["kind"] != "channel":
+                        scr.press(0x1B)
+                        results.append({"room": title, "left": False, "error": "menu_unexpected"})
+                        break
+                    before = set(self._process_windows(main, CHAT_CLASS))
+                    self._click_item(groups, layout["leave"])
+                    ok = self._confirm_in_window(main, before)
+                    results.append({"room": title, "left": ok, "newest": newest.date().isoformat() if newest else None})
+                    if not ok:
+                        break
+                    time.sleep(0.4)
+
+            except KakaoError as e:
+                stopped = f"error:{e.code}"  # keep what was done so far in the result
+        finally:
+            restored = self._restore_chip(main, had) if self.u.IsWindowVisible(main) else False
+            scr.move(*cursor)
+        if preview:
+            return {"would_leave": results, "kept": kept, "stopped": stopped, "filter_restored": restored,
+                    "note": "nothing was left; opening each room marked it read"}
+        return {"left": [r for r in results if r["left"]], "failed": [r for r in results if not r["left"]],
+                "kept": kept, "stopped": stopped, "filter_restored": restored}
+
+    def leave_channels(self, wanted=None, keep=(), limit=30):
+        """Leave channel rooms in one pass over the 채널 filter: open each row once to read its title, leave it when it
+        is wanted (the list then moves up, so the same row is read again), otherwise move to the next row.
+        Stops at the first failure. Only rows near the top are reached; kept rooms there push the rest out of view."""
+        ui, scr = self._screen()
+        main, edit = self._search_first("")
+        cursor = scr.cursor()
+        had = self._selected_chip(main)
+        results, kept = [], []
+        try:
+            self._select_channel_chip(main)
+            self._prove_channel_filter(main)
+            time.sleep(0.5)
+            row = 0
+            for _ in range(limit):
+                opened = self._open_row(main, row)
+                if not opened:
+                    break
+                title, hwnd = opened
+                self.close_window(hwnd, wait=3)
+                if title in keep or (wanted is not None and title not in wanted):
+                    kept.append(title)
+                    row += 1
+                    continue
+                self._bring(main)
+                layout, groups = self._list_menu(main, ROW_FIRST_Y + row * ROW_HEIGHT)
+                if layout["kind"] != "channel":
+                    scr.press(0x1B)
+                    results.append({"room": title, "left": False, "error": "menu_unexpected"})
+                    break
+                before = set(self._process_windows(main, CHAT_CLASS))
+                self._click_item(groups, layout["leave"])
+                ok = self._confirm_in_window(main, before)
+                results.append({"room": title, "left": ok})
+                if not ok:
+                    break
+                time.sleep(0.4)  # the list moves up; read the same row again
+        finally:
+            restored = self._restore_chip(main, had) if self.u.IsWindowVisible(main) else False
+            scr.move(*cursor)
+        return {"left": [r["room"] for r in results if r["left"]], "failed": [r for r in results if not r["left"]],
+                "kept": kept, "filter_restored": restored}
 
     def _open_title_at(self, main, row):
         opened = self._open_row(main, row)
@@ -2245,6 +2448,18 @@ class Bridge:
         def confirm(kind):
             return yes or self.approve(title, "[leave channel room] 이 채널 채팅방에서 나갑니다. 대화 내용이 사라집니다.")
         return self.win.leave_channel(title, confirm, auto=yes)
+
+    def leave_channels(self, only=None, keep=(), limit=30, older_than=None, unknown="stop", preview=False):
+        """Leave many channel rooms in one pass (CLI only, experimental). No dialogs: the caller already chose.
+        older_than (days) leaves only rooms whose newest message is older than that, oldest first."""
+        import datetime
+        self._experimental("leave-channels")
+        if not self.config().get("send_enabled"):
+            raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
+        if older_than:
+            cutoff = datetime.datetime.now() - datetime.timedelta(days=older_than)
+            return self.win.leave_old_channels(cutoff, set(keep), max(1, min(limit, 60)), unknown, preview)
+        return self.win.leave_channels(set(only) if only else None, set(keep), max(1, min(limit, 60)))
 
     def leave(self, alias, yes=False):
         """Click leave for a room. Always asks a person first; KakaoTalk then asks them to confirm."""
