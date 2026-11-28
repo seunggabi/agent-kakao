@@ -138,8 +138,15 @@ def truncated(text):
     return len(text) >= 490 and text.endswith("...")
 
 
+def _lines(text):
+    """The text as KakaoTalk's copy gives it back: stripped lines, blank ones dropped."""
+    return "\n".join(line.strip() for line in text.splitlines() if line.strip())
+
+
 def same_text(shown, full):
-    """Whether a copied message is this text, allowing for KakaoTalk's cut of long messages."""
+    """Whether a copied message is this text, allowing for KakaoTalk's cut of long messages and for blank lines,
+    which the copy drops."""
+    shown, full = _lines(shown), _lines(full)
     return shown == full or (truncated(shown) and full.startswith(shown[:-3].rstrip()))
 
 
@@ -498,8 +505,30 @@ class Win32:
             if self.u.GetForegroundWindow() != main:
                 raise KakaoError("focus_failed")
             edit = self._search_edit(main)
-            self._search(edit, title)
-            time.sleep(0.6)
+            # The search can miss titles with emoji or brackets; the plain words find them, and the window title is
+            # still compared exactly below.
+            plain = " ".join(re.sub(r"[^\w\s]", " ", title).split())
+            queries = [title] + ([plain] if plain and plain != title else [])
+            for query in queries:
+                hwnd = self._open_from_search(main, edit, query, title, others)
+                if hwnd:
+                    return hwnd
+            hint = f"Opened and closed again: {others}" if others else "the search found nothing; is KakaoTalk logged in?"
+            raise KakaoError("room_not_found", f"no room with exactly this title. {hint}")
+        finally:
+            if edit:
+                self._search(edit, "")
+            # Only an attached thread may hand the foreground back.
+            if previous and previous != main:
+                self.u.SetForegroundWindow(previous)
+            for thread in threads:
+                self.u.AttachThreadInput(me, thread, False)
+
+    def _open_from_search(self, main, edit, query, title, others):
+        """Search the chat list for query and open rows until one has exactly this window title."""
+        self._search(edit, query)
+        time.sleep(0.6)
+        if True:  # noqa: SIM108 - keeps the original block indentation
             rooms = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
             if not rooms:
                 raise KakaoError("search_unavailable")
@@ -526,16 +555,7 @@ class Win32:
                     others.append(found)
                     self.u.PostMessageW(hwnd, 0x0010, 0, 0)
                     time.sleep(0.2)
-            hint = f"Opened and closed again: {others}" if others else "the search found nothing; is KakaoTalk logged in?"
-            raise KakaoError("room_not_found", f"no room with exactly this title. {hint}")
-        finally:
-            if edit:
-                self._search(edit, "")
-            # Only an attached thread may hand the foreground back.
-            if previous and previous != main:
-                self.u.SetForegroundWindow(previous)
-            for thread in threads:
-                self.u.AttachThreadInput(me, thread, False)
+        return None
 
     def _tap(self, key):
         self.u.keybd_event(key, 0, 0, 0)

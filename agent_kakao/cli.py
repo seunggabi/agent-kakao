@@ -106,7 +106,7 @@ def init(bridge):
     cfg = bridge.config()
     print("agent-kakao is unofficial. Automating KakaoTalk can break its terms and Kakao can restrict your account.",
           "비공식 도구입니다. 약관상 계정이 제한될 수 있으며 본인 책임하에 사용합니다.",
-          "https://github.com/seunggabi/agent-kakao/blob/main/docs/RESPONSIBLE_USE.md", sep="\n", file=sys.stderr)
+          "https://github.com/seunggabi/agent-kakao#responsible-use", sep="\n", file=sys.stderr)
     if not ask("Continue on your own account at your own risk? (y/n)", "n").lower().startswith("y"):
         raise KakaoError("not_approved", "setup stopped; nothing changed")
     print("Your own chat (나와의 채팅) is the safe place to try sending.", file=sys.stderr)

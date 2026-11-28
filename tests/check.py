@@ -562,3 +562,7 @@ with tempfile.TemporaryDirectory() as tmp:
     empty = pathlib.Path(b._backup_left("카드형", ""))
     assert empty.read_text("utf-8") == "" and "card-only" in empty.with_suffix(".txt").read_text("utf-8")
 print("agent-kakao backup check ok")
+
+assert same_text("첫 줄\n둘째 줄", "첫 줄\n\n둘째 줄\n"), "blank lines are dropped by KakaoTalk's copy"
+assert not same_text("첫 줄", "첫 줄\n둘째 줄")
+print("agent-kakao blank-line check ok")
