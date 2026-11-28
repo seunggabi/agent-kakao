@@ -152,7 +152,7 @@ Use `agent-kakao` for KakaoTalk. Before the first use, run `agent-kakao skills g
 - Two processes sending at the same moment can both pass the rate limits (no lock on the state file).
 - The main window is found by its title (`카카오톡` or `KakaoTalk`). Other UI languages report `kakao_not_running`.
 - `edit` and `unsend` work only on the room's last message, and only when it is the message agent-kakao sent or edited last. Your hand-typed messages are never touched, even in your own chat.
-- KakaoTalk offers edit and delete only in the right-click menu, which is not in the accessibility tree. `edit` and `unsend` find your bubble and the menu items by pixels and press the real mouse for about two seconds. They are tuned for the default light theme at 100% display scale. Before typing, `edit` checks that the input box holds exactly the original text; both re-read the room to confirm the result.
+- KakaoTalk offers edit and delete only in the right-click menu, which is not in the accessibility tree. `edit` and `unsend` find your bubble and the menu items by pixels and press the real mouse for about two seconds. They are tuned for the default light theme at 100% display scale. Both first jump to the newest message. Before typing, `edit` checks that the input box holds exactly the original text; before deleting, `unsend` copies the bubble through its own menu and compares the text. Both re-read the room to confirm the result, and stop without clicking further when the screen does not look as expected.
 - "Delete for everyone" is tested against the menu layout, not yet in a chat with another person.
 - A KakaoTalk update that changes window classes or menus will break it.
 

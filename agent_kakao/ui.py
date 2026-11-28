@@ -105,6 +105,30 @@ def last_own_bubble(width, height, bgra, min_x):
     return None
 
 
+def nothing_below(width, height, bgra, bottom, background):
+    """True when every row under a bubble is plain background, so the bubble is the last thing in the chat.
+    A scrolled-up chat has more bubbles below. The rightmost 16 columns hold the scrollbar and are skipped."""
+    selected = (152, 141, 127)  # BGR of the gray band a read's select-all leaves around messages
+
+    def near(px):
+        return any(all(abs(a - b) <= 12 for a, b in zip(px, ref)) for ref in (background, selected))
+    return all(near(pixel(bgra, width, x, y)) for y in range(bottom + 3, height - 2) for x in range(0, width - 16, 2))
+
+
+def button_box(width, height, bgra, left, top, right, bottom):
+    """The bounding box of own-yellow pixels in a region, or None when they do not form one button-sized block."""
+    points = [(x, y) for y in range(top, bottom) for x in range(left, right) if is_own_bubble(*pixel(bgra, width, x, y))]
+    if not points:
+        return None
+    xs, ys = [x for x, _ in points], [y for _, y in points]
+    box = (min(xs), min(ys), max(xs) + 1, max(ys) + 1)
+    w_, h_ = box[2] - box[0], box[3] - box[1]
+    # A button is 40-120 px wide, 20-50 px tall and nearly solid; scattered yellow is not a button.
+    if not (40 <= w_ <= 120 and 20 <= h_ <= 50 and len(points) >= 0.6 * w_ * h_):
+        return None
+    return box
+
+
 def bright(px):
     return min(px) >= 215
 

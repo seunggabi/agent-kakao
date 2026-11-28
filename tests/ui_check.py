@@ -35,4 +35,12 @@ rows = ui.menu_rows(W, H, raw(menu), 20, 130, 10, 150)
 assert [r[2] for r in rows] == [False, False, True, False], rows
 assert ui.menu_box(W, H, raw(menu), 24) == (10, 150)
 assert ui.bright_run(W, raw(menu), 12, 24) == (20, 129)
+px = raw(chat)
+assert ui.nothing_below(W, H, px, 139, BG), "the last bubble has only background below"
+assert not ui.nothing_below(W, H, px, 40, BG), "a bubble higher up has more below"
+
+bar = canvas(WHITE)
+paint(bar, 120, 10, 180, 38, YELLOW)
+assert ui.button_box(W, H, raw(bar), 100, 0, W, 50) == (120, 10, 180, 38)
+assert ui.button_box(W, H, raw(chat), 100, 0, W, H) is None, "two bubbles are not one button"
 print("agent-kakao ui check ok")

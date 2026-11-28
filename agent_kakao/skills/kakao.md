@@ -52,7 +52,7 @@ agent-kakao files --kind image -n 5   # files KakaoTalk saved (photos, documents
 | `clipboard_has_non_text` | an image is on the clipboard | ask the user to clear or paste it first |
 | `files_disabled` / `download_dir_missing` | the user has not turned on `files` or the folder moved | tell the user |
 | `not_own_message` / `not_agent_message` | the last message is not the one agent-kakao sent | stop; never edit or delete other messages |
-| `bubble_not_found` / `menu_not_found` / `menu_unexpected` / `edit_unverified` | the screen did not look as expected; nothing changed | tell the user; do not repeat |
+| `bubble_not_found` / `bubble_not_last` / `bubble_mismatch` / `menu_not_found` / `menu_unexpected` / `edit_unverified` | the screen did not look as expected; nothing changed | tell the user; do not repeat |
 | `unsend_unavailable` | delete for everyone is no longer offered | tell the user; deleting only on this PC is still possible |
 | `kakao_not_running` / `unsupported_platform` | no KakaoTalk for Windows, not logged in, or a UI language it does not know | tell the user |
 | `empty_text` / `invalid_args` / `unknown_skill` | bad input | fix the call |

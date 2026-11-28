@@ -286,7 +286,7 @@ def fake_edit(win):
         assert win.lines[-1].endswith(original)
         win.lines[-1] = win.lines[-1][: -len(original)] + text
 
-    def unsend_last(hwnd, everyone):
+    def unsend_last(hwnd, everyone, expected=None):
         win.lines.pop()
     win.edit_last, win.unsend_last = edit_last, unsend_last
 
@@ -309,4 +309,25 @@ with tempfile.TemporaryDirectory() as tmp:
     b, win, clock, asked = bridge(tmp, {"a": {"title": "방"}})
     fake_edit(win)
     assert code(lambda: b.unsend("a")) == "send_disabled", "edit and delete need the send switches"
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    fake_edit(win)
+    b.send("a", "ok")
+    win.unsend_last = lambda hwnd, everyone, expected=None: win.lines.append("[상대] [10:00] 답장")  # nothing deleted, a reply arrives
+    assert b.unsend("a")["deleted"] == "unknown", "a new reply does not count as a delete"
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    fake_edit(win)
+    b.send("a", "ok")
+    win.lines[-1] = "[나] [11:11] ok"  # same text, typed by hand at another time
+    assert code(lambda: b.unsend("a")) == "not_agent_message", "text alone does not prove agent-kakao sent it"
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    fake_edit(win)
+    b.send("a", "첫")
+    win.send_text = lambda hwnd, text: None
+    assert b.send("a", "안 보임")["sent"] == "unknown"
+    assert code(lambda: b.unsend("a")) == "not_agent_message", "after an unknown send the older message is locked"
 print("agent-kakao edit/unsend check ok")
