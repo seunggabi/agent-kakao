@@ -107,6 +107,34 @@ def todos(messages, when, now=None):
     return found
 
 
+EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+LAUGH_RE = re.compile(r"[ㅋㅎ]{2,}")
+
+
+def style(messages, me):
+    """How I write in a room, from my own messages: length, endings, laughs, emoji, and a few examples.
+    An agent drafting a reply can follow it."""
+    mine = [m["text"] for m in messages if m["sender"] == me and m["text"] not in ("사진", "동영상", "이모티콘")
+            and not m["text"].startswith("파일: ")]
+    if not mine:
+        return {"messages": 0}
+    lengths = sorted(len(t) for t in mine)
+    endings = {}
+    for t in mine:
+        tail = LAUGH_RE.sub("", t.rstrip(" .!?~")).rstrip()[-2:]
+        if tail:
+            endings[tail] = endings.get(tail, 0) + 1
+
+    def share(pred):
+        return round(sum(1 for t in mine if pred(t)) / len(mine), 2)
+    return {"messages": len(mine), "median_length": lengths[len(lengths) // 2], "max_length": lengths[-1],
+            "endings": dict(sorted(endings.items(), key=lambda kv: -kv[1])[:8]),
+            "laugh": share(lambda t: bool(LAUGH_RE.search(t))), "emoji": share(lambda t: bool(EMOJI_RE.search(t))),
+            "question": share(lambda t: "?" in t), "exclaim": share(lambda t: "!" in t), "tilde": share(lambda t: "~" in t),
+            "polite": share(lambda t: t.rstrip(" .!?~ㅋㅎ").endswith(("요", "니다", "세요", "까요"))),
+            "examples": mine[-8:]}
+
+
 def stats(messages, when):
     by_sender, by_date, by_hour, undated = {}, {}, {h: 0 for h in range(24)}, 0
     for m in messages:

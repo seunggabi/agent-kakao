@@ -1610,6 +1610,60 @@ class Bridge:
                 return {"sent": done, "waiting": out["waiting"], "locked": out["locked"]}
             self.sleep(max(10, interval))
 
+    def style(self, alias):
+        """My writing style in a room, learned from my own messages in its log."""
+        from . import logs
+        me = self._state()["rooms"].get(alias, {}).get("me")
+        if not me:
+            raise KakaoError("not_own_message", "send one message to this room with agent-kakao first, so it knows your name")
+        name, messages = next(self._logs(alias))
+        return {"room": name, "me": me, **logs.style(messages, me)}
+
+    def autoreply(self, rules, ask_reply, interval=15, duration=None, on_event=None):
+        """Watch rooms and answer messages that match a rule. ask_reply(event) returns the reply text (from a hook);
+        every reply goes through send(), so the room's switches, limits and approval apply.
+
+        A rule: {"room": alias, "keywords": [...], "mention": bool, "every_s": 60, "approve": true}.
+        Mention matches @name for the names in the config's mention_names or my name in that room.
+        """
+        rooms = [r["room"] for r in rules]
+        names = self.config().get("mention_names", [])
+        last_reply = {}
+        replies = []
+
+        def handle(event):
+            rule = next(r for r in rules if r["room"] == event["room"])
+            text = event["message"]["text"]
+            me = self._state()["rooms"].get(event["room"], {}).get("me")
+            mentioned = any(f"@{n}" in text for n in names + ([me] if me else []))
+            hit = [k for k in rule.get("keywords", []) if k and k.casefold() in text.casefold()]
+            if not (hit or (rule.get("mention") and mentioned) or (not rule.get("keywords") and not rule.get("mention"))):
+                return
+            if self.now() - last_reply.get(event["room"], 0) < rule.get("every_s", 60):
+                replies.append({"room": event["room"], "skipped": "too_soon"})
+                return
+            reply = (ask_reply(event) or "").strip()
+            if not reply:
+                replies.append({"room": event["room"], "skipped": "no_reply"})
+                return
+            room = self.room(event["room"])
+            if rule.get("approve", True) and not self.approve(room["title"], f"[auto-reply] {text[:200]}\n->\n{reply}"):
+                replies.append({"room": event["room"], "skipped": "not_approved"})
+                return
+            try:
+                with self.lock():
+                    out = self.send(event["room"], reply, queue=False)
+            except KakaoError as e:
+                out = {"error": e.code}
+            last_reply[event["room"]] = self.now()
+            result = {"room": event["room"], "to": text[:200], "reply": reply, **out}
+            replies.append(result)
+            if on_event:
+                on_event({"event": "auto_reply", **result})
+
+        self.watch(rooms, (), interval, duration, handle)
+        return {"replies": replies}
+
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
