@@ -56,6 +56,8 @@ Both options work. The backend starts on `ctypes` so the package stays stdlib-on
   - Set `argtypes` and `restype` on every function. The default `int` return truncates pointers on arm64.
   - `kAXErrorNoValue` (-25212) is a normal answer for a missing attribute, not a failure.
   - Every `Copy` or `Create` result must be released.
+- AXValue structs (point, size, rect, range) convert in `ctypes` too. The wrapper is `agent_kakao/backends/ax.py`,
+  tested by `tests/ax_check.py` without needing the Accessibility grant.
 - `pyobjc-framework-ApplicationServices` and `pyobjc-framework-Quartz` 13.1 install from universal2 wheels on Python
   3.11, 3.14 and 3.15, with no source build. They add four packages and about 9 MB. Keep this as a fallback
   (`agent-kakao[macos]`) if AXValue structs or CoreGraphics events become painful in `ctypes`.
@@ -83,8 +85,13 @@ Read with the Accessibility API, no clicks. Names below are what AX reports (`AX
 - The app's localized name is `카카오톡`; the process is `KakaoTalk`. Find it by bundle id, not by name.
 - The main window has `AXIdentifier = "Main Window"`. Its title is `로그인` when signed out and `카카오톡` when
   signed in, so a signed-out app can be told apart without reading anything else.
-- Windows on another Space are not on screen, and window lists built from on-screen windows miss them. Enumerate
-  with the app element's `AXWindows`, not with a screen window list.
+- **Spaces.** While KakaoTalk sits on another Space (for example, the person works in a full-screen app), the app
+  element's `AXWindows` and `AXChildren` list no windows at all. `AXMainWindow` and `AXFocusedWindow` still return
+  the window, and everything inside it reads normally. So a window that is neither main nor focused cannot be found
+  from another Space through public AX calls. The `창` menu has one item per open window; pressing one makes that
+  window the focused one, which is the way to reach it.
+- Closing the main window leaves the app running with no window. `창` → `채팅` (AXPress on the menu item) brings the
+  main window back on the chat tab without activating the app.
 
 ### Main window, signed in
 
@@ -99,7 +106,12 @@ Read with the Accessibility API, no clicks. Names below are what AX reports (`AX
 - The row's description joins these: `<title> [<N>명] <time>[, 알림 끄기][, 핀 설정됨]`, with `오픈채팅, ` in front
   for open chats. So mute and pin state are readable as text, with no pixels. About one row in fifteen had no
   description at all; read the cell's children instead of trusting the row.
-- A row has no press action. Selecting it works (`AXSelected`). The cell offers press and show-menu.
+- A row has no actions. Its `AXSelected` is settable, and so is the table's `AXSelectedRows`. The cell offers only
+  `AXShowMenu`; `AXPress` on it fails with `kAXErrorAttributeUnsupported`. So AX can select a room but not open it:
+  opening takes Return on the selected row or a double click. Whether Return opens it is unverified.
+- Most main-window buttons (`friends`, `chatrooms`, `more`, `알림`, `설정`, `채팅방 추가`, `검색`) expose **no** AX
+  actions. They are custom views that only take mouse clicks. Use the `창` menu items instead where one exists.
+- A second scroll area holds an `AXList`. It is probably the filter chips; unconfirmed.
 - Calling show-menu on a cell did not return within 5 s, and the app answered no AX calls for a few seconds after.
   Whether a menu opened is unverified. Expect `AXShowMenu` to block while a menu is open: call it with a short
   messaging timeout and read the menu from a second call.
@@ -119,6 +131,10 @@ Items are pressable by title:
 ## Still to inspect
 
 In 나와의 채팅 only. Ask before sending anything.
+
+`python -m agent_kakao.backends.macos_probe` prints the tree of every KakaoTalk window with all text replaced by
+shapes (`[text len=12 lines=1]`), so its output can be shared. It never clicks, types or touches the clipboard.
+With `--menus` it also prints menu-bar titles as they are; read that output before sharing it.
 
 - [ ] How a chat window appears in the AX tree, its title, and how a row opens one (Return on the selected row,
       or a double click).

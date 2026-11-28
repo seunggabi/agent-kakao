@@ -29,6 +29,7 @@ jobs:
       - run: python tests/logs_check.py
       - run: python tests/modules_check.py
       - run: python tests/docs_check.py
+      - run: python tests/ax_check.py
       - name: non-editable install ships every subpackage
         shell: bash
         run: |
