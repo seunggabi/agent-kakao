@@ -995,7 +995,7 @@ class Win32:
             width, _, px = scr.grab(m.left, m.top + self.CHIP_Y, m.right, m.top + self.CHIP_Y + 1)
             # A selected chip is near-black; its left padding shows it whatever the label and badge look like.
             if any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 3, left + 12)):
-                return
+                return left, right  # where the chip was, for checks that follow
         raise KakaoError("chips_not_found", "the filter chip did not turn on")
 
     def channel_rooms(self, limit=5):
@@ -1054,9 +1054,9 @@ class Win32:
         chip_set = False
         reset = None
         try:
-            self._select_chip(main, lambda n: 1)  # 안읽음 is the second chip, after 전체
+            bounds = self._select_chip(main, lambda n: 1)  # 안읽음 is the second chip, after 전체
             chip_set = True
-            self._prove_unread_filter(main)
+            self._prove_unread_filter(main, bounds)
             lst_handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
             client = w.RECT()
             self.u.GetClientRect(lst_handle, ctypes.byref(client))
@@ -1112,18 +1112,15 @@ class Win32:
             scr.move(*cursor)
         return {"rooms": rooms, "channels": channels, "other_rows": others, "unnamed": unnamed, "filter_reset": reset}
 
-    def _prove_unread_filter(self, main):
+    def _prove_unread_filter(self, main, bounds):
         """The selected chip must carry a count badge (안읽음 shows the unread total); otherwise stop before any row."""
         ui, scr = self._screen()
         if self.u.GetForegroundWindow() != main:
             raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; nothing opened")
         m = self._rect(main)
         width, height, px = scr.grab(m.left, m.top + self.CHIP_Y - 6, m.right, m.top + self.CHIP_Y + 7)
-        chips = ui.chips(width, px, 6)
-        if len(chips) < 2:
-            raise KakaoError("chips_not_found", "filter chips not visible")
-        left = chips[1][0]
-        right = chips[2][0] if len(chips) > 2 else left + 100
+        left, right = bounds  # measured before the click; a selected chip's white label splits it for chips()
+        right = max(right, left + 90)  # the badge sits past the label
         # The count badge is orange-red; its digits are white, so look at several rows of the chip.
         badge = sum(1 for y in range(height) for x in range(left, right)
                     if (lambda b, g, r: r > 200 and 40 < g < 150 and b < 110)(*ui.pixel(px, width, x, y)))
