@@ -129,6 +129,36 @@ def button_box(width, height, bgra, left, top, right, bottom):
     return box
 
 
+def last_bubble(width, height, bgra):
+    """The lowest message bubble of anyone: own yellow on the right, or white on the left."""
+    def kind(px):
+        if is_own_bubble(*px):
+            return "own"
+        if min(px) >= 250:
+            return "other"
+        return None
+
+    def row_span(y):
+        found = {}
+        for x in range(0, width - 16):
+            k = kind(pixel(bgra, width, x, y))
+            if k:
+                found.setdefault(k, []).append(x)
+        spans = {k: (xs[0], xs[-1]) for k, xs in found.items() if len(xs) >= 20}
+        return next(iter(spans.items()), None)
+
+    bottom = None
+    for y in range(height - 1, -1, -1):
+        span = row_span(y)
+        if span and bottom is None:
+            bottom, which, (left, right) = y, span[0], span[1]
+        elif span and span[0] == which:
+            left, right = min(left, span[1][0]), max(right, span[1][1])
+        elif bottom is not None:
+            return left, y + 1, right, bottom
+    return None
+
+
 def bright(px):
     return min(px) >= 215
 

@@ -129,6 +129,16 @@ def overview(messages, keywords=()):
             "last": messages[-1] if messages else None}
 
 
+def truncated(text):
+    """KakaoTalk copies about 500 characters of a long message and ends it with "..."."""
+    return len(text) >= 490 and text.endswith("...")
+
+
+def same_text(shown, full):
+    """Whether a copied message is this text, allowing for KakaoTalk's cut of long messages."""
+    return shown == full or (truncated(shown) and full.startswith(shown[:-3].rstrip()))
+
+
 def new_since(saved, current):
     """Return messages after the saved tail. A copy can start earlier or later than saved, and short messages repeat."""
     if current[:len(saved)] == saved:
@@ -656,6 +666,69 @@ class Win32:
             if previous_window and previous_window != hwnd:
                 self.u.SetForegroundWindow(previous_window)
 
+    def open_full(self, hwnd):
+        """Open the lowest bubble's "view all" (전체보기) strip, copy the viewer's text, close the viewer."""
+        ui, scr = self._screen()
+        if not self._focus(hwnd, self._child(hwnd, EDIT_CLASS)):
+            raise KakaoError("focus_failed", "could not bring the chat window forward")
+        control = self._child(hwnd, LIST_CLASS)
+        self.u.PostMessageW(control, self.WM_KEYDOWN, 0x23, 1)
+        time.sleep(0.05)
+        self.u.PostMessageW(control, self.WM_KEYUP, 0x23, 1 | 0xC0000000)
+        time.sleep(0.6)
+        lst = self._rect(control)
+        width, height, px = scr.grab(lst.left, lst.top, lst.right, lst.bottom)
+        box = ui.last_bubble(width, height, px)
+        if not box:
+            raise KakaoError("bubble_not_found", "no message bubble at the bottom of the chat")
+        left, top, right, bottom = box
+        before = {h for hs in self.chat_windows().values() for h in hs} | set(self._viewers())
+        cursor = scr.cursor()
+        try:
+            if self.u.GetForegroundWindow() != hwnd:
+                raise KakaoError("focus_failed", "the chat window lost the foreground; no click was made")
+            scr.click(lst.left + left + 30, lst.top + bottom - 12)  # the strip sits at the bubble's bottom edge
+            viewer = None
+            for _ in range(30):
+                time.sleep(0.1)
+                viewer = next((v for v in self._viewers() if v not in before), None)
+                if viewer:
+                    break
+        finally:
+            scr.move(*cursor)
+        if not viewer:
+            raise KakaoError("viewer_not_found", "the full-text viewer did not open")
+        try:
+            body = next(k for k in self._children(viewer) if self._text(self.u.GetClassNameW, k) == "EVA_ChildWindow_Dblclk")
+            self._guard_clipboard()
+            previous = self._get_clip()
+            self._set_clip(None)
+            try:
+                self._post_ctrl(body, ord("A"))
+                self._post_ctrl(body, ord("C"))
+                for _ in range(20):
+                    time.sleep(0.05)
+                    if text := self._get_clip():
+                        return text.replace("\r\n", "\n")
+                raise KakaoError("empty_transcript", "the viewer copy came back empty")
+            finally:
+                self._set_clip(previous)
+        finally:
+            self.close_window(viewer)
+
+    def _viewers(self):
+        """Open message viewers: KakaoTalk windows of the chat class without an input box."""
+        found = []
+
+        def collect(hwnd, _):
+            if self.u.IsWindowVisible(hwnd) and self._text(self.u.GetClassNameW, hwnd) == CHAT_CLASS:
+                classes = {self._text(self.u.GetClassNameW, h) for h in self._children(hwnd)}
+                if "EVA_ChildWindow_Dblclk" in classes and EDIT_CLASS not in classes:
+                    found.append(hwnd)
+            return True
+        self.u.EnumWindows(self.enum_proc(collect), 0)
+        return found
+
     def _copy_bubble(self, hwnd, rows, i):
         """Use the menu's copy item (two rows above delete) and return what it put on the clipboard."""
         ui, scr = self._screen()
@@ -685,7 +758,7 @@ class Win32:
             rows = self._open_bubble_menu(hwnd)
             copied = self._copy_bubble(hwnd, rows, self._menu_delete_index(hwnd, rows))
             norm = "\n".join(line.strip() for line in (copied or "").replace("\r\n", "\n").split("\n")).strip()
-            if norm != expected:
+            if not same_text(expected, norm):
                 raise KakaoError("bubble_mismatch", "the bubble on screen is not the message to delete; nothing deleted")
             rows = self._open_bubble_menu(hwnd)
             left, top, right, bottom, _ = rows[self._menu_delete_index(hwnd, rows)]
@@ -934,7 +1007,7 @@ class Bridge:
                 fresh = self.sync(alias)
             except KakaoError:
                 continue  # Enter was pressed; never turn a read hiccup into a retryable error.
-            mine = [m for m in fresh if m["text"] == text and me in (None, m["sender"])]
+            mine = [m for m in fresh if same_text(m["text"], text) and me in (None, m["sender"])]
             if mine:
                 room_state["me"] = mine[-1]["sender"]
                 room_state["last_sent_msg"] = self._fingerprint(mine[-1])  # edit and unsend only touch this message
@@ -1010,7 +1083,7 @@ class Bridge:
         if len(text) > limit:
             raise KakaoError("too_long", f"{len(text)} characters, limit {limit}")
         last = self._last_own(alias, room)
-        if last["text"] == text:
+        if same_text(last["text"], text) and not truncated(last["text"]):
             return {"edited": False, "note": "the message already says this"}
         if self.var(room, "approve"):
             if not self.approve(room["title"], f"[edit] {last['text']}\n->\n{text}"):
@@ -1024,7 +1097,7 @@ class Bridge:
                 self.sync(alias)
             except KakaoError:
                 continue
-            if self.current and self.current[-1]["text"] == text:
+            if self.current and same_text(self.current[-1]["text"], text):
                 self._remember_last(alias, self.current[-1])
                 return {"edited": True, "verified": True, "before": last["text"]}
         return {"edited": "unknown", "verified": False, "note": "could not confirm the edit. Do not retry; check the window"}
@@ -1171,6 +1244,20 @@ class Bridge:
                     if on_event:
                         on_event(event)
         return {"untrusted": True, "rooms": list(seen), "events": events, "errors": errors}
+
+    def full(self, alias):
+        """The full text of the room's last message, opening its viewer when KakaoTalk cut it at about 500 characters."""
+        room = self.room(alias)
+        self.sync(alias)
+        if not self.current:
+            raise KakaoError("empty_transcript", "the room has no messages")
+        last = self.current[-1]
+        if not truncated(last["text"]):
+            return {"untrusted": True, "message": last, "full": False}
+        text = self.win.open_full(self.hwnd(room))
+        if not same_text(last["text"], text):
+            raise KakaoError("bubble_mismatch", "the viewer showed another message; the cut text is in message")
+        return {"untrusted": True, "message": {**last, "text": text}, "full": True, "chars": len(text)}
 
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)

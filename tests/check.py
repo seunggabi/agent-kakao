@@ -398,3 +398,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [e["message"]["text"] for e in r["events"]] == ["회의 3시로 변경"], r
     assert seen == r["events"] and r["events"][0]["keywords"] == ["회의"], "old messages never fire, only keyword hits"
 print("agent-kakao watch check ok")
+
+from agent_kakao.core import same_text, truncated  # noqa: E402
+
+long = "가" * 700
+cut = long[:500] + "..."
+assert truncated(cut) and not truncated("짧은 글...") and same_text(cut, long) and not same_text(cut, "나" * 700)
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": {**ROOM, "max_chars": 2000}})
+    real = win.send_text
+
+    def cutting(hwnd, text):
+        real(hwnd, text)
+        win.lines[-1] = "[나] [10:00] " + text[:500] + "..."
+    win.send_text = cutting
+    assert b.send("a", long)["verified"], "a long send is confirmed by its first 500 characters"
+    win.open_full = lambda hwnd: long
+    r = b.full("a")
+    assert r["full"] and r["message"]["text"] == long
+print("agent-kakao long message check ok")
