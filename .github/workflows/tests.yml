@@ -25,4 +25,5 @@ jobs:
       - run: python tests/cli_check.py
       - run: python tests/ui_check.py
       - run: python tests/logs_check.py
+      - run: python tests/modules_check.py
       - run: python tests/docs_check.py

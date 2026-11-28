@@ -42,7 +42,7 @@ def status(bridge):
         out["kakao_version_tested"] = bool(version) and version.startswith(TESTED_KAKAO)
     except KakaoError as e:
         out["open_windows"], out["windows_error"] = None, e.code
-    state = bridge._state()
+    state = bridge.state()
     out["unconfirmed_sends"] = state.get("unconfirmed", 0)
     test = state.get("selftest")
     if out.get("kakao_version"):
@@ -90,7 +90,7 @@ def doctor(bridge):
             history = False
         check("clipboard_history_off", not history, "chat text passes the clipboard; Windows clipboard history keeps it"
               if history else "")
-    state = bridge._state()
+    state = bridge.state()
     check("no_unconfirmed_sends", not state.get("unconfirmed"), f"{state.get('unconfirmed', 0)} in a row; run reset after checking")
     logs = list(bridge.data.glob("*.jsonl")) if bridge.data.exists() else []
     check("logs", True, f"{len(logs)} rooms logged, {sum(p.stat().st_size for p in logs) // 1024} KB")
@@ -115,7 +115,7 @@ def init(bridge):
         cfg.setdefault("rooms", {})["me"] = {"title": title, "send": True}
     cfg["send_enabled"] = ask("Allow sending at all? (y/n)", "y" if cfg.get("send_enabled") else "n").lower().startswith("y")
     cfg["files"] = ask("Let agents list KakaoTalk's download folder? (y/n)", "y" if cfg.get("files") else "n").lower().startswith("y")
-    bridge._write_config(cfg)
+    bridge.write_config(cfg)
     return {"config": str(bridge.config_path), "rooms": sorted(cfg.get("rooms", {})), "send_enabled": cfg["send_enabled"],
             "next": ["agent-kakao doctor",
                      "npx skills add https://github.com/seunggabi/agent-kakao --skill agent-kakao",
