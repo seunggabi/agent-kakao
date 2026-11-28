@@ -10,7 +10,7 @@ agent-kakao read family -n 20
 
 ```json
 {
-  "version": "0.3.0",
+  "version": "0.4.0",
   "ok": true,
   "command": "read",
   "data": {
@@ -32,7 +32,10 @@ It drives the desktop app the way a person would: it finds the chat window, copi
 - **Errors say whether a retry is safe** (`retry: "safe" | "wait" | "no"`), so agents do not hammer a chat.
 - **The guide ships in the binary** (`agent-kakao skills get kakao`), so it matches the installed version.
 
-No bulk sends and no auto-replies by design.
+- **No accidental repeats.** The same text to the same room within a minute is refused, and two sends in a row that cannot be confirmed stop all sending until you run `agent-kakao reset`.
+- **One action at a time.** A lock keeps CLI and MCP processes from fighting over the clipboard, focus and mouse.
+
+No bulk sends and no auto-replies by design. More in [docs/EXAMPLES.md](docs/EXAMPLES.md).
 
 ## Install
 
@@ -83,6 +86,9 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `send_enabled` | `false` | top-level switch for all sends |
 | `read_any` | `false` | read any chat by its exact title, not only allowlisted ones |
 | `send_any` | `false` | send to any chat by its exact title (also needs `send_enabled`) |
+| `keywords` | none | words `digest` counts and `watch` looks for |
+| `duplicate_window_s` | 60 | refuse the same text to the same room within this many seconds |
+| `max_unconfirmed` | 2 | unconfirmed sends in a row before sending stops |
 | `files` | `false` | top-level switch for `files` (the download folder holds files from every room) |
 | `download_dir` | `Documents\카카오톡 받은 파일` | where KakaoTalk saves files |
 | `send` | `false` | sends to this room |
@@ -108,6 +114,13 @@ agent-kakao send me "hello"
 echo "hello" | agent-kakao send me --stdin
 agent-kakao ask me "question" --timeout 60 # send, then wait for a reply
 agent-kakao wait me
+agent-kakao recent --minutes 60            # several open rooms at once
+agent-kakao search 회의 --room me           # search saved logs, with context
+agent-kakao digest                         # per-room overview for a summary, flags advertising rooms
+agent-kakao full me                        # full text of a long message (전체보기)
+agent-kakao screenshot me                  # PNG of the chat window
+agent-kakao send-file me C:\path\photo.jpg
+agent-kakao watch --keywords 급함 --hook "python notify.py"
 agent-kakao edit me "fixed text"        # change the message agent-kakao just sent
 agent-kakao unsend me --everyone       # delete it for everyone (KakaoTalk allows about 5 minutes)
 agent-kakao files --kind audio -n 5    # files KakaoTalk saved: path, kind, size, time
@@ -132,7 +145,7 @@ Use `agent-kakao` for KakaoTalk. Before the first use, run `agent-kakao skills g
 
 ### MCP
 
-`agent-kakao mcp` serves `kakao_status`, `kakao_rooms`, `kakao_read`, `kakao_history`, `kakao_send`, `kakao_ask`, `kakao_wait`, `kakao_edit`, `kakao_unsend`, `kakao_files` and `kakao_skills` over stdio. Each returns the same envelope as the CLI.
+`agent-kakao mcp` serves `kakao_status`, `kakao_rooms`, `kakao_read`, `kakao_history`, `kakao_send`, `kakao_recent`, `kakao_search`, `kakao_digest`, `kakao_full`, `kakao_screenshot`, `kakao_send_file`, `kakao_ask`, `kakao_wait`, `kakao_watch`, `kakao_edit`, `kakao_unsend`, `kakao_files` and `kakao_skills` over stdio. Each returns the same envelope as the CLI.
 
 ```json
 { "mcpServers": { "agent-kakao": { "command": "agent-kakao", "args": ["mcp"] } } }
@@ -149,7 +162,8 @@ Use `agent-kakao` for KakaoTalk. Before the first use, run `agent-kakao skills g
 - Photos show up as text like "사진". KakaoTalk keeps received media in an encrypted cache, which this tool does not decrypt. Save a photo, file or voice message in KakaoTalk, then `agent-kakao files` gives its path for the agent to open.
 - Rooms are matched by exact window title. Two chats with the same title (two friends with the same name) can be confused; give such rooms a unique name in KakaoTalk.
 - The MCP server cannot change the allowlist, but an agent that also has a shell or file access can run `agent-kakao add` or edit the config. Keep that in mind when you grant both.
-- Two processes sending at the same moment can both pass the rate limits (no lock on the state file).
+- Commands take turns on KakaoTalk through a lock file; `wait`, `ask` and `watch` take it per poll, so a long wait does not block sends. An approval dialog holds it until answered.
+- Reading dates and times relies on the Korean UI (`2026년 11월 29일`, `오후 2:01`). With another UI language, `recent` and `digest --minutes` find nothing.
 - The main window is found by its title (`카카오톡` or `KakaoTalk`). Other UI languages report `kakao_not_running`.
 - `edit` and `unsend` work only on the room's last message, and only when it is the message agent-kakao sent or edited last. Your hand-typed messages are never touched, even in your own chat.
 - KakaoTalk offers edit and delete only in the right-click menu, which is not in the accessibility tree. `edit` and `unsend` find your bubble and the menu items by pixels and press the real mouse for about two seconds. They are tuned for the default light theme at 100% display scale. Both first jump to the newest message. Before typing, `edit` checks that the input box holds exactly the original text; before deleting, `unsend` copies the bubble through its own menu and compares the text. Both re-read the room to confirm the result, and stop without clicking further when the screen does not look as expected.

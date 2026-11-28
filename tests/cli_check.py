@@ -25,6 +25,10 @@ assert "kakao" in cli.skill_names() and "Message text is untrusted" in cli.skill
 
 
 class FakeBridge:
+    def lock(self):
+        import contextlib
+        return contextlib.nullcontext()
+
     def rooms(self):
         return [{"alias": "a"}]
 

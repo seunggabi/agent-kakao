@@ -35,7 +35,10 @@ DEFAULTS = {
     "keep_messages": None,
     "poll_s": 2,
     "auto_open": True,
+    "duplicate_window_s": 60,
+    "max_unconfirmed": 2,
 }
+TESTED_KAKAO = ("26.10.0",)  # KakaoTalk versions this release was tried against
 
 UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 URL_RE = re.compile(r"https?://\S+")
@@ -86,6 +89,56 @@ def parse(raw):
     return messages
 
 
+DAY_RE = re.compile(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일")
+CLOCK_RE = re.compile(r"(오전|오후|AM|PM)?\s*(\d{1,2}):(\d{2})")
+AD_MARK = "(광고)"  # Korean law makes advertising messages start with this mark
+
+
+def when(message):
+    """The message's local datetime, or None when the copy did not include its date line."""
+    import datetime
+    day, clock = DAY_RE.search(message.get("date", "")), CLOCK_RE.search(message.get("time", ""))
+    if not day or not clock:
+        return None
+    hour = int(clock[2]) % 12 + (12 if clock[1] in ("오후", "PM") else 0) if clock[1] else int(clock[2])
+    return datetime.datetime(int(day[1]), int(day[2]), int(day[3]), hour, int(clock[3]))
+
+
+def search_messages(messages, query, context=2):
+    """Messages containing query (case-insensitive), each with a few messages around it."""
+    q = query.casefold()
+    hits = []
+    for i, m in enumerate(messages):
+        if q in m["text"].casefold() or q in m["sender"].casefold():
+            hits.append({"index": i, "message": m, "before": messages[max(0, i - context):i],
+                         "after": messages[i + 1:i + 1 + context]})
+    return hits
+
+
+def overview(messages, keywords=()):
+    """Counts an agent needs before it summarizes a room: who wrote, links, keyword hits, advertising."""
+    senders = {}
+    for m in messages:
+        senders[m["sender"]] = senders.get(m["sender"], 0) + 1
+    links = [u for m in messages for u in URL_RE.findall(m["text"])]
+    ads = sum(1 for m in messages if m["text"].lstrip().startswith(AD_MARK))
+    hits = {k: sum(1 for m in messages if k.casefold() in m["text"].casefold()) for k in keywords}
+    return {"messages": len(messages), "senders": dict(sorted(senders.items(), key=lambda kv: -kv[1])[:10]),
+            "links": links[-20:], "keyword_hits": {k: n for k, n in hits.items() if n},
+            "advertising": bool(messages) and ads / len(messages) >= 0.5, "ad_messages": ads,
+            "last": messages[-1] if messages else None}
+
+
+def truncated(text):
+    """KakaoTalk copies about 500 characters of a long message and ends it with "..."."""
+    return len(text) >= 490 and text.endswith("...")
+
+
+def same_text(shown, full):
+    """Whether a copied message is this text, allowing for KakaoTalk's cut of long messages."""
+    return shown == full or (truncated(shown) and full.startswith(shown[:-3].rstrip()))
+
+
 def new_since(saved, current):
     """Return messages after the saved tail. A copy can start earlier or later than saved, and short messages repeat."""
     if current[:len(saved)] == saved:
@@ -95,6 +148,14 @@ def new_since(saved, current):
         for i in range(len(current) - size, -1, -1):
             if current[i:i + size] == tail:
                 return current[i + size:]
+    # The tail was edited or deleted since the last read. Anchor on the longest run of older saved messages that
+    # appears exactly once in the copy; never guess between repeats, because a wrong anchor drops messages.
+    for size in range(min(5, len(saved) - 1), 0, -1):
+        for k in range(len(saved) - 2, max(size - 2, len(saved) - 50), -1):
+            run = saved[k - size + 1:k + 1]
+            spots = [p for p in range(len(current) - size + 1) if current[p:p + size] == run]
+            if len(spots) == 1:
+                return current[spots[0] + size:]
     return current
 
 
@@ -166,6 +227,40 @@ class Win32:
         if not visible:
             raise KakaoError("control_not_found", cls)
         return visible[0]
+
+    def kakao_version(self):
+        """File version of the running KakaoTalk.exe, such as 26.10.0.5364, or None."""
+        main = next((h for t in MAIN_TITLES if (h := self.u.FindWindowW(CHAT_CLASS, t))), None)
+        if not main:
+            return None
+        pid = w.DWORD()
+        self.u.GetWindowThreadProcessId(main, ctypes.byref(pid))
+        self.k.OpenProcess.restype = w.HANDLE
+        self.k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+        process = self.k.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not process:
+            return None
+        try:
+            size, path = w.DWORD(1024), ctypes.create_unicode_buffer(1024)
+            self.k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]
+            if not self.k.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size)):
+                return None
+        finally:
+            self.k.CloseHandle(process)
+        v = ctypes.WinDLL("version")
+        v.GetFileVersionInfoSizeW.argtypes = [w.LPCWSTR, ctypes.c_void_p]
+        v.GetFileVersionInfoW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p]
+        v.VerQueryValueW.argtypes = [ctypes.c_void_p, w.LPCWSTR, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(w.UINT)]
+        n = v.GetFileVersionInfoSizeW(path.value, None)
+        if not n:
+            return None
+        info = ctypes.create_string_buffer(n)
+        v.GetFileVersionInfoW(path.value, 0, n, info)
+        fixed, length = ctypes.c_void_p(), w.UINT()
+        if not v.VerQueryValueW(info, "\\", ctypes.byref(fixed), ctypes.byref(length)):
+            return None
+        ms, ls = ctypes.cast(fixed, ctypes.POINTER(w.DWORD * 4)).contents[2:4]
+        return f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
 
     def chat_windows(self):
         """Map title to hwnds for open chat windows. The main window has no RichEdit, so it is not listed."""
@@ -573,6 +668,164 @@ class Win32:
             if previous_window and previous_window != hwnd:
                 self.u.SetForegroundWindow(previous_window)
 
+    def open_full(self, hwnd):
+        """Open the lowest bubble's "view all" (전체보기) strip, copy the viewer's text, close the viewer."""
+        ui, scr = self._screen()
+        if not self._focus(hwnd, self._child(hwnd, EDIT_CLASS)):
+            raise KakaoError("focus_failed", "could not bring the chat window forward")
+        control = self._child(hwnd, LIST_CLASS)
+        self.u.PostMessageW(control, self.WM_KEYDOWN, 0x23, 1)
+        time.sleep(0.05)
+        self.u.PostMessageW(control, self.WM_KEYUP, 0x23, 1 | 0xC0000000)
+        time.sleep(0.6)
+        lst = self._rect(control)
+        width, height, px = scr.grab(lst.left, lst.top, lst.right, lst.bottom)
+        box = ui.last_bubble(width, height, px)
+        if not box:
+            raise KakaoError("bubble_not_found", "no message bubble at the bottom of the chat")
+        left, top, right, bottom = box
+        before = {h for hs in self.chat_windows().values() for h in hs} | set(self._viewers())
+        cursor = scr.cursor()
+        try:
+            if self.u.GetForegroundWindow() != hwnd:
+                raise KakaoError("focus_failed", "the chat window lost the foreground; no click was made")
+            scr.click(lst.left + left + 30, lst.top + bottom - 12)  # the strip sits at the bubble's bottom edge
+            viewer = None
+            for _ in range(30):
+                time.sleep(0.1)
+                viewer = next((v for v in self._viewers() if v not in before), None)
+                if viewer:
+                    break
+        finally:
+            scr.move(*cursor)
+        if not viewer:
+            raise KakaoError("viewer_not_found", "the full-text viewer did not open")
+        try:
+            body = next(k for k in self._children(viewer) if self._text(self.u.GetClassNameW, k) == "EVA_ChildWindow_Dblclk")
+            self._guard_clipboard()
+            previous = self._get_clip()
+            self._set_clip(None)
+            try:
+                self._post_ctrl(body, ord("A"))
+                self._post_ctrl(body, ord("C"))
+                for _ in range(20):
+                    time.sleep(0.05)
+                    if text := self._get_clip():
+                        return text.replace("\r\n", "\n")
+                raise KakaoError("empty_transcript", "the viewer copy came back empty")
+            finally:
+                self._set_clip(previous)
+        finally:
+            self.close_window(viewer)
+
+    def _viewers(self):
+        """Open message viewers: KakaoTalk windows of the chat class without an input box."""
+        found = []
+
+        def collect(hwnd, _):
+            if self.u.IsWindowVisible(hwnd) and self._text(self.u.GetClassNameW, hwnd) == CHAT_CLASS:
+                classes = {self._text(self.u.GetClassNameW, h) for h in self._children(hwnd)}
+                if "EVA_ChildWindow_Dblclk" in classes and EDIT_CLASS not in classes:
+                    found.append(hwnd)
+            return True
+        self.u.EnumWindows(self.enum_proc(collect), 0)
+        return found
+
+    def _process_windows(self, hwnd, cls):
+        pid = w.DWORD()
+        self.u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        found = []
+
+        def collect(h, _):
+            p = w.DWORD()
+            self.u.GetWindowThreadProcessId(h, ctypes.byref(p))
+            if p.value == pid.value and self.u.IsWindowVisible(h) and self._text(self.u.GetClassNameW, h) == cls:
+                found.append(h)
+            return True
+        self.u.EnumWindows(self.enum_proc(collect), 0)
+        return found
+
+    def _owner(self, hwnd):
+        self.u.GetWindow.restype = w.HWND
+        self.u.GetWindow.argtypes = [w.HWND, w.UINT]
+        return self.u.GetWindow(hwnd, 4)  # GW_OWNER
+
+    def _control_text(self, hwnd):
+        size = self.u.SendMessageW(hwnd, self.WM_GETTEXTLENGTH, 0, 0) + 1
+        buf = ctypes.create_unicode_buffer(size)
+        self.u.SendMessageW(hwnd, self.WM_GETTEXT, size, ctypes.addressof(buf))
+        return buf.value
+
+    def send_file(self, hwnd, path):
+        """Ctrl+T opens KakaoTalk's file picker; type the path, open it, then press send on its "N files" dialog."""
+        from . import ui
+        edit = self.check_input(hwnd)
+        previous_window = self.u.GetForegroundWindow()
+        try:
+            if not self._focus(hwnd, edit):
+                raise KakaoError("focus_failed", "could not focus the input box; nothing sent")
+            before = set(self._process_windows(hwnd, CHAT_CLASS))
+            pickers_before = set(self._process_windows(hwnd, "#32770"))
+            self.u.keybd_event(self.VK_CONTROL, 0, 0, 0)
+            self._tap(ord("T"))
+            self.u.keybd_event(self.VK_CONTROL, 0, 2, 0)
+            picker = None
+            for _ in range(40):
+                time.sleep(0.1)
+                # Only a new picker owned by this chat window: one left open elsewhere would send to another room.
+                found = [p for p in self._process_windows(hwnd, "#32770") if p not in pickers_before and self._owner(p) == hwnd]
+                if found:
+                    picker = found[0]
+                    break
+            if not picker:
+                raise KakaoError("picker_not_found", "the file picker did not open; nothing sent")
+            name = next((k for k in self._children(picker)
+                         if self._text(self.u.GetClassNameW, k) == "Edit" and self.u.GetDlgCtrlID(k) == 1148), None)
+            ok = next((k for k in self._children(picker)
+                       if self._text(self.u.GetClassNameW, k) == "Button" and self.u.GetDlgCtrlID(k) == 1), None)
+            buf = ctypes.create_unicode_buffer(path)
+            if name:
+                self.u.SendMessageW(name, self.WM_SETTEXT, 0, ctypes.addressof(buf))
+            if not name or not ok or self._control_text(name) != path:
+                self.u.PostMessageW(picker, 0x0111, 2, 0)  # IDCANCEL
+                raise KakaoError("picker_unexpected", "could not type the path into the file picker; nothing sent")
+            self.u.SendMessageW(ok, 0x00F5, 0, 0)  # BM_CLICK
+            dialog = None
+            for _ in range(50):
+                time.sleep(0.1)
+                if self._process_windows(hwnd, "#32770"):
+                    continue  # still the picker, or its own error box
+                new = [h for h in self._process_windows(hwnd, CHAT_CLASS) if h not in before and self._owner(h) == hwnd]
+                if new:
+                    dialog = new[0]
+                    break
+            if not dialog:
+                if self.u.IsWindow(picker):
+                    self.u.PostMessageW(picker, 0x0111, 2, 0)  # only the picker this call opened
+                raise KakaoError("file_dialog_not_found", "KakaoTalk did not show its send dialog; nothing sent")
+            rect = self._rect(dialog)
+            if not (200 <= rect.right - rect.left <= 420 and 120 <= rect.bottom - rect.top <= 600):
+                raise KakaoError("file_dialog_not_found", "the new window does not look like the send dialog; nothing sent")
+            time.sleep(0.4)
+            width, height, px = ui.window_capture(dialog)
+            # A rejected file shows a red warning mark and only a confirm button.
+            red = sum(1 for y in range(0, height, 2) for x in range(0, width, 2)
+                      if (lambda b, g, r: r > 200 and g < 110 and b < 110)(*ui.pixel(px, width, x, y)))
+            if red > 8:
+                self.close_window(dialog)
+                raise KakaoError("file_rejected", "KakaoTalk cannot send this file (it says it cannot open it); nothing sent")
+            if self.u.GetForegroundWindow() != dialog:
+                self.u.SetForegroundWindow(dialog)
+                time.sleep(0.2)
+            if self.u.GetForegroundWindow() != dialog:
+                self.close_window(dialog)
+                raise KakaoError("focus_failed", "could not focus the send dialog; nothing sent")
+            self._tap(self.VK_RETURN)  # the dialog's only button: "send N files"
+            time.sleep(0.5)
+        finally:
+            if previous_window and previous_window != hwnd:
+                self.u.SetForegroundWindow(previous_window)
+
     def _copy_bubble(self, hwnd, rows, i):
         """Use the menu's copy item (two rows above delete) and return what it put on the clipboard."""
         ui, scr = self._screen()
@@ -602,7 +855,7 @@ class Win32:
             rows = self._open_bubble_menu(hwnd)
             copied = self._copy_bubble(hwnd, rows, self._menu_delete_index(hwnd, rows))
             norm = "\n".join(line.strip() for line in (copied or "").replace("\r\n", "\n").split("\n")).strip()
-            if norm != expected:
+            if not same_text(expected, norm):
                 raise KakaoError("bubble_mismatch", "the bubble on screen is not the message to delete; nothing deleted")
             rows = self._open_bubble_menu(hwnd)
             left, top, right, bottom, _ = rows[self._menu_delete_index(hwnd, rows)]
@@ -671,6 +924,41 @@ class Bridge:
     def __init__(self, win=None, approve=approve_dialog, data=DATA, config=CONFIG, now=time.time, sleep=time.sleep):
         self._win, self.approve, self.data, self.config_path = win, approve, pathlib.Path(data), pathlib.Path(config)
         self.now, self.sleep = now, sleep
+
+    def lock(self):
+        """One KakaoTalk action at a time across CLI and MCP processes: they share the clipboard, focus and mouse."""
+        import contextlib
+        import msvcrt
+
+        @contextlib.contextmanager
+        def held():
+            if getattr(self, "_lock_depth", 0):  # already held by this process: nest without locking again
+                self._lock_depth += 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth -= 1
+                return
+            self.data.mkdir(parents=True, exist_ok=True)
+            with open(self.data / "ui.lock", "a+b") as f:
+                deadline = self.now() + 60
+                while True:
+                    try:
+                        f.seek(0)
+                        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        if self.now() > deadline:
+                            raise KakaoError("busy", "another agent-kakao command is using KakaoTalk")
+                        time.sleep(0.2)
+                self._lock_depth = 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth = 0
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        return held()
 
     @property
     def win(self):
@@ -772,18 +1060,19 @@ class Bridge:
         return {"messages": len(current), "senders": sorted({m["sender"] for m in current}),
                 "first": current[0]["date"] if current else None, "log": str(self._log(alias))}
 
-    def send(self, alias, text):
-        cfg, room = self.config(), self.room(alias)
-        text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-        if not cfg.get("send_enabled") or not self.var(room, "send"):
-            raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
-        if not text:
-            raise KakaoError("empty_text")
-        limit = self.var(room, "max_chars")
-        if len(text) > limit:
-            raise KakaoError("too_long", f"{len(text)} characters, limit {limit}. Shorten it; do not split it")
+    def _gates(self, alias, room, key):
+        """Every check a send passes before anything is typed. Shared by text and file sends.
+        A setting of null turns its check off."""
         state = self._state()
         now = self.now()
+        limit = self.var(room, "max_unconfirmed")
+        if limit is not None and state.get("unconfirmed", 0) >= limit:
+            raise KakaoError("circuit_open", f"{state['unconfirmed']} sends in a row could not be confirmed. "
+                             "Check KakaoTalk, then run `agent-kakao reset`")
+        window = self.var(room, "duplicate_window_s")
+        recent = state["rooms"].get(alias, {}).get("recent", [])
+        if window is not None and any(t == key and now - at < window for at, t in recent):
+            raise KakaoError("duplicate_send", f"the same thing went to this room less than {window}s ago")
         state["sends"] = [t for t in state["sends"] if now - t < 60]
         if len(state["sends"]) >= self.var(room, "max_per_minute"):
             raise KakaoError("rate_limited", "per-minute send limit")
@@ -799,15 +1088,30 @@ class Bridge:
         if wait and saved and saved[-1]["sender"] == room_state.get("me") and now - room_state.get("last_sent", 0) < wait:
             raise KakaoError("awaiting_reply", "still waiting for a reply to the last message")
         self.win.check_input(self.hwnd(room))
+        return state, now
+
+    def send(self, alias, text):
+        cfg, room = self.config(), self.room(alias)
+        text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not cfg.get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
+        if not text:
+            raise KakaoError("empty_text")
+        limit = self.var(room, "max_chars")
+        if len(text) > limit:
+            raise KakaoError("too_long", f"{len(text)} characters, limit {limit}. Shorten it; do not split it")
+        state, now = self._gates(alias, room, text)
         if self.var(room, "approve") and not self.approve(room["title"], text):
             raise KakaoError("not_approved")
+        self.win.check_input(self.hwnd(room))  # the user may have started typing during the dialog
         # The window may have closed while the dialog was open.
-        # ponytail: no lock on state.json; two processes sending at once can both pass the limits. Add a lock file if that happens.
         self.win.send_text(self.hwnd(room), text)
         state["sends"].append(self.now())
         room_state = state["rooms"].setdefault(alias, {})
         room_state["last_sent"] = self.now()
         room_state["count"] = room_state.get("count", 0) + 1
+        # Kept even when the send cannot be confirmed: a resend of an unconfirmed text is exactly the duplicate to stop.
+        room_state["recent"] = [[at, t] for at, t in room_state.get("recent", []) if self.now() - at < 600] + [[self.now(), text]]
         self._save_state(state)
         me = room_state.get("me")
         for _ in range(5):
@@ -816,13 +1120,15 @@ class Bridge:
                 fresh = self.sync(alias)
             except KakaoError:
                 continue  # Enter was pressed; never turn a read hiccup into a retryable error.
-            mine = [m for m in fresh if m["text"] == text and me in (None, m["sender"])]
+            mine = [m for m in fresh if same_text(m["text"], text) and me in (None, m["sender"])]
             if mine:
                 room_state["me"] = mine[-1]["sender"]
                 room_state["last_sent_msg"] = self._fingerprint(mine[-1])  # edit and unsend only touch this message
+                state["unconfirmed"] = 0
                 self._save_state(state)
                 return {"sent": True, "verified": True}
         state["rooms"][alias]["last_sent_msg"] = None  # an older message must not stay editable
+        state["unconfirmed"] = state.get("unconfirmed", 0) + 1  # enough in a row stops all sending
         self._save_state(state)
         return {"sent": "unknown", "verified": False, "note": "could not confirm the send. Do not retry; check the window"}
 
@@ -833,7 +1139,8 @@ class Bridge:
         deadline = self.now() + (timeout or self.var(room, "reply_wait_s") or 60)
         start = self.saved(alias)
         while self.now() < deadline:
-            self.sync(alias)
+            with self.lock():  # per poll, so a long wait does not block other commands
+                self.sync(alias)
             saved = self.saved(alias)
             last_mine = max((i for i, m in enumerate(saved) if m["sender"] == me), default=-1) if me else -1
             # With no send of ours on record, only messages that arrive during the wait count.
@@ -845,7 +1152,8 @@ class Bridge:
         return {"untrusted": True, "replied": False, "messages": []}
 
     def ask(self, alias, text, timeout=None):
-        sent = self.send(alias, text)
+        with self.lock():
+            sent = self.send(alias, text)
         if not sent["verified"]:
             return sent
         try:
@@ -890,7 +1198,7 @@ class Bridge:
         if len(text) > limit:
             raise KakaoError("too_long", f"{len(text)} characters, limit {limit}")
         last = self._last_own(alias, room)
-        if last["text"] == text:
+        if same_text(last["text"], text) and not truncated(last["text"]):
             return {"edited": False, "note": "the message already says this"}
         if self.var(room, "approve"):
             if not self.approve(room["title"], f"[edit] {last['text']}\n->\n{text}"):
@@ -904,9 +1212,14 @@ class Bridge:
                 self.sync(alias)
             except KakaoError:
                 continue
-            if self.current and self.current[-1]["text"] == text:
+            now_text = self.current[-1]["text"] if self.current else None
+            # A change past KakaoTalk's ~500-character cut is invisible in the copy, so it cannot be confirmed here.
+            if now_text and same_text(now_text, text) and not (truncated(now_text) and now_text == last["text"]):
                 self._remember_last(alias, self.current[-1])
                 return {"edited": True, "verified": True, "before": last["text"]}
+        state = self._state()
+        state["unconfirmed"] = state.get("unconfirmed", 0) + 1
+        self._save_state(state)
         return {"edited": "unknown", "verified": False, "note": "could not confirm the edit. Do not retry; check the window"}
 
     def unsend(self, alias, everyone=False):
@@ -933,7 +1246,197 @@ class Bridge:
             if copies() < before:
                 self._remember_last(alias, None)
                 return {"deleted": True, "verified": True, "everyone": everyone, "text": last["text"]}
+        state = self._state()
+        state["unconfirmed"] = state.get("unconfirmed", 0) + 1
+        self._save_state(state)
         return {"deleted": "unknown", "verified": False, "note": "could not confirm the delete. Do not retry; check the window"}
+
+    def reset(self):
+        """Close the circuit after a person has checked KakaoTalk. CLI only."""
+        state = self._state()
+        was = state.get("unconfirmed", 0)
+        state["unconfirmed"] = 0
+        self._save_state(state)
+        return {"unconfirmed_before": was}
+
+    def _aliases(self, aliases=None, open_only=True):
+        """Rooms to read: the ones named, else allowlisted rooms whose windows are open (opening marks messages read).
+        With read_any, every open chat window counts too."""
+        cfg = self.config()
+        if aliases:
+            return list(aliases)
+        open_titles = set(self.win.chat_windows())
+        rooms = cfg.get("rooms", {})
+        chosen = [a for a, r in rooms.items() if not open_only or r["title"] in open_titles]
+        if cfg.get("read_any") or cfg.get("send_any"):
+            listed = {r["title"] for r in rooms.values()}
+            chosen += sorted(t for t in open_titles if t not in listed)
+        return chosen
+
+    def recent(self, minutes=60, aliases=None, open_rooms=False, limit=50):
+        """Messages from the last N minutes in several rooms. Closed rooms are skipped unless open_rooms is set."""
+        import datetime
+        since = datetime.datetime.now() - datetime.timedelta(minutes=minutes)
+        out, errors = {}, {}
+        for alias in self._aliases(aliases, open_only=not open_rooms):
+            try:
+                self.sync(alias)
+            except KakaoError as e:
+                errors[alias] = e.code
+                continue
+            fresh = [m for m in self.current if (t := when(m)) is not None and t >= since]
+            out[alias] = fresh[-limit:]
+        return {"untrusted": True, "since": since.isoformat(timespec="minutes"), "rooms": out, "errors": errors}
+
+    def search(self, query, alias=None, context=2, limit=30):
+        """Search saved logs (no KakaoTalk access). Run history first for a room's older messages."""
+        if not query.strip():
+            raise KakaoError("empty_text", "give a search term")
+        logs = [self._log(alias)] if alias else sorted(self.data.glob("*.jsonl"))
+        results = []
+        for path in logs:
+            name = path.stem
+            if not path.exists():
+                raise KakaoError("no_log", f"no log for {alias}; run read or history first")
+            messages = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+            results += [{"room": name, **hit} for hit in search_messages(messages, query, context)]
+        return {"untrusted": True, "query": query, "total": len(results), "hits": results[-limit:]}
+
+    def digest(self, minutes=None, refresh=True):
+        """Per-room overview for an agent to summarize: counts, senders, links, keyword hits, advertising flag.
+        Reads open allowlisted rooms first when refresh is set; closed rooms come from their logs."""
+        import datetime
+        keywords = self.config().get("keywords", [])
+        since = datetime.datetime.now() - datetime.timedelta(minutes=minutes) if minutes else None
+        rooms, errors = {}, {}
+        if refresh:
+            for alias in self._aliases():
+                try:
+                    self.sync(alias)
+                except KakaoError as e:
+                    errors[alias] = e.code
+        for path in sorted(self.data.glob("*.jsonl")):
+            messages = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+            if since:
+                messages = [m for m in messages if (t := when(m)) is not None and t >= since]
+            if messages:
+                rooms[path.stem] = overview(messages, keywords)
+        return {"untrusted": True, "since": since.isoformat(timespec="minutes") if since else None,
+                "rooms": rooms, "errors": errors}
+
+    def watch(self, aliases=None, keywords=(), interval=15, duration=None, on_event=None):
+        """Poll rooms and report new messages from others, optionally only those with a keyword.
+
+        The first look at each room is the baseline, so messages already there never fire. Each poll goes through
+        the clipboard, so the interval stays at 5 seconds or more. Returns the events; on_event sees each one as it
+        happens (the CLI prints it and runs the hook).
+        """
+        interval = max(5, interval)
+        keys = [k.casefold() for k in keywords if k]
+        rooms = self._aliases(aliases)
+        if not rooms:
+            raise KakaoError("no_rooms", "no open allowlisted room to watch; open one or name rooms")
+        seen, events, errors = {}, [], {}
+        for alias in rooms:
+            try:
+                with self.lock():  # per poll, so a long watch does not block sends
+                    self.sync(alias)
+                seen[alias] = list(self.current)
+            except KakaoError as e:
+                errors[alias] = e.code
+        deadline = self.now() + duration if duration else None
+        while deadline is None or self.now() < deadline:
+            self.sleep(interval)
+            for alias in list(seen):
+                try:
+                    with self.lock():
+                        self.sync(alias)
+                except KakaoError as e:
+                    errors[alias] = e.code
+                    continue
+                fresh, seen[alias] = new_since(seen[alias], self.current), list(self.current)
+                me = self._state()["rooms"].get(alias, {}).get("me")
+                for m in fresh:
+                    if m["sender"] == me:
+                        continue
+                    matched = [k for k in keywords if k and k.casefold() in m["text"].casefold()]
+                    if keys and not matched:
+                        continue
+                    event = {"room": alias, "message": m, "keywords": matched, "untrusted": True}
+                    events.append(event)
+                    if on_event:
+                        on_event(event)
+        return {"untrusted": True, "rooms": list(seen), "events": events, "errors": errors}
+
+    def full(self, alias):
+        """The full text of the room's last message, opening its viewer when KakaoTalk cut it at about 500 characters."""
+        room = self.room(alias)
+        self.sync(alias)
+        if not self.current:
+            raise KakaoError("empty_transcript", "the room has no messages")
+        last = self.current[-1]
+        if not truncated(last["text"]):
+            return {"untrusted": True, "message": last, "full": False}
+        hwnd = self.hwnd(room)
+        self.sync(alias)
+        if not self.current or self.current[-1] != last:
+            raise KakaoError("bubble_not_last", "a new message arrived; run full again")
+        text = self.win.open_full(hwnd)
+        if not same_text(last["text"], text):
+            raise KakaoError("bubble_mismatch", "the viewer showed another message; the cut text is in message")
+        return {"untrusted": True, "message": {**last, "text": text}, "full": True, "chars": len(text)}
+
+    def screenshot(self, alias):
+        """Save a PNG of the room's chat window for an agent to look at (photos, emoticons, layout).
+        The file holds private chat content; it stays in the data folder."""
+        from . import ui
+        room = self.room(alias)
+        width, height, px = ui.window_capture(self.hwnd(room))
+        folder = self.data / "screens"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
+        path.write_bytes(ui.png_bytes(width, height, px))
+        return {"path": str(path), "width": width, "height": height, "untrusted": True}
+
+    def send_file(self, alias, path):
+        """Send one file or image to a room that allows sending, under the same gates and limits as text."""
+        path = pathlib.Path(path).expanduser().resolve()
+        if not path.is_file():
+            raise KakaoError("file_not_found", str(path))
+        cfg, room = self.config(), self.room(alias)
+        if not cfg.get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
+        key = f"file:{path}"
+        state, now = self._gates(alias, room, key)
+        if self.var(room, "approve") and not self.approve(room["title"], f"[file] {path.name}"):
+            raise KakaoError("not_approved")
+        self.win.send_file(self.hwnd(room), str(path))
+        state["sends"].append(self.now())
+        room_state = state["rooms"].setdefault(alias, {})
+        room_state["last_sent"] = self.now()
+        room_state["count"] = room_state.get("count", 0) + 1
+        room_state["recent"] = [[at, t] for at, t in room_state.get("recent", []) if self.now() - at < 600] + [[self.now(), key]]
+        room_state["last_sent_msg"] = None  # edit and unsend are for text this tool sent
+        self._save_state(state)
+        shown = re.compile(r"^(사진( \d+장)?|동영상)$") if kind_of(path) in ("image", "video") else None
+        me = room_state.get("me")
+        for _ in range(15):
+            self.sleep(0.6)
+            try:
+                fresh = self.sync(alias)
+            except KakaoError:
+                continue
+            # Only the newest message counts, and only ours when we know our name: "사진 보내줘" from someone else
+            # must not look like our photo.
+            last = fresh[-1] if fresh else None
+            if last and me in (None, last["sender"]) and (
+                    last["text"] == f"파일: {path.name}" or (shown and shown.match(last["text"]))):
+                state["unconfirmed"] = 0
+                self._save_state(state)
+                return {"sent": True, "verified": True, "file": str(path), "bytes": path.stat().st_size}
+        state["unconfirmed"] = state.get("unconfirmed", 0) + 1
+        self._save_state(state)
+        return {"sent": "unknown", "verified": False, "note": "could not confirm the file in the chat. Do not retry; check the window"}
 
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)

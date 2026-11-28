@@ -129,6 +129,37 @@ def button_box(width, height, bgra, left, top, right, bottom):
     return box
 
 
+def last_bubble(width, height, bgra):
+    """The lowest message bubble of anyone: own yellow on the right, or white on the left."""
+    def kind(px):
+        if is_own_bubble(*px):
+            return "own"
+        if min(px) >= 250:
+            return "other"
+        return None
+
+    def row_span(y):
+        found = {}
+        for x in range(0, width - 16):
+            k = kind(pixel(bgra, width, x, y))
+            if k:
+                found.setdefault(k, []).append(x)
+        # A bubble is narrower than the list; a light theme would make whole rows "white".
+        spans = {k: (xs[0], xs[-1]) for k, xs in found.items() if len(xs) >= 20 and xs[-1] - xs[0] < 0.8 * width}
+        return next(iter(spans.items()), None)
+
+    bottom = None
+    for y in range(height - 1, -1, -1):
+        span = row_span(y)
+        if span and bottom is None:
+            bottom, which, (left, right) = y, span[0], span[1]
+        elif span and span[0] == which:
+            left, right = min(left, span[1][0]), max(right, span[1][1])
+        elif bottom is not None:
+            return left, y + 1, right, bottom
+    return None
+
+
 def bright(px):
     return min(px) >= 215
 
@@ -205,3 +236,57 @@ def bright_column(height, width, bgra, x, y):
     while bottom < height - 1 and bright(pixel(bgra, width, x, bottom + 1)):
         bottom += 1
     return top, bottom + 1
+
+
+def window_capture(hwnd):
+    """(width, height, BGRA) of a window via PrintWindow, which also works when other windows cover it."""
+    u, g = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    u.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
+    u.GetDC.restype = w.HDC
+    u.GetDC.argtypes = [w.HWND]
+    u.PrintWindow.argtypes = [w.HWND, w.HDC, w.UINT]
+    g.CreateCompatibleDC.restype = w.HDC
+    g.CreateCompatibleBitmap.restype = w.HBITMAP
+    g.CreateCompatibleBitmap.argtypes = [w.HDC, ctypes.c_int, ctypes.c_int]
+    g.SelectObject.restype = w.HGDIOBJ
+    g.SelectObject.argtypes = [w.HDC, w.HGDIOBJ]
+    g.GetDIBits.argtypes = [w.HDC, w.HBITMAP, w.UINT, w.UINT, ctypes.c_void_p, ctypes.c_void_p, w.UINT]
+    g.CreateCompatibleDC.argtypes = [w.HDC]
+    g.DeleteObject.argtypes = [w.HGDIOBJ]
+    g.DeleteDC.argtypes = [w.HDC]
+    u.ReleaseDC.argtypes = [w.HWND, w.HDC]
+    rect = w.RECT()
+    u.GetWindowRect(hwnd, ctypes.byref(rect))
+    width, height = rect.right - rect.left, rect.bottom - rect.top
+    screen = u.GetDC(None)
+    mem = g.CreateCompatibleDC(screen)
+    bmp = g.CreateCompatibleBitmap(screen, width, height)
+    old = g.SelectObject(mem, bmp)
+    try:
+        u.PrintWindow(hwnd, mem, 2)  # PW_RENDERFULLCONTENT
+        info = ctypes.create_string_buffer(struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0) + b"\0" * 16)
+        pixels = ctypes.create_string_buffer(width * height * 4)
+        g.GetDIBits(mem, bmp, 0, height, pixels, info, 0)
+        return width, height, pixels.raw
+    finally:
+        g.SelectObject(mem, old)
+        g.DeleteObject(bmp)
+        g.DeleteDC(mem)
+        u.ReleaseDC(None, screen)
+
+
+def png_bytes(width, height, bgra):
+    """Encode BGRA pixels as an RGB PNG with the standard library."""
+    import zlib
+
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        line = bgra[y * width * 4:(y + 1) * width * 4]
+        for x in range(0, len(line), 4):
+            rows += bytes((line[x + 2], line[x + 1], line[x]))
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b"")

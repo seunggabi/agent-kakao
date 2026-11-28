@@ -331,3 +331,127 @@ with tempfile.TemporaryDirectory() as tmp:
     assert b.send("a", "안 보임")["sent"] == "unknown"
     assert code(lambda: b.unsend("a")) == "not_agent_message", "after an unknown send the older message is locked"
 print("agent-kakao edit/unsend check ok")
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    b.send("a", "같은 글")
+    assert code(lambda: b.send("a", "같은 글")) == "duplicate_send", "the same text twice within a minute"
+    clock.t += 61
+    assert b.send("a", "같은 글")["verified"]
+    win.send_text = lambda hwnd, text: None
+    clock.t += 5
+    assert b.send("a", "확인 안 됨 1")["sent"] == "unknown"
+    clock.t += 5
+    assert code(lambda: b.send("a", "확인 안 됨 1")) == "duplicate_send", "an unconfirmed text is not resent"
+    assert b.send("a", "확인 안 됨 2")["sent"] == "unknown"
+    clock.t += 5
+    assert code(lambda: b.send("a", "다른 글")) == "circuit_open", "two unconfirmed sends stop sending"
+    assert b.reset() == {"unconfirmed_before": 2}
+    with b.lock():
+        pass
+print("agent-kakao safety check ok")
+
+from agent_kakao.core import overview, search_messages, when  # noqa: E402
+
+assert when({"date": "2026년 11월 29일", "time": "오후 2:01"}).hour == 14
+assert when({"date": "2026년 11월 29일", "time": "오전 12:05"}).hour == 0
+assert when({"date": "2026년 11월 29일", "time": "14:03"}).minute == 3
+assert when({"date": "", "time": "14:03"}) is None, "no date line in the copy: unknown"
+log = [{"date": "", "time": "", "sender": s, "text": t} for s, t in
+       [("갑", "안녕"), ("을", "회의 3시 https://a.b/c"), ("갑", "네"), ("을", "(광고) 할인")]]
+hits = search_messages(log, "회의", context=1)
+assert len(hits) == 1 and hits[0]["before"][0]["text"] == "안녕" and hits[0]["after"][0]["text"] == "네"
+o = overview(log, ["회의", "없음"])
+assert o["senders"] == {"갑": 2, "을": 2} and o["links"] == ["https://a.b/c"] and o["keyword_hits"] == {"회의": 1}
+assert o["ad_messages"] == 1 and o["advertising"] is False
+assert overview([{"sender": "채널", "text": "(광고) 세일"}] * 3)["advertising"] is True
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    win.lines = ["2026년 11월 29일 일요일", "[상대] [오후 2:01] 회의 자료"]
+    b.read("a")
+    assert b.search("회의")["total"] == 1 and b.search("회의", alias="a")["hits"][0]["room"] == "a"
+    assert code(lambda: b.search("x", alias="없음")) == "no_log"
+    d = b.digest(refresh=False)
+    assert d["rooms"]["a"]["messages"] == 1
+print("agent-kakao recent/search/digest check ok")
+
+m = [{"text": str(i), "sender": "x"} for i in range(6)]
+edited = m[:5] + [{"text": "5 edited", "sender": "x"}]
+assert new_since(m, edited) == [{"text": "5 edited", "sender": "x"}], "an edited tail adds only the new version"
+assert new_since(m, m[:5]) == [], "a deleted tail adds nothing"
+assert new_since(m, m[:5] + [{"text": "6", "sender": "x"}]) == [{"text": "6", "sender": "x"}]
+print("agent-kakao log cursor check ok")
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    win.lines = ["[상대] [09:00] 예전 회의 공지"]
+    seen = []
+    real_sleep = clock.sleep
+
+    def tick(s):
+        real_sleep(s)
+        if len(win.lines) == 1:
+            win.lines += ["[상대] [09:01] 점심 뭐 먹지", "[상대] [09:02] 회의 3시로 변경"]
+    b.sleep = tick
+    r = b.watch(["a"], ["회의"], interval=5, duration=11, on_event=seen.append)
+    assert [e["message"]["text"] for e in r["events"]] == ["회의 3시로 변경"], r
+    assert seen == r["events"] and r["events"][0]["keywords"] == ["회의"], "old messages never fire, only keyword hits"
+print("agent-kakao watch check ok")
+
+from agent_kakao.core import same_text, truncated  # noqa: E402
+
+long = "가" * 700
+cut = long[:500] + "..."
+assert truncated(cut) and not truncated("짧은 글...") and same_text(cut, long) and not same_text(cut, "나" * 700)
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": {**ROOM, "max_chars": 2000}})
+    real = win.send_text
+
+    def cutting(hwnd, text):
+        real(hwnd, text)
+        win.lines[-1] = "[나] [10:00] " + text[:500] + "..."
+    win.send_text = cutting
+    assert b.send("a", long)["verified"], "a long send is confirmed by its first 500 characters"
+    win.open_full = lambda hwnd: long
+    r = b.full("a")
+    assert r["full"] and r["message"]["text"] == long
+print("agent-kakao long message check ok")
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    pic = pathlib.Path(tmp) / "a.png"
+    pic.write_bytes(b"x")
+    doc = pathlib.Path(tmp) / "보고서.pdf"
+    doc.write_bytes(b"x")
+    win.send_file = lambda hwnd, path: win.lines.append("[나] [10:00] " + ("사진" if path.endswith(".png") else "파일: 보고서.pdf"))
+    assert b.send_file("a", str(pic))["verified"]
+    assert code(lambda: b.send_file("a", str(pic))) == "duplicate_send"
+    clock.t += 5
+    assert b.send_file("a", str(doc))["verified"]
+    assert code(lambda: b.send_file("a", str(doc) + ".없음")) == "file_not_found"
+    win.send_file = lambda hwnd, path: None
+    clock.t += 5
+    pic2 = pathlib.Path(tmp) / "b.png"
+    pic2.write_bytes(b"x")
+    assert b.send_file("a", str(pic2))["sent"] == "unknown"
+print("agent-kakao send-file check ok")
+
+a, k, t, te, hi, k2 = ({"text": x, "sender": "s"} for x in ("a", "ㅋㅋ", "tail", "tail2", "hi", "ㅋㅋ"))
+assert new_since([a, k, t], [a, k, te, hi, k2]) == [te, hi, k2], "an edited tail keeps what came after it"
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    pic = pathlib.Path(tmp) / "c.png"
+    pic.write_bytes(b"x")
+    win.send_file = lambda hwnd, path: win.lines.append("[상대] [10:00] 사진 보내줘")
+    assert b.send_file("a", str(pic))["sent"] == "unknown", "someone else's 사진 message is not our photo"
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": {**ROOM, "max_sends": 1}})
+    b.send("a", "하나")
+    pic = pathlib.Path(tmp) / "d.png"
+    pic.write_bytes(b"x")
+    clock.t += 5
+    assert code(lambda: b.send_file("a", str(pic))) == "max_sends", "files count toward the room limit"
+print("agent-kakao review fixes check ok")

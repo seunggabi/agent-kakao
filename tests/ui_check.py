@@ -44,3 +44,12 @@ paint(bar, 120, 10, 180, 38, YELLOW)
 assert ui.button_box(W, H, raw(bar), 100, 0, W, 50) == (120, 10, 180, 38)
 assert ui.button_box(W, H, raw(chat), 100, 0, W, H) is None, "two bubbles are not one button"
 print("agent-kakao ui check ok")
+
+import struct  # noqa: E402
+import zlib  # noqa: E402
+
+png = ui.png_bytes(2, 1, bytes((0, 0, 255, 255, 255, 0, 0, 255)))  # red, blue
+assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (2, 1)
+idat = png[png.index(b"IDAT") + 4:png.index(b"IEND") - 8]
+assert zlib.decompress(idat) == bytes((0, 255, 0, 0, 0, 0, 255)), "BGRA becomes RGB rows"
+print("agent-kakao png check ok")
