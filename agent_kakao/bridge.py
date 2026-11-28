@@ -1,5 +1,4 @@
-"""The policy layer agents call: allowlist, send limits, approvals, logs and state, on top of Win32."""
-import ctypes
+"""The policy layer agents call: allowlist, send limits, approvals, logs and state, on top of a platform backend."""
 import json
 import os
 import pathlib
@@ -8,7 +7,8 @@ import sys
 import time
 from .errors import KakaoError
 from .messages import URL_RE, new_since, overview, parse, same_text, search_messages, truncated, when
-from .win32 import Win32, approve_dialog
+from . import backends
+from .backends import approve_dialog
 
 
 HOME = pathlib.Path(os.environ.get("AGENT_KAKAO_HOME") or pathlib.Path.home() / ".agent-kakao")
@@ -49,6 +49,7 @@ KINDS = {
 def documents_dir():
     """The Documents folder, following a OneDrive redirect."""
     if sys.platform == "win32":
+        import ctypes
         buf = ctypes.create_unicode_buffer(260)
         if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:
             return pathlib.Path(buf.value)
@@ -68,7 +69,24 @@ class Bridge:
     def lock(self):
         """One KakaoTalk action at a time across CLI and MCP processes: they share the clipboard, focus and mouse."""
         import contextlib
-        import msvcrt
+        if sys.platform == "win32":
+            import msvcrt
+
+            def try_lock(f):
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+
+            def unlock(f):
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            def try_lock(f):
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            def unlock(f):
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
         @contextlib.contextmanager
         def held():
@@ -84,8 +102,7 @@ class Bridge:
                 deadline = self.now() + 60
                 while True:
                     try:
-                        f.seek(0)
-                        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                        try_lock(f)
                         break
                     except OSError:
                         if self.now() > deadline:
@@ -96,17 +113,14 @@ class Bridge:
                     yield
                 finally:
                     self._lock_depth = 0
-                    f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                    unlock(f)
         return held()
 
     @property
     def win(self):
         """Created on first use, so config and skills commands run on any OS."""
         if self._win is None:
-            if sys.platform != "win32":
-                raise KakaoError("unsupported_platform", "KakaoTalk for Windows only")
-            self._win = Win32()
+            self._win = backends.pick()
         return self._win
 
     def config(self):

@@ -15,7 +15,7 @@ keywords = ["kakaotalk", "mcp", "ai-agent", "windows", "automation"]
 agent-kakao = "agent_kakao.cli:main"
 
 [tool.setuptools]
-packages = ["agent_kakao", "agent_kakao.skills"]
+packages = ["agent_kakao", "agent_kakao.backends", "agent_kakao.skills"]
 
 [tool.setuptools.package-data]
 "agent_kakao.skills" = ["*.md"]
