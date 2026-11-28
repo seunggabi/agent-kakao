@@ -942,6 +942,11 @@ class Win32:
         ui, scr = self._screen()
         if confirm and not confirm("room"):
             raise KakaoError("not_approved")
+        saved = None
+        if action == "leave" and self.backup:
+            hwnd = next(iter(self.chat_windows().get(title, [])), None) or self.open_room(title)  # exact title
+            saved = self._save(title, self._capture(hwnd))
+            self.close_window(hwnd, wait=3)
         cursor = scr.cursor()
         edit = None
         try:
@@ -980,7 +985,7 @@ class Win32:
                     time.sleep(0.4)
                 else:
                     self._click_item(groups, layout[action])
-                out = {"room": title, "action": action, "kind": layout["kind"]}
+                out = {"room": title, "action": action, "kind": layout["kind"], **({"backup": saved} if saved else {})}
                 if action == "leave" and auto:
                     out["left"] = self._confirm_in_window(main, before_menu)
                 elif action == "leave":
@@ -1241,6 +1246,7 @@ class Win32:
                 if not opened:
                     break
                 found, hwnd = opened
+                saved = self._save(title, self._capture(hwnd)) if found == title else None
                 self.close_window(hwnd, wait=3)
                 if found != title:
                     continue
@@ -1254,9 +1260,9 @@ class Win32:
                 self._click_item(groups, layout["leave"])
                 if auto:
                     left = self._confirm_in_window(main, before_menu)
-                    return {"room": title, "action": "leave", "kind": "channel", "left": left}
+                    return {"room": title, "action": "leave", "kind": "channel", "left": left, "backup": saved}
                 chip_set = False  # leave the filter as is while KakaoTalk's confirmation is up
-                return {"room": title, "action": "leave", "kind": "channel",
+                return {"room": title, "action": "leave", "kind": "channel", "backup": saved,
                         "note": "KakaoTalk now asks for confirmation; the person at the PC decides there"}
             raise KakaoError("room_not_found", "no channel room with exactly this title near the top of the 채널 filter")
         finally:
@@ -1386,10 +1392,13 @@ class Win32:
                         stopped = "could_not_open"
                         break
                     title, hwnd = opened
-                    try:
-                        messages = parse(self.read_raw(hwnd))
-                    except KakaoError:
-                        messages = []
+                    raw = self._capture(hwnd) if not preview else ""
+                    if preview:
+                        try:
+                            raw = self.read_raw(hwnd)
+                        except KakaoError:
+                            raw = ""
+                    messages = parse(raw) if raw else []
                     self.close_window(hwnd, wait=3)
                     dated = [t for t in (when(m) for m in messages) if t]
                     newest = max(dated) if dated else None
@@ -1412,6 +1421,7 @@ class Win32:
                                         "newest": newest.date().isoformat() if newest else None})
                         k += 1
                         continue
+                    saved = self._save(title, raw)  # before anything is clicked
                     time.sleep(0.8)  # the closed room window fades out over the list; let it finish
                     self._bring(main)
                     self._list_end(main)
@@ -1423,7 +1433,8 @@ class Win32:
                     before = set(self._process_windows(main, CHAT_CLASS))
                     self._click_item(groups, layout["leave"])
                     ok = self._confirm_in_window(main, before)
-                    results.append({"room": title, "left": ok, "newest": newest.date().isoformat() if newest else None})
+                    results.append({"room": title, "left": ok, "newest": newest.date().isoformat() if newest else None,
+                                    "backup": saved})
                     if not ok:
                         break
                     time.sleep(0.4)
@@ -1458,8 +1469,10 @@ class Win32:
                 if not opened:
                     break
                 title, hwnd = opened
+                target = not (title in keep or (wanted is not None and title not in wanted))
+                saved = self._save(title, self._capture(hwnd)) if target else None
                 self.close_window(hwnd, wait=3)
-                if title in keep or (wanted is not None and title not in wanted):
+                if not target:
                     kept.append(title)
                     row += 1
                     continue
@@ -1472,7 +1485,7 @@ class Win32:
                 before = set(self._process_windows(main, CHAT_CLASS))
                 self._click_item(groups, layout["leave"])
                 ok = self._confirm_in_window(main, before)
-                results.append({"room": title, "left": ok})
+                results.append({"room": title, "left": ok, "backup": saved})
                 if not ok:
                     break
                 time.sleep(0.4)  # the list moves up; read the same row again
@@ -1480,7 +1493,20 @@ class Win32:
             restored = self._restore_chip(main, had) if self.u.IsWindowVisible(main) else False
             scr.move(*cursor)
         return {"left": [r["room"] for r in results if r["left"]], "failed": [r for r in results if not r["left"]],
-                "kept": kept, "filter_restored": restored}
+                "backups": [r["backup"] for r in results if r.get("backup")], "kept": kept, "filter_restored": restored}
+
+    backup = None  # set by Bridge: backup(title, raw_text) -> saved path, called right before a room is left
+    full_backup = False  # scroll to the top first, so the whole conversation is saved
+
+    def _capture(self, hwnd):
+        """The room's text for a backup: what is loaded, or everything with full_backup. Empty if it cannot be copied."""
+        try:
+            return self.read_all(hwnd) if self.full_backup else self.read_raw(hwnd)
+        except KakaoError:
+            return ""
+
+    def _save(self, title, raw):
+        return self.backup(title, raw) if self.backup else None
 
     def _open_title_at(self, main, row):
         opened = self._open_row(main, row)
@@ -2439,33 +2465,52 @@ class Bridge:
         return {"untrusted": True, "rooms": rooms,
                 "note": "opening each room marked it read; leave one with `agent-kakao leave \"<title>\"` (asks first)"}
 
-    def leave_channel(self, title, yes=False):
+    def leave_channel(self, title, yes=False, full_backup=False):
         """Leave a channel (business) room by its exact title. Asks a person first unless yes (CLI only)."""
         self._experimental("leave --channel")
         if not self.config().get("send_enabled"):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
 
+        self._arm_backup(full_backup)
+
         def confirm(kind):
             return yes or self.approve(title, "[leave channel room] 이 채널 채팅방에서 나갑니다. 대화 내용이 사라집니다.")
         return self.win.leave_channel(title, confirm, auto=yes)
 
-    def leave_channels(self, only=None, keep=(), limit=30, older_than=None, unknown="stop", preview=False):
+    def _backup_left(self, title, raw):
+        """Save a room's text right before it is left: <data>/left/<title>_<time>.jsonl (parsed) and .txt (as copied)."""
+        folder = self.data / "left"
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = f"{UNSAFE_NAME.sub('_', title).strip(' .') or 'room'}_{time.strftime('%Y%m%d-%H%M%S')}"
+        messages = parse(raw) if raw else []
+        (folder / f"{stem}.txt").write_text(raw or f"(no text could be copied from {title}: card-only channel)\n", "utf-8")
+        (folder / f"{stem}.jsonl").write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages), "utf-8")
+        return str(folder / f"{stem}.jsonl")
+
+    def _arm_backup(self, full):
+        self.win.backup = self._backup_left
+        self.win.full_backup = bool(full)
+
+    def leave_channels(self, only=None, keep=(), limit=30, older_than=None, unknown="stop", preview=False, full_backup=False):
         """Leave many channel rooms in one pass (CLI only, experimental). No dialogs: the caller already chose.
         older_than (days) leaves only rooms whose newest message is older than that, oldest first."""
         import datetime
         self._experimental("leave-channels")
         if not self.config().get("send_enabled"):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
+        self._arm_backup(full_backup)
         if older_than:
             cutoff = datetime.datetime.now() - datetime.timedelta(days=older_than)
             return self.win.leave_old_channels(cutoff, set(keep), max(1, min(limit, 60)), unknown, preview)
         return self.win.leave_channels(set(only) if only else None, set(keep), max(1, min(limit, 60)))
 
-    def leave(self, alias, yes=False):
+    def leave(self, alias, yes=False, full_backup=False):
         """Click leave for a room. Always asks a person first; KakaoTalk then asks them to confirm."""
         room = self.room(alias)
         if not self.config().get("send_enabled") or not self.var(room, "send"):
             raise KakaoError("send_disabled", "leaving needs the room's send switch, like sending")
+
+        self._arm_backup(full_backup)
 
         def confirm(kind):
             return yes or self.approve(room["title"], f"[leave {kind} room] 이 채팅방에서 나갑니다. 되돌릴 수 없습니다.")

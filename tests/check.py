@@ -552,3 +552,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert b.send("a", "네", op_id="x3")["sent"] == "unknown"
     assert b.send_result("x3")["sent"] == "unknown", "an older identical message does not count"
 print("agent-kakao op ledger check ok")
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    path = pathlib.Path(b._backup_left("광고/채널:1", "2026년 11월 29일 일요일\n[채널] [오후 2:00] 쿠폰 드려요"))
+    assert path.parent.name == "left" and "/" not in path.name and ":" not in path.name
+    saved = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+    assert saved[0]["text"] == "쿠폰 드려요" and path.with_suffix(".txt").read_text("utf-8").startswith("2026년")
+    empty = pathlib.Path(b._backup_left("카드형", ""))
+    assert empty.read_text("utf-8") == "" and "card-only" in empty.with_suffix(".txt").read_text("utf-8")
+print("agent-kakao backup check ok")
