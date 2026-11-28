@@ -848,6 +848,120 @@ class Win32:
             if previous_window and previous_window != hwnd:
                 self.u.SetForegroundWindow(previous_window)
 
+    # --- chat list right-click menu: read, mute, pin, hide, leave without opening the room ---
+
+    def _list_menu(self, main, row_y):
+        """Right-click a chat-list row and return (layout, groups in screen coordinates) or raise."""
+        ui, scr = self._screen()
+        lst = self._rect(self._visible_child(main, LIST_CLASS, ROOM_LIST_ID))
+        if self.u.GetForegroundWindow() != main:
+            raise KakaoError("focus_failed", "the KakaoTalk window lost the foreground; no click was made")
+        x, y = lst.left + 120, lst.top + row_y
+        scr.click(x, y, right=True)
+        time.sleep(0.5)
+        area = (x - 10, y - 420, x + 320, y + 420)
+        width, height, px = scr.grab(*area)
+        runs = [(ui.menu_box(width, height, px, c), c) for c in range(10, 20)]
+        found, probe = max(((r, c) for r, c in runs if r), key=lambda rc: rc[0][1] - rc[0][0], default=(None, 0))
+        if not found or found[1] - found[0] < 100:
+            scr.press(0x1B)
+            raise KakaoError("menu_not_found", "the chat list menu did not appear")
+        left, right = ui.bright_run(width, px, found[0] + 3, probe)
+        rows = [(area[0] + left, area[1] + a, area[0] + right, area[1] + b) for a, b, _ in
+                ui.menu_rows(width, height, px, left, right, *found)]
+        groups = ui.menu_groups([(r[1], r) for r in rows])
+        layout = ui.LIST_MENUS.get(tuple(len(g) for g in groups))
+        if not layout:
+            scr.press(0x1B)
+            raise KakaoError("menu_unexpected", f"unknown menu layout {[len(g) for g in groups]}; nothing clicked")
+        return layout, [[r for _, r in g] for g in groups]
+
+    def _click_item(self, groups, at):
+        ui, scr = self._screen()
+        left, top, right, bottom = groups[at[0]][at[1]]
+        scr.click(left + 30, (top + bottom) // 2)
+        time.sleep(0.5)
+
+    def _search_first(self, title):
+        """Focus the main window, search the chat list for title and return (main, search edit)."""
+        main = next((h for t in MAIN_TITLES if (h := self.u.FindWindowW(CHAT_CLASS, t))), None)
+        if not main:
+            raise KakaoError("kakao_not_running")
+        self.u.ShowWindow(main, 9 if self.u.IsIconic(main) else 5)
+        if not self._focus(main, main) and self.u.GetForegroundWindow() != main:
+            self.u.SetForegroundWindow(main)
+            time.sleep(0.3)
+        edit = self._search_edit(main)
+        self._search(edit, title)
+        time.sleep(0.7)
+        return main, edit
+
+    def list_action(self, title, action, confirm=None):
+        """Apply a chat-list menu action to the room whose title matches exactly.
+
+        The target is checked before anything changes: through the rename dialog's text for normal rooms, or by
+        opening the room and reading its window title for channel rooms (which marks them read).
+        confirm(kind) is asked right before an irreversible action and must return True.
+        """
+        ui, scr = self._screen()
+        cursor = scr.cursor()
+        edit = None
+        try:
+            for row in range(MAX_ROWS_TRIED):
+                main, edit = self._search_first(title)
+                row_y = ROW_FIRST_Y + row * ROW_HEIGHT
+                layout, groups = self._list_menu(main, row_y)
+                if layout["kind"] == "chat":
+                    before = set(self._process_windows(main, CHAT_CLASS))
+                    self._click_item(groups, layout["rename"])
+                    dialog = next((h for h in self._process_windows(main, CHAT_CLASS) if h not in before), None)
+                    name_box = next((k for k in self._children(dialog) if self._text(self.u.GetClassNameW, k) == "Edit"),
+                                    None) if dialog else None
+                    name = self._control_text(name_box) if name_box else None
+                    if dialog:
+                        self.close_window(dialog)  # never saved: closing cancels the rename
+                        time.sleep(0.3)
+                else:
+                    scr.press(0x1B)
+                    time.sleep(0.2)
+                    opened = self.open_room(title)  # checks the exact window title
+                    name = self._text(self.u.GetWindowTextW, opened)
+                    self.close_window(opened)
+                    time.sleep(0.3)
+                    main, edit = self._search_first(title)
+                if name != title:
+                    continue  # another row; the search shows partial matches too
+                layout, groups = self._list_menu(main, row_y)
+                if action not in layout:
+                    scr.press(0x1B)
+                    raise KakaoError("not_supported", f"{action} is not in the menu for this {layout['kind']} room")
+                if action == "read":
+                    scr.press(ord("R"))  # the menu's shortcut for mark as read
+                    time.sleep(0.4)
+                    return {"room": title, "action": action, "kind": layout["kind"]}
+                if confirm and not confirm(layout["kind"]):
+                    scr.press(0x1B)
+                    raise KakaoError("not_approved")
+                before = set(self._process_windows(main, CHAT_CLASS))
+                self._click_item(groups, layout[action])
+                if action == "leave":
+                    dialog = next((h for h in self._process_windows(main, CHAT_CLASS) if h not in before), None)
+                    if not dialog:
+                        raise KakaoError("leave_unconfirmed", "no leave confirmation appeared; check KakaoTalk")
+                    self.u.SetForegroundWindow(dialog)
+                    time.sleep(0.2)
+                    if self.u.GetForegroundWindow() != dialog:
+                        self.close_window(dialog)
+                        raise KakaoError("focus_failed", "could not focus the leave confirmation; nothing left")
+                    self._tap(self.VK_RETURN)  # the confirmation's default button is leave
+                    time.sleep(0.8)
+                return {"room": title, "action": action, "kind": layout["kind"]}
+            raise KakaoError("room_not_found", "no chat-list row with exactly this title")
+        finally:
+            if edit and self.u.IsWindow(edit):
+                self._search(edit, "")
+            scr.move(*cursor)
+
     def _copy_bubble(self, hwnd, rows, i):
         """Use the menu's copy item (two rows above delete) and return what it put on the clipboard."""
         ui, scr = self._screen()
@@ -1663,6 +1777,29 @@ class Bridge:
 
         self.watch(rooms, (), interval, duration, handle)
         return {"replies": replies}
+
+    def room_action(self, alias, action):
+        """read, mute (toggle), pin (toggle) or hide a room from the chat list without opening it."""
+        if action not in ("read", "mute", "pin", "hide"):
+            raise KakaoError("invalid_args", "action is read, mute, pin or hide")
+        room = self.room(alias)
+        return {**self.win.list_action(room["title"], action), "note": "mute and pin toggle the current setting"}
+
+    def leave(self, alias):
+        """Leave a room. Always asks a person first, whatever the room's approve setting; then checks it is gone."""
+        room = self.room(alias)
+        if not self.config().get("send_enabled") or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "leaving needs the room's send switch, like sending")
+
+        def confirm(kind):
+            return self.approve(room["title"], f"[leave {kind} room] 이 채팅방에서 나갑니다. 되돌릴 수 없습니다.")
+        out = self.win.list_action(room["title"], "leave", confirm)
+        try:
+            self.win.open_room(room["title"])
+            gone = False
+        except KakaoError as e:
+            gone = e.code == "room_not_found"
+        return {**out, "left": gone, "verified": gone}
 
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)

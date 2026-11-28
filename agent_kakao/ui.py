@@ -160,6 +160,24 @@ def last_bubble(width, height, bgra):
     return None
 
 
+def menu_groups(rows, gap=30):
+    """Split menu rows into the groups separators make: the step between items is ~24px, across a separator ~35px."""
+    groups = []
+    for row in rows:
+        if groups and row[0] - groups[-1][-1][0] <= gap:
+            groups[-1].append(row)
+        else:
+            groups.append([row])
+    return groups
+
+
+# Chat-list right-click menus by group sizes. Positions are (group, item).
+LIST_MENUS = {
+    (1, 2, 3, 2): {"kind": "chat", "rename": (1, 0), "pin": (1, 1), "mute": (2, 0), "read": (2, 1), "hide": (3, 1)},
+    (1, 1, 3, 2): {"kind": "channel", "pin": (1, 0), "mute": (2, 0), "read": (2, 1), "leave": (3, 1)},
+}
+
+
 def bright(px):
     return min(px) >= 215
 

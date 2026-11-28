@@ -53,3 +53,10 @@ assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (
 idat = png[png.index(b"IDAT") + 4:png.index(b"IEND") - 8]
 assert zlib.decompress(idat) == bytes((0, 255, 0, 0, 0, 0, 255)), "BGRA becomes RGB rows"
 print("agent-kakao png check ok")
+
+rows = [(t, t) for t in (412, 447, 471, 506, 530, 554, 589, 613)]
+groups = ui.menu_groups(rows)
+assert [len(g) for g in groups] == [1, 2, 3, 2] and ui.LIST_MENUS[(1, 2, 3, 2)]["read"] == (2, 1)
+channel = [(t, t) for t in (412, 447, 482, 506, 530, 565, 589)]
+assert tuple(len(g) for g in ui.menu_groups(channel)) == (1, 1, 3, 2) and "leave" in ui.LIST_MENUS[(1, 1, 3, 2)]
+print("agent-kakao list menu check ok")

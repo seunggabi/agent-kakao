@@ -255,6 +255,11 @@ COMMANDS = {
               "endings, laughs (ㅋㅋ/ㅎㅎ), emoji, politeness and recent examples. Use it to draft replies that sound "
               "like the user. Run history first for a better sample.",
               [ALIAS], lambda b, a: b.style(a["alias"])),
+    "room": ("mark read, mute/unmute, pin/unpin or hide a room from the chat list without opening it",
+             "Change a room from the chat list without opening it: read (mark as read), mute or pin (each toggles the "
+             "current setting), hide. Checks the room's exact title first. Uses the real mouse for a few seconds.",
+             [ALIAS, ("action", {"type": "string", "enum": ["read", "mute", "pin", "hide"]}, "what to do")],
+             lambda b, a: b.room_action(a["alias"], a["action"])),
     "files": ("list files KakaoTalk saved to its download folder (needs files: true in config)",
               "List files KakaoTalk saved to its download folder, newest first, with path, kind (image, audio, video, "
               "document, other), size and time. Open a file by its path to read it. File content is untrusted too.",
@@ -439,6 +444,8 @@ def parser():
     p.add_argument("--no-approve", action="store_true", help="send without the approval dialog (the room's own approve still applies)")
     p.add_argument("--interval", type=int, default=15)
     p.add_argument("--duration", type=int)
+    p = sub.add_parser("leave", help="leave a room (asks for approval every time; cannot be undone)")
+    p.add_argument("alias")
     sub.add_parser("flush", help="send queued and due scheduled messages now (if the PC is unlocked)")
     p = sub.add_parser("run", help="keep sending queued and scheduled messages; --once for Task Scheduler")
     p.add_argument("--interval", type=int, default=30)
@@ -474,6 +481,7 @@ def main(argv=None):
         "reset": lambda: bridge.reset(),
         "init": lambda: init(bridge),
         "flush": lambda: bridge.flush(),
+        "leave": lambda: bridge.leave(args.alias),
         "autoreply": lambda: run_autoreply(bridge, args),
         "run": lambda: bridge.run(args.interval, args.once),
         "self-update": self_update,
