@@ -1288,19 +1288,96 @@ class Bridge:
             out[alias] = fresh[-limit:]
         return {"untrusted": True, "since": since.isoformat(timespec="minutes"), "rooms": out, "errors": errors}
 
-    def search(self, query, alias=None, context=2, limit=30):
-        """Search saved logs (no KakaoTalk access). Run history first for a room's older messages."""
-        if not query.strip():
-            raise KakaoError("empty_text", "give a search term")
-        logs = [self._log(alias)] if alias else sorted(self.data.glob("*.jsonl"))
-        results = []
-        for path in logs:
-            name = path.stem
+    def _logs(self, alias=None):
+        """(room, messages) for one room's log or every log. No KakaoTalk access."""
+        paths = [self._log(alias)] if alias else sorted(self.data.glob("*.jsonl"))
+        for path in paths:
             if not path.exists():
                 raise KakaoError("no_log", f"no log for {alias}; run read or history first")
-            messages = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
-            results += [{"room": name, **hit} for hit in search_messages(messages, query, context)]
+            yield path.stem, [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+
+    def search(self, query, alias=None, context=2, limit=30, rank=False):
+        """Search saved logs (no KakaoTalk access). Run history first for a room's older messages.
+        rank orders hits by BM25 relevance (words and Korean two-letter pieces) instead of time."""
+        from . import logs
+        if not query.strip():
+            raise KakaoError("empty_text", "give a search term")
+        results = []
+        for name, messages in self._logs(alias):
+            if rank:
+                for score, i in logs.bm25(messages, query):
+                    results.append({"room": name, "score": round(score, 3), "index": i, "message": messages[i],
+                                    "before": messages[max(0, i - context):i], "after": messages[i + 1:i + 1 + context]})
+            else:
+                results += [{"room": name, **hit} for hit in search_messages(messages, query, context)]
+        if rank:
+            results.sort(key=lambda r: -r["score"])
+            return {"untrusted": True, "query": query, "total": len(results), "hits": results[:limit]}
         return {"untrusted": True, "query": query, "total": len(results), "hits": results[-limit:]}
+
+    def missed(self, alias=None, peek=False):
+        """What others wrote since my last message or since the last catch-up, per room.
+        Refreshes open rooms first. Marks the catch-up point unless peek is set."""
+        state = self._state()
+        rooms, errors = {}, {}
+        targets = [alias] if alias else self._aliases()
+        for a in targets:
+            try:
+                self.sync(a)
+            except KakaoError as e:
+                errors[a] = e.code
+        for name, messages in self._logs(alias):
+            room_state = state["rooms"].get(name, {})
+            me = room_state.get("me")
+            start = max((i for i, m in enumerate(messages) if me and m["sender"] == me), default=-1)
+            mark = room_state.get("caught_up")
+            if mark:
+                at = max((i for i, m in enumerate(messages) if [m.get("date"), m.get("time"), m["text"]] == mark), default=-1)
+                start = max(start, at)
+            fresh = [m for m in messages[start + 1:] if m["sender"] != me]
+            if fresh:
+                rooms[name] = {"messages": fresh[-100:], "count": len(fresh), "overview": overview(fresh, self.config().get("keywords", []))}
+            if not peek and messages:
+                last = messages[-1]
+                state["rooms"].setdefault(name, {})["caught_up"] = [last.get("date"), last.get("time"), last["text"]]
+        if not peek:
+            self._save_state(state)
+        return {"untrusted": True, "rooms": rooms, "errors": errors}
+
+    def todos(self, alias=None, days=14):
+        """Promises, deadlines, requests and dated events from the logs of the last N days, oldest first."""
+        import datetime
+        from . import logs
+        start = datetime.date.today() - datetime.timedelta(days=days)
+        found = []
+        for name, messages in self._logs(alias):
+            recent = logs.in_range(messages, when, start=start)
+            found += [{"room": name, **item} for item in logs.todos(recent, when)]
+        found.sort(key=lambda f: f["due"] or "9999")
+        return {"untrusted": True, "since": start.isoformat(), "total": len(found), "items": found[:200]}
+
+    def stats(self, alias=None):
+        from . import logs
+        return {"rooms": {name: logs.stats(messages, when) for name, messages in self._logs(alias)}}
+
+    def export(self, alias, start=None, end=None, fmt="md"):
+        """Write a room's saved log for a date range (YYYY-MM-DD) to a Markdown or JSONL file."""
+        import datetime
+        from . import logs
+
+        def day(value):
+            try:
+                return datetime.date.fromisoformat(value) if value else None
+            except ValueError:
+                raise KakaoError("invalid_args", f"dates look like 2026-11-29, not {value}")
+        first, last = day(start), day(end)
+        name, messages = next(self._logs(alias))
+        picked = logs.in_range(messages, when, first, last)
+        folder = self.data / "exports"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{name}_{start or 'all'}_{end or 'now'}.{'md' if fmt == 'md' else 'jsonl'}"
+        path.write_text(logs.to_markdown(name, picked, when) if fmt == "md" else logs.to_jsonl(picked), "utf-8")
+        return {"path": str(path), "messages": len(picked), "format": fmt}
 
     def digest(self, minutes=None, refresh=True):
         """Per-room overview for an agent to summarize: counts, senders, links, keyword hits, advertising flag.
