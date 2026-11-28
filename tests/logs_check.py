@@ -66,3 +66,10 @@ assert "DTSTART:20261128T150000" in ics and "DTEND:20261128T160000" in ics
 assert "DTSTART;VALUE=DATE:20261203" in ics and "DTEND;VALUE=DATE:20261204" in ics
 assert "SUMMARY:내일 3시\, 보고서\; 제출" in ics, "commas and semicolons are escaped"
 print("agent-kakao ics check ok")
+
+long_item = {"room": "방", "kinds": ["event"], "due": "2026-12-03", "message": M("을", "가" * 120)}
+for line in logs.to_ics([long_item]).split("\r\n"):
+    assert len(line.encode("utf-8")) <= 75, (len(line.encode("utf-8")), line[:20])
+unfolded = logs.to_ics([long_item]).replace("\r\n ", "")
+assert "가" * 60 in unfolded, "folding keeps the text whole"
+print("agent-kakao ics folding check ok")

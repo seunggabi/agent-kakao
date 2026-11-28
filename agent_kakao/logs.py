@@ -154,11 +154,12 @@ def to_ics(items, now=None):
     import hashlib
     now = now or datetime.datetime.now(datetime.timezone.utc)
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//agent-kakao//todos//KO", "CALSCALE:GREGORIAN"]
-    for item in items:
+    for n, item in enumerate(items):
         due, m = item.get("due"), item["message"]
         if not due:
             continue
-        uid = hashlib.sha1(f"{item.get('room')}|{m.get('date')}|{m.get('time')}|{m['text']}".encode("utf-8")).hexdigest()
+        key = f"{item.get('room')}|{m.get('date')}|{m.get('time')}|{m['text']}|{n}"
+        uid = hashlib.sha1(key.encode("utf-8")).hexdigest()
         if "T" in due:
             start = datetime.datetime.fromisoformat(due)
             span = [f"DTSTART:{start:%Y%m%dT%H%M%S}", f"DTEND:{start + datetime.timedelta(hours=1):%Y%m%dT%H%M%S}"]
@@ -171,7 +172,20 @@ def to_ics(items, now=None):
                   "DESCRIPTION:" + _ics_text(f"{item.get('room')} / {m['sender']}: {m['text']}"),
                   f"CATEGORIES:{','.join(item.get('kinds', []))}", "END:VEVENT"]
     lines.append("END:VCALENDAR")
-    return "\r\n".join(lines) + "\r\n"
+    return "".join(_fold(line) + "\r\n" for line in lines)
+
+
+def _fold(line, limit=75):
+    """RFC 5545 folding: at most 75 octets per line, split on UTF-8 character boundaries, continued with a space."""
+    out, current = [], b""
+    for ch in line:
+        piece = ch.encode("utf-8")
+        if len(current) + len(piece) > (limit if not out else limit - 1):
+            out.append(current.decode("utf-8"))
+            current = b""
+        current += piece
+    out.append(current.decode("utf-8"))
+    return "\r\n ".join(out)
 
 
 def stats(messages, when):

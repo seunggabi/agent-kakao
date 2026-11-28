@@ -49,7 +49,8 @@ def status(bridge):
         changed = not test or not test.get("ok") or test.get("version") != out["kakao_version"]
         out["selftest"] = {"last": test, "needed": changed}
         if changed:
-            out["warning"] = "KakaoTalk changed since the last passing selftest; run `agent-kakao selftest <your own chat>`"
+            why = "selftest was never run" if not test else "KakaoTalk changed since the last passing selftest"
+            out["warning"] = f"{why}; a person can run `agent-kakao selftest <your own chat>` (CLI only)"
     return out
 
 
@@ -159,7 +160,7 @@ COMMANDS = {
     "send": ("send one message to a room that allows sending",
              "Send one message to an allowlisted room that allows sending. Send only what the user asked for. "
              "Never repeat a send whose result is sent: \"unknown\" or whose error retry is not safe.",
-             [ALIAS, TEXT, ("--dry-run", {"type": "boolean"}, "show the room, last speaker and last 3 messages; send nothing"),
+             [ALIAS, TEXT, ("--dry-run", {"type": "boolean"}, "show the room, last speaker and last 3 messages; send nothing (it still reads the room, opening it if closed)"),
               ("--op-id", {"type": "string"}, "an id of your choice; the same id never sends twice (see send-result)")],
              lambda b, a: b.send(a["alias"], a["text"], dry_run=bool(a.get("dry_run")), op_id=a.get("op_id"))),
     "send-result": ("what happened to a send with this --op-id (checks the room again if unknown)",

@@ -1050,11 +1050,13 @@ class Win32:
         ui, scr = self._screen()
         main, edit = self._search_first("")
         cursor = scr.cursor()
-        rooms, channels, others = [], 0, 0
+        rooms, channels, others, unnamed = [], 0, 0, 0
         chip_set = False
+        reset = None
         try:
             self._select_chip(main, lambda n: 1)  # 안읽음 is the second chip, after 전체
             chip_set = True
+            self._prove_unread_filter(main)
             lst_handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
             client = w.RECT()
             self.u.GetClientRect(lst_handle, ctypes.byref(client))
@@ -1080,23 +1082,54 @@ class Win32:
                     continue
                 before = set(self._process_windows(main, CHAT_CLASS))
                 self._click_item(groups, layout["rename"])
-                dialog = next((h for h in self._process_windows(main, CHAT_CLASS) if h not in before), None)
-                box = next((k for k in self._children(dialog) if self._text(self.u.GetClassNameW, k) == "Edit"),
-                           None) if dialog else None
+                dialog = None
+                for _ in range(20):
+                    new = [h for h in self._process_windows(main, CHAT_CLASS) if h not in before and self._owner(h) == main]
+                    if new:
+                        dialog = new[0]
+                        break
+                    time.sleep(0.1)
+                if not dialog:
+                    raise KakaoError("dialog_not_found", "the rename dialog did not appear; stopped")
+                r = self._rect(dialog)
+                if not (200 <= r.right - r.left <= 420 and 100 <= r.bottom - r.top <= 400):
+                    raise KakaoError("dialog_not_found", "a window that is not the rename dialog appeared; stopped")
+                box = next((k for k in self._children(dialog) if self._text(self.u.GetClassNameW, k) == "Edit"), None)
                 name = self._control_text(box) if box else None
-                if dialog:
-                    self.close_window(dialog)  # closing cancels the rename
-                    time.sleep(0.3)
+                self.close_window(dialog)  # closing (never Enter) cancels the rename; the text was never changed
+                time.sleep(0.3)
                 if name:
                     rooms.append({"title": name, "row": row})
+                else:
+                    unnamed += 1
         finally:
-            if chip_set and self.u.IsWindowVisible(main) and self.u.GetForegroundWindow() == main:
+            if chip_set:
                 try:
                     self._select_chip(main, lambda n: 0)  # back to 전체
+                    reset = True
                 except KakaoError:
-                    pass
+                    reset = False
             scr.move(*cursor)
-        return {"rooms": rooms, "channels": channels, "other_rows": others}
+        return {"rooms": rooms, "channels": channels, "other_rows": others, "unnamed": unnamed, "filter_reset": reset}
+
+    def _prove_unread_filter(self, main):
+        """The selected chip must carry a count badge (안읽음 shows the unread total); otherwise stop before any row."""
+        ui, scr = self._screen()
+        if self.u.GetForegroundWindow() != main:
+            raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; nothing opened")
+        m = self._rect(main)
+        width, height, px = scr.grab(m.left, m.top + self.CHIP_Y - 6, m.right, m.top + self.CHIP_Y + 7)
+        chips = ui.chips(width, px, 6)
+        if len(chips) < 2:
+            raise KakaoError("chips_not_found", "filter chips not visible")
+        left = chips[1][0]
+        right = chips[2][0] if len(chips) > 2 else left + 100
+        # The count badge is orange-red; its digits are white, so look at several rows of the chip.
+        badge = sum(1 for y in range(height) for x in range(left, right)
+                    if (lambda b, g, r: r > 200 and 40 < g < 150 and b < 110)(*ui.pixel(px, width, x, y)))
+        dark = any(max(ui.pixel(px, width, x, 6)) < 60 for x in range(left + 3, left + 12))
+        if not dark or badge < 3:
+            raise KakaoError("menu_unexpected", "the selected filter does not look like 안읽음; nothing opened")
 
     def _open_row(self, main, row):
         """Double-click a chat-list row and return (title, hwnd) of the window it opened, or None."""
@@ -1445,13 +1478,23 @@ class Bridge:
         if op_id and not dry_run:
             done = self._state().get("ops", {}).get(op_id)
             if done:
+                if done["room"] != alias or done.get("asked") != text.strip():
+                    raise KakaoError("op_id_conflict", "this op_id was used for another room or text")
                 return {"op_id": op_id, "duplicate_op": True, **done["result"]}
-        result = self._send(alias, text, queue, approved, dry_run, op_id)
+        try:
+            result = self._send(alias, text, queue, approved, dry_run, op_id)
+        except KakaoError:
+            if op_id and not dry_run:  # every raise in _send comes before Enter: nothing was sent
+                state = self._state()
+                if state.get("ops", {}).pop(op_id, None) is not None:
+                    self._save_state(state)
+            raise
         if op_id and not dry_run:
             state = self._state()
-            if op_id in state.get("ops", {}):
-                state["ops"][op_id]["result"] = result
-                self._save_state(state)
+            entry = state.setdefault("ops", {}).setdefault(op_id, {"room": alias, "asked": text.strip(), "text": text.strip(),
+                                                                    "at": self.now(), "mine_before": None})
+            entry["result"] = {"sent": "queued", **result} if result.get("queued") else result
+            self._save_state(state)
             result = {"op_id": op_id, **result}
         return result
 
@@ -1464,15 +1507,25 @@ class Bridge:
         if result.get("sent") in ("unknown", "pending"):
             self.sync(op["room"])
             me = self._state()["rooms"].get(op["room"], {}).get("me")
-            seen = any(same_text(m["text"], op["text"]) and me in (None, m["sender"]) for m in self.current[-30:])
+            if not me:
+                return {"op_id": op_id, "room": op["room"], **result, "checked_again": False,
+                        "note": "cannot tell my messages apart yet in this room; check KakaoTalk"}
+            # More copies of the text from me than before the send means it went out; an older identical
+            # message (a short "네") must not count.
+            mine = sum(1 for m in self.current if m["sender"] == me and same_text(m["text"], op["text"]))
+            before = op.get("mine_before")
+            seen = before is not None and mine > before
             result = {**result, "sent": True if seen else "unknown", "checked_again": True, "seen_in_room": seen}
             state = self._state()
             state["ops"][op_id]["result"] = result
+            if seen and state.get("unconfirmed"):
+                state["unconfirmed"] -= 1
             self._save_state(state)
         return {"op_id": op_id, "room": op["room"], **result}
 
     def _send(self, alias, text, queue, approved, dry_run, op_id):
         cfg, room = self.config(), self.room(alias)
+        asked = text.strip()
         text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not cfg.get("send_enabled") or not self.var(room, "send"):
             raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
@@ -1492,7 +1545,10 @@ class Bridge:
                     "last_speaker": last[-1]["sender"] if last else None, "last_messages": last, "untrusted": True,
                     "approve": bool(self.var(room, "approve"))}
         if op_id:
-            state.setdefault("ops", {})[op_id] = {"room": alias, "text": text, "at": now, "result": {"sent": "pending"}}
+            me = state["rooms"].get(alias, {}).get("me")
+            mine = sum(1 for m in (self.current or []) if me and m["sender"] == me and same_text(m["text"], text))
+            state.setdefault("ops", {})[op_id] = {"room": alias, "asked": asked, "text": text, "at": now,
+                                                  "mine_before": mine if me else None, "result": {"sent": "pending"}}
             if len(state["ops"]) > 200:
                 for old in sorted(state["ops"], key=lambda k: state["ops"][k]["at"])[:-200]:
                     del state["ops"][old]
@@ -2197,13 +2253,15 @@ class Bridge:
             return ok
 
         gap = max(self.var(room, "min_interval_s") or 0, 1) + 0.5
-        ok = step("send", lambda: self.send(alias, text, queue=False))
-        ok = ok and step("read", lambda: any(m["text"] == text for m in self.read(alias, 5)["messages"]))
+        signature = self.var(room, "signature")
+        sent_text = f"{text}\n{signature}" if signature else text
+        sent = step("send", lambda: self.send(alias, text, queue=False))
+        ok = sent and step("read", lambda: any(same_text(m["text"], sent_text) for m in self.read(alias, 5)["messages"]))
         if ok:
             self.sleep(gap)
             ok = step("edit", lambda: self.edit(alias, text + " ok"))
-        if ok:
-            ok = step("unsend", lambda: self.unsend(alias))
+        if sent:  # clean up whenever the message is out, even after a failed step
+            ok = step("unsend", lambda: self.unsend(alias)) and ok
         state = self._state()
         state["selftest"] = {"version": version, "ok": ok, "at": datetime.datetime.now().isoformat(timespec="seconds")}
         self._save_state(state)

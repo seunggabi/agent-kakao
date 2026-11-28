@@ -531,3 +531,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r["sent"] is True and r["seen_in_room"], "an unknown send is checked again by reading the room"
     assert code(lambda: b.send_result("없음")) == "not_found"
 print("agent-kakao dry-run/op-id check ok")
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM, "b": ROOM})
+    b.send("a", "처음")
+    clock.t += 5
+    win.draft = True
+    assert code(lambda: b.send("a", "초안 있음", op_id="x1")) == "input_not_empty"
+    win.draft = False
+    assert b.send("a", "초안 있음", op_id="x1")["verified"], "a failure before Enter frees the op_id"
+    assert code(lambda: b.send("b", "다른 글", op_id="x1")) == "op_id_conflict"
+    win.is_locked = True
+    clock.t += 5
+    q = b.send("a", "잠금", op_id="x2")
+    assert q["queued"] and b.send("a", "잠금", op_id="x2")["duplicate_op"], "a queued op is not queued twice"
+    win.is_locked = False
+    win.lines.append("[나] [10:00] 네")
+    win.send_text = lambda hwnd, text: None
+    clock.t += 5
+    assert b.send("a", "네", op_id="x3")["sent"] == "unknown"
+    assert b.send_result("x3")["sent"] == "unknown", "an older identical message does not count"
+print("agent-kakao op ledger check ok")
