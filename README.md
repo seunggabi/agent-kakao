@@ -26,7 +26,7 @@ It drives the desktop app the way a person would: it finds the chat window, copi
 ## Why
 
 - **Allowlist first.** Only rooms you add exist for the agent. Over MCP, the agent cannot add rooms.
-- **Sending is off until you turn it on**, per tool and per room, with per-minute and per-room limits.
+- **Sending is off until you turn it on**, globally and per room, with per-minute and per-room limits.
 - **It never overwrites your draft.** If you are typing in that room, the send stops.
 - **Every send is read back.** If it cannot confirm, it says `sent: "unknown"` and tells the agent not to retry.
 - **Errors say whether a retry is safe** (`retry: "safe" | "wait" | "no"`), so agents do not hammer a chat.
@@ -50,8 +50,8 @@ If `agent-kakao` is not found, add Python's `Scripts` folder to `PATH`, or use `
 Add the rooms the agent may use. The title must match the chat window title exactly.
 
 ```bash
-agent-kakao add me "My Name"              # your own chat, can send
-agent-kakao add family "Family" --read-only
+agent-kakao add me "My Name" --send       # your own chat, may send
+agent-kakao add family "Family"            # read only (the default)
 agent-kakao rooms
 ```
 
@@ -75,7 +75,7 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `approve` | `false` | show a Yes/No dialog on this PC before each send (2-minute timeout) |
 | `max_per_minute` | 10 | sends per minute across rooms |
 | `min_interval_s` | 3 | gap between sends to one room |
-| `max_sends` | none | total sends to a room; texts starting with `./` do not count |
+| `max_sends` | none | total sends to a room |
 | `max_chars` | 1000 | message length |
 | `reply_wait_s` | none | block follow-ups until the other side answers or this many seconds pass |
 | `keep_messages` | all | messages kept in the local log |
@@ -130,6 +130,10 @@ Use `agent-kakao` for KakaoTalk. Before the first use, run `agent-kakao skills g
 - `read` sees what the window has loaded (about 10 messages when it opens). Use `history` for more.
 - Draft detection knows the Korean input placeholders. Other UI languages stop with `input_not_empty`.
 - Photos show up as text like "사진"; their content is not read.
+- Rooms are matched by exact window title. Two chats with the same title (two friends with the same name) can be confused; give such rooms a unique name in KakaoTalk.
+- The MCP server cannot change the allowlist, but an agent that also has a shell or file access can run `agent-kakao add` or edit the config. Keep that in mind when you grant both.
+- Two processes sending at the same moment can both pass the rate limits (no lock on the state file).
+- The main window is found by its title (`카카오톡` or `KakaoTalk`). Other UI languages report `kakao_not_running`.
 - A KakaoTalk update that changes window classes will break it.
 
 ## Terms

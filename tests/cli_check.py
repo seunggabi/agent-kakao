@@ -56,3 +56,34 @@ body = json.loads(replies[3]["result"]["content"][0]["text"])
 assert body["ok"] and body["data"] == [{"alias": "a"}]
 assert "error" in replies[4], "a CLI-only command is not callable over MCP"
 print("agent-kakao cli check ok")
+
+# MCP: bad lines and bad arguments never kill the server
+requests = ["", "not json", "[1, 2]",
+            json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "kakao_read", "arguments": {}}}),
+            json.dumps({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "kakao_read", "arguments": {"alias": "a", "n": "5"}}}),
+            json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "kakao_rooms"}}),
+            json.dumps({"jsonrpc": "2.0", "id": 8, "method": "initialize", "params": {"protocolVersion": "1999-01-01"}})]
+
+
+class Crashy(FakeBridge):
+    def rooms(self):
+        raise ValueError("boom")
+
+
+stdin, stdout = sys.stdin, sys.stdout
+sys.stdin, sys.stdout = io.TextIOWrapper(io.BytesIO("\n".join(requests).encode())), io.TextIOWrapper(io.BytesIO())
+try:
+    out = sys.stdout
+    cli.serve_mcp(Crashy())
+    out.seek(0)
+    lines = [json.loads(x) for x in out.read().splitlines()]
+finally:
+    sys.stdin, sys.stdout = stdin, stdout
+assert [r.get("error", {}).get("code") for r in lines[:2]] == [-32700, -32600], lines[:2]
+by_id = {r["id"]: r for r in lines if r.get("id")}
+for rid, code in ((5, "invalid_args"), (6, "invalid_args"), (7, "internal")):
+    body = json.loads(by_id[rid]["result"]["content"][0]["text"])
+    assert body["error"]["code"] == code and by_id[rid]["result"]["isError"], (rid, body)
+assert by_id[8]["result"]["protocolVersion"] == cli.PROTOCOLS[0]
+assert cli.checked(cli.COMMANDS["ask"][2], {"alias": "a", "text": "t", "timeout": 99999})["timeout"] == cli.MAX_TIMEOUT
+print("agent-kakao mcp robustness check ok")

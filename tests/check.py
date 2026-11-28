@@ -156,8 +156,8 @@ with tempfile.TemporaryDirectory() as tmp:
 with tempfile.TemporaryDirectory() as tmp:
     b, win, clock, asked = bridge(tmp, {"a": {**ROOM, "max_sends": 1}})
     b.send("a", "질문")
-    assert b.send("a", "./status")["verified"], "commands do not use up the room limit"
-    assert code(lambda: b.send("a", "또 질문")) == "max_sends" and len(win.sent) == 2
+    assert code(lambda: b.send("a", "./status")) == "max_sends", "no prefix gets around the room limit"
+    assert len(win.sent) == 1
 
 with tempfile.TemporaryDirectory() as tmp:
     b, win, clock, asked = bridge(tmp, {"a": {**ROOM, "keep_messages": 2}})
@@ -183,8 +183,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
 with tempfile.TemporaryDirectory() as tmp:
     b, win, clock, asked = bridge(tmp, {})
-    assert b.add_room("r", "방", read_only=True)["send"] is False
-    assert b.add_room("s", "방")["send"] is True
+    assert b.add_room("r", "방")["send"] is False, "rooms are read-only unless asked"
+    assert b.add_room("s", "방", send=True)["send"] is True
     assert code(lambda: b.send("nope", "x")) == "room_not_allowed"
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -201,5 +201,46 @@ with tempfile.TemporaryDirectory() as tmp:
     win.title, win.openable = "닫힘", {"방"}
     b.history("a")
     assert win.closed == [1], "a window opened for the load closes again"
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    win.lines = [f"[상대] [09:0{i}] 예전{i}" for i in range(3)]
+    b.read("a")
+    r = b.wait_reply("a", timeout=5)
+    assert r["replied"] is False and r["messages"] == [], "wait with no send of ours does not dump old messages"
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    real_sync = b.sync
+    calls = []
+
+    def flaky(alias):
+        calls.append(1)
+        if len(calls) == 2:  # the first read after Enter fails
+            raise KakaoError("clipboard_busy")
+        return real_sync(alias)
+    b.sync = flaky
+    assert b.send("a", "한 번만")["verified"], "a read error after Enter is not an error"
+    assert win.sent == ["한 번만"]
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    b.wait_reply = lambda alias, timeout=None: (_ for _ in ()).throw(KakaoError("clipboard_busy"))
+    r = b.ask("a", "질문")
+    assert r["verified"] and r["wait_error"] == "clipboard_busy", "ask stays ok after a verified send"
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    assert b.send("a", "줄\r\n바꿈")["verified"] and win.sent == ["줄\n바꿈"], "CRLF is normalized before paste"
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win, clock, asked = bridge(tmp, {"a": ROOM})
+    win.older = ["[상대] [08:00] 과거"]
+    win.lines = ["[상대] [09:01] 최근"]
+    b.history("a")
+    win.older = []
+    b.history("a")
+    assert [m["text"] for m in b.saved("a")] == ["과거", "최근"], "a short load never drops saved history"
 
 print("agent-kakao core check ok")

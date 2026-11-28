@@ -17,7 +17,7 @@ LIST_CLASS = "EVA_VH_ListControl_Dblclk"
 EDIT_CLASS = "RICHEDIT50W"
 # An empty input box returns its hint as text. Another hint or UI language fails closed as input_not_empty.
 INPUT_PLACEHOLDERS = ("", "메시지 입력", "챗봇에게 메시지 입력")
-# ponytail: Korean and English UI titles only; other UI languages fail as kakao_not_running.
+# ponytail: Korean and English UI titles only; other UI languages fail as kakao_not_running. Add titles here.
 MAIN_TITLES = ("카카오톡", "KakaoTalk")
 CHAT_PANEL_ID, SEARCH_EDIT_ID, ROOM_LIST_ID = 1150, 100, 1003
 ROW_FIRST_Y, ROW_HEIGHT, MAX_ROWS_TRIED = 36, 72, 5
@@ -192,7 +192,9 @@ class Win32:
             if not self.u.IsClipboardFormatAvailable(self.CF_UNICODETEXT):
                 return None
             handle = self.u.GetClipboardData(self.CF_UNICODETEXT)
-            pointer = self.k.GlobalLock(handle)
+            pointer = self.k.GlobalLock(handle) if handle else None
+            if not pointer:
+                return None
             try:
                 return ctypes.wstring_at(pointer)
             finally:
@@ -208,6 +210,8 @@ class Win32:
                 return
             data = text.encode("utf-16-le") + b"\0\0"
             handle = self.k.GlobalAlloc(0x0002, len(data))
+            if not handle:
+                raise KakaoError("clipboard_busy", "GlobalAlloc failed")
             ctypes.memmove(self.k.GlobalLock(handle), data, len(data))
             self.k.GlobalUnlock(handle)
             self.u.SetClipboardData(self.CF_UNICODETEXT, handle)
@@ -400,6 +404,7 @@ class Win32:
         edit = self.check_input(hwnd)
         self._guard_clipboard()
         previous_clip, previous_window = self._get_clip(), self.u.GetForegroundWindow()
+        entered = False
         try:
             self._set_clip(text)
             if not self._focus(hwnd, edit):
@@ -414,9 +419,15 @@ class Win32:
                 self.u.SendMessageW(edit, self.WM_SETTEXT, 0, ctypes.addressof(empty))
                 raise KakaoError("paste_mismatch", "the input box did not match the text; Enter was not pressed")
             self._tap(self.VK_RETURN)
+            entered = True
             time.sleep(0.1)
         finally:
-            self._set_clip(previous_clip)
+            try:
+                self._set_clip(previous_clip)
+            except KakaoError:
+                # After Enter the message is out; an error here would invite a duplicate send.
+                if not entered:
+                    raise
             if previous_window and previous_window != hwnd:
                 self.u.SetForegroundWindow(previous_window)
 
@@ -523,6 +534,10 @@ class Bridge:
         was_open = room["title"] in self.win.chat_windows()
         hwnd = self.hwnd(room)
         current = parse(self.win.read_all(hwnd))
+        saved = self.saved(alias)
+        if len(current) < len(saved):
+            # The load stopped short or local history was cleared; keep the log and add only what is new.
+            current = saved + new_since(saved, current)
         keep = self.var(room, "keep_messages")
         self.data.mkdir(parents=True, exist_ok=True)
         self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in (current[-keep:] if keep else current)), "utf-8")
@@ -533,7 +548,7 @@ class Bridge:
 
     def send(self, alias, text):
         cfg, room = self.config(), self.room(alias)
-        text = text.strip()
+        text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not cfg.get("send_enabled") or not self.var(room, "send"):
             raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
         if not text:
@@ -550,8 +565,7 @@ class Bridge:
         if now - room_state.get("last_sent", 0) < self.var(room, "min_interval_s"):
             raise KakaoError("rate_limited", "minimum interval between sends")
         max_sends = self.var(room, "max_sends")
-        counted = not text.startswith("./")
-        if counted and max_sends is not None and room_state.get("count", 0) >= max_sends:
+        if max_sends is not None and room_state.get("count", 0) >= max_sends:
             raise KakaoError("max_sends", f"this room's limit of {max_sends} sends is used up")
         self.sync(alias)
         saved = self.saved(alias)
@@ -562,17 +576,23 @@ class Bridge:
         if self.var(room, "approve") and not self.approve(room["title"], text):
             raise KakaoError("not_approved")
         # The window may have closed while the dialog was open.
+        # ponytail: no lock on state.json; two processes sending at once can both pass the limits. Add a lock file if that happens.
         self.win.send_text(self.hwnd(room), text)
         state["sends"].append(self.now())
         room_state = state["rooms"].setdefault(alias, {})
         room_state["last_sent"] = self.now()
-        room_state["count"] = room_state.get("count", 0) + counted
+        room_state["count"] = room_state.get("count", 0) + 1
         self._save_state(state)
+        me = room_state.get("me")
         for _ in range(5):
             self.sleep(0.4)
-            mine = [m for m in self.sync(alias) if m["text"] == text]
+            try:
+                fresh = self.sync(alias)
+            except KakaoError:
+                continue  # Enter was pressed; never turn a read hiccup into a retryable error.
+            mine = [m for m in fresh if m["text"] == text and me in (None, m["sender"])]
             if mine:
-                state["rooms"][alias]["me"] = mine[-1]["sender"]
+                room_state["me"] = mine[-1]["sender"]
                 self._save_state(state)
                 return {"sent": True, "verified": True}
         return {"sent": "unknown", "verified": False, "note": "could not confirm the send. Do not retry; check the window"}
@@ -582,11 +602,14 @@ class Bridge:
         me = self._state()["rooms"].get(alias, {}).get("me")
         room = self.room(alias)
         deadline = self.now() + (timeout or self.var(room, "reply_wait_s") or 60)
+        start = self.saved(alias)
         while self.now() < deadline:
             self.sync(alias)
             saved = self.saved(alias)
-            last_mine = max((i for i, m in enumerate(saved) if m["sender"] == me), default=-1)
-            replies = saved[last_mine + 1:]
+            last_mine = max((i for i, m in enumerate(saved) if m["sender"] == me), default=-1) if me else -1
+            # With no send of ours on record, only messages that arrive during the wait count.
+            replies = saved[last_mine + 1:] if last_mine >= 0 else new_since(start, saved)
+            replies = [m for m in replies if m["sender"] != me]
             if replies:
                 return {"untrusted": True, "replied": True, "messages": replies}
             self.sleep(self.var(room, "poll_s"))
@@ -594,15 +617,21 @@ class Bridge:
 
     def ask(self, alias, text, timeout=None):
         sent = self.send(alias, text)
-        return {**sent, **self.wait_reply(alias, timeout)} if sent["verified"] else sent
+        if not sent["verified"]:
+            return sent
+        try:
+            return {**sent, **self.wait_reply(alias, timeout)}
+        except KakaoError as e:
+            # The message is out; report the wait failure without making the call look retryable.
+            return {**sent, "untrusted": True, "replied": False, "messages": [], "wait_error": e.code}
 
     def _write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
 
-    def add_room(self, alias, title, read_only=False):
+    def add_room(self, alias, title, send=False):
         cfg = self.config()
-        room = {"title": title, "send": not read_only}
+        room = {"title": title, "send": send}
         cfg.setdefault("rooms", {})[alias] = room
         self._write_config(cfg)
         return room
