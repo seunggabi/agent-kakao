@@ -201,6 +201,10 @@ Neither touches KakaoTalk.
 
 Window classes and the copy format were learned from [Bum-Boo/kakaotalk-local-mcp](https://github.com/Bum-Boo/kakaotalk-local-mcp) (MIT). No code was copied. The CLI shape follows [vercel-labs/agent-desktop](https://github.com/vercel-labs/agent-desktop).
 
+## Star history
+
+[![Star History Chart](https://api.star-history.com/svg?repos=seunggabi/agent-kakao&type=Date)](https://star-history.com/#seunggabi/agent-kakao&Date)
+
 ## License
 
 MIT
