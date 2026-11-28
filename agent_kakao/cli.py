@@ -209,7 +209,7 @@ def checked(args, arguments):
 
 def serve_mcp(bridge):
     """Stdio MCP: one tool per command that has an MCP description, returning the same envelope."""
-    tools = {f"kakao_{n}": (n, d, args) for n, (_, d, args, _) in COMMANDS.items() if d}
+    tools = {f"kakao_{n.replace('-', '_')}": (n, d, args) for n, (_, d, args, _) in COMMANDS.items() if d}
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     def reply(rid, **body):
