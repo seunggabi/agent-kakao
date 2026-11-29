@@ -3,9 +3,10 @@
 Run with KakaoTalk open: python -m agent_kakao.backends.macos_probe [--depth N] [--rows N] [--menus]
 
 Every string goes through redact(): it prints as a shape (class, length, line count) unless it is a generic UI word
-from ALLOW, a safe developer identifier, or a menu title with --menus. Read-only: it never performs an action, sets a
-value, posts an event or touches the clipboard."""
+from ALLOW on a control, a safe developer identifier, or a menu title with --menus. Read-only: it never performs an
+action, sets a value, posts an event or touches the clipboard."""
 import argparse
+import math
 import platform
 import re
 import sys
@@ -19,6 +20,15 @@ TEXT_ATTRS = (("AXTitle", "title"), ("AXValue", "value"), ("AXDescription", "des
               ("AXPlaceholderValue", "placeholder"))
 MENU_ROLES = frozenset({"AXMenuBarItem", "AXMenuItem"})
 ID_FIELDS = frozenset({"AXIdentifier", "AXRole", "AXSubrole"})
+# ALLOW words print raw only in these fields of these roles. Never AXValue, and never on any other role: a static
+# text, text area, cell, row or group carries what people wrote, and a one-word message ("확인", "OK", "사진") is an
+# ALLOW word too. Controls carry labels the app's developers wrote. AXRoleDescription is the exception: the system
+# writes it from the role (스크롤 영역, 그룹, 이미지), so ALLOW words print there on every role.
+ALLOW_FIELDS = frozenset({"AXTitle", "AXDescription", "AXHelp", "AXPlaceholderValue", "AXRoleDescription"})
+CONTROL_ROLES = frozenset({"AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXRadioGroup",
+                           "AXTabGroup", "AXMenuBar", "AXMenuBarItem", "AXMenu", "AXMenuItem", "AXToolbar",
+                           "AXDisclosureTriangle", "AXSlider", "AXIncrementor", "AXScrollBar", "AXValueIndicator",
+                           "AXSplitter", "AXColorWell"})
 MAX_NODES, MAX_SECONDS = 3000, 60.0
 
 # Generic KakaoTalk and macOS UI words, Korean and English. Printed as-is; any other string prints as a shape.
@@ -48,15 +58,81 @@ application splitter browser incrementor
     "search text field", "combo box", "disclosure triangle", "value indicator", "color well", "layout area",
     "layout item", "system dialog", "toggle button", "Enter a message"})
 
+# Developer identifiers (AXIdentifier, AXRole, AXSubrole) print raw only in one of these forms, digit runs as "#":
+# (a) one all-lowercase ASCII word: friends, chatrooms, more, help;
+# (b) a framework shape: _NS:<digits>; NS or AX plus a capitalised name (NSAlternateQuitMenuItem, AXButton);
+#     underscores plus a camelCase name (_NSMenuItemAutoFillIdentifier, _zoomFill:); App_ plus capitalised words
+#     joined by "_" (App_Menu_Edit); a camelCase selector ending in ":" (makeKeyAndOrderFront:); or CamelCase of two
+#     or more capitalised humps with letters and digits only (AutomaticTableColumnIdentifier); the NS/AX and CamelCase
+#     forms may end in .<digits> segments;
+# (c) the explicit list ID_KNOWN.
+# Everything else is a shape: lowercase words joined by "_", "-", ":" or "." (seung_gabi, kim-minsu, user:alice,
+# alice.kim), Name-Name and Name_Name pairs, anything with "@", "/", "+" or spaces. Residual limit, accepted: a name
+# that happens to be a single lowercase word ("alice"), a run of capitalised humps ("HongGilDong") or a camelCase
+# selector ("aliceKim:") still prints.
+ID_FORMS = re.compile(r"""_NS:\d+
+    | (?:NS|AX)[A-Z][A-Za-z0-9]*(?:\.\d+)*
+    | _+[A-Za-z][a-z0-9]*[A-Z][A-Za-z0-9]*:?
+    | App(?:_[A-Z][A-Za-z0-9]*)+
+    | [a-z][a-z0-9]*(?:[A-Z][A-Za-z0-9]*)+:
+    | (?:[A-Z][a-z0-9]+){2,}(?:\.\d+)*
+    | [a-z]+""", re.X | re.A)
+ID_KNOWN = frozenset({"Main Window", "Logo"})
+# Menu titles with --menus: a quoted or bracketed span is usually the current selection or a document name (Finder:
+# "‘Desktop’의 경로 이름을 복사"), so it becomes a shape. A quote or bracket left over after the pairs are taken out
+# (an apostrophe inside a span, an unclosed opener) means the pairing cannot be trusted: the whole title is a shape.
+QUOTED = re.compile(r"‘[^’]*’|“[^”]*”|'[^']*'|\"[^\"]*\"|＂[^＂]*＂|「[^」]*」|『[^』]*』|«[^»]*»|‹[^›]*›"
+                    r"|\([^()]*\)|\[[^\[\]]*\]|<[^<>]*>")
+QUOTE_CHARS = frozenset("‘’“”'\"＂「」『』«»‹›()[]<>")
+# Then every Hangul or Latin word left must be generic menu vocabulary, optionally with a Korean particle, or the
+# title prints as a shape: "홍길동님과 채팅" has no quotes, but 홍길동님 is not a menu word.
+MENU_WORDS = frozenset("""
+카카오톡 KakaoTalk 정보 업데이트 확인 환경설정 설정 숨기기 가리기 다른 기타 앱 모두 보여주기 보기 잠금모드 잠금 모드 로그아웃 종료
+및 윈도우 유지 실행 취소 복귀 오려두기 복사하기 복사 붙여넣기 삭제 전체 선택 해제 찾기 검색 글쓰기 도구 받아쓰기 시작 이모지 기호
+최소화 확대 축소 채우기 중앙 정렬 화면 창 닫기 채팅창 친구 채팅 채팅방 더보기 캘린더 앞으로 뒤로 가져오기 차례대로 세트에서 세트
+제거 도움말 이동 크기 조절 타일 자동 완성 파일 편집 새 새로운 열기 저장 보내기 나가기 알림 끄기 켜기 상단 고정 읽음 처리 모두읽음
+전송 공유 전달 첨부 사진 동영상 이모티콘 프로필 메뉴 최근 사용 순환 진행 서비스 관하여 휴지통 비우기 폴더 탭 이름 변경
+경로 링크 압축 복제 프린트 인쇄 아이콘 목록 계층 갤러리 다음 이전 상위 표시 옵션 사용자화 막대 사이드바 미리보기 상태 문서 다운로드
+홈 라이브러리 컴퓨터 네트워크 응용 프로그램 유틸리티 서버 연결 항목 여기 똑같이 클립보드 즉시 원본 추가
+Spelling and Grammar Speech Services About Settings Preferences Hide Others Show All Quit Undo Redo Cut Copy Paste Delete
+Select Find Edit File View Window Help Minimize Zoom Close Bring to Front Open New Save Print Share Rename Duplicate
+Move Trash Go Back Forward Enter Exit Full Screen Start Stop Dictation Emoji Symbols Writing Tools Tab Tabs Bar
+Toolbar Sidebar Show Customize Options Fill Center Tile Remove from Set Cycle Through Windows Chat Chats Friends More
+Calendar Lock Mode Log Out Check for Updates Update Keep Finder Mac Dock AirDrop iCloud Drive Recent Items
+""".split()) | {w for a in ALLOW for w in a.split()}
+PARTICLES = ("에서", "으로", "을", "를", "이", "가", "의", "에", "로", "와", "과", "은", "는", "도", "만")
 TIME = re.compile(r"(?:오전|오후|AM|PM)?\s?\d{1,2}:\d{2}(?:\s?(?:AM|PM))?", re.I)
 DATE = re.compile(r"(?:\d{4}년\s?)?\d{1,2}월\s?\d{1,2}일.*|\d{4}[./-]\s?\d{1,2}[./-]\s?\d{1,2}\.?.*", re.S)
 NUMBER = re.compile(r"[+-]?[\d,.]+\+?")
 
 
+def safe_id(value):
+    """True when an identifier, role or subrole may print (digits folded); see ID_FORMS above."""
+    return value in ID_KNOWN or (len(value) <= 80 and bool(ID_FORMS.fullmatch(value)))
+
+
+def menu_words_ok(text):
+    """True when every Hangul or Latin word of text is menu vocabulary, alone or with a Korean particle."""
+    for word in re.findall(r"[가-힣]+|[A-Za-z]+", text):
+        if word in MENU_WORDS or word in PARTICLES:
+            continue
+        if not any(word.endswith(p) and word[:-len(p)] in MENU_WORDS for p in PARTICLES):
+            return False
+    return True
+
+
+def text_shape(value):
+    s = value.strip()
+    kind = ("empty" if not s else "time" if TIME.fullmatch(s) else "date" if DATE.fullmatch(s)
+            else "number" if NUMBER.fullmatch(s) else "text")
+    return f"[{kind} len={len(value)} lines={len(value.splitlines()) or 1}]"
+
+
 def redact(value, role="", field="", menus=False, hide=()):
-    """The only way any attribute value reaches the output. Strings become a shape unless allowlisted; identifiers,
-    roles and subroles print raw only when ASCII without 5+ digit runs; menu titles print raw only with menus=True
-    and only when no window title in hide occurs in them. Non-strings print their type, never their value."""
+    """The only way any attribute value reaches the output. Strings become a shape unless they are ALLOW words in a
+    label field of a control role; identifiers, roles and subroles print raw only when safe_id() (digit runs as #);
+    menu titles print with menus=True after quoted spans become shapes, and only when no name in hide (window titles,
+    the user's own names) occurs in what is left. Non-strings print their type, never their value."""
     if value is None:
         return "none"
     if isinstance(value, bool):
@@ -68,19 +144,17 @@ def redact(value, role="", field="", menus=False, hide=()):
     if not isinstance(value, str):
         return type(value).__name__.lower()
     if field in ID_FIELDS:
-        if value.isascii() and value.isprintable() and len(value) <= 80 and not re.search(r"\d{5}", value):
-            return value
-        return f"[id len={len(value)}]"
+        return re.sub(r"\d+", "#", value) if safe_id(value) else f"[id len={len(value)}]"
     if field == "action":
         return value if re.fullmatch(r"AX[A-Za-z]+", value) else f"[custom-action len={len(value)}]"
-    if menus and role in MENU_ROLES and value.isprintable() and not any(t in value for t in hide):
+    if menus and role in MENU_ROLES and field != "AXValue" and value.isprintable():
+        left = QUOTED.sub(lambda m: m.group()[0] + text_shape(m.group()[1:-1]) + m.group()[-1], value)
+        bare = QUOTED.sub(" ", value)
+        if not QUOTE_CHARS & set(bare) and menu_words_ok(bare) and not any(t in left for t in hide):
+            return f'"{left}"'
+    if value in ALLOW and field in ALLOW_FIELDS and (role in CONTROL_ROLES or field == "AXRoleDescription"):
         return f'"{value}"'
-    if value in ALLOW:
-        return f'"{value}"'
-    s = value.strip()
-    kind = ("empty" if not s else "time" if TIME.fullmatch(s) else "date" if DATE.fullmatch(s)
-            else "number" if NUMBER.fullmatch(s) else "text")
-    return f"[{kind} len={len(value)} lines={len(value.splitlines()) or 1}]"
+    return text_shape(value)
 
 
 class Failed:
@@ -93,12 +167,8 @@ class Failed:
         return f"<err:{ax.ERRORS.get(self.code, self.code)}>"
 
 
-def read(fn, *args):
-    """fn(*args), or Failed when that one read fails, so one bad attribute does not hide a node."""
-    try:
-        return fn(*args)
-    except ax.AXFailure as e:
-        return Failed(e.code)
+class Halt(Exception):
+    """Stops the whole walk: the time budget is spent or the app stopped answering. Probe.truncated says which."""
 
 
 class Probe:
@@ -121,14 +191,39 @@ class Probe:
                 self.truncated = "time budget spent"
         return bool(self.truncated)
 
+    def call(self, fn, *args):
+        """fn(*args) for one AX read. Each read checks the deadline, since one hung node can cost many timeouts, and
+        the first kAXErrorCannotComplete stops the walk: the app is busy or hung and every further read would wait
+        for the timeout too. Other AXFailures propagate."""
+        if not self.truncated and time.monotonic() > self.deadline:
+            self.truncated = "time budget spent"
+        if self.truncated:
+            raise Halt()
+        try:
+            return fn(*args)
+        except ax.AXFailure as e:
+            if e.code == ax.CANNOT_COMPLETE:
+                self.truncated = "the app stopped answering (kAXErrorCannotComplete)"
+                raise Halt() from None
+            raise
+
+    def read(self, fn, *args):
+        """call(fn, *args), or Failed when that one read fails, so one bad attribute does not hide a node."""
+        try:
+            return self.call(fn, *args)
+        except ax.AXFailure as e:
+            return Failed(e.code)
+
     def shallow(self, el):
-        """Row signature: role, subrole and identifier with digit runs folded, so row_1 and row_2 collapse."""
-        return tuple(re.sub(r"\d+", "#", redact(el.attr(n), field=n)) for n in ("AXRole", "AXSubrole", "AXIdentifier"))
+        """Row signature: role, subrole and identifier with digit runs folded, so row_1 and row_2 collapse. Lenient
+        reads: an attribute the app always fails to answer must not make every row look stale."""
+        return tuple(re.sub(r"\d+", "#", redact(self.call(el.attr, n, None, True), field=n))  # [id len=#] too
+                     for n in ("AXRole", "AXSubrole", "AXIdentifier"))
 
     def shape(self, el):
         """Signature for counting distinct shapes: the row signature of the element and of each direct child."""
         try:
-            return self.shallow(el), tuple(self.shallow(c) for c in el.children())
+            return self.shallow(el), tuple(self.shallow(c) for c in self.call(el.children))
         except ax.AXFailure:
             return ("stale",)
 
@@ -138,34 +233,39 @@ class Probe:
         return f"{label}=" + redact(value, role, name or label, menus, self.hide)
 
     def describe(self, el, origin, menu_level=0):
-        role = el.attr("AXRole") or ""  # only a failure here drops the node
-        self.roles[role] = self.roles.get(role, 0) + 1
-        parts = [redact(role, field="AXRole")]
-        sub = read(el.attr, "AXSubrole")
+        raw = self.call(el.attr, "AXRole", None, True)  # only InvalidUIElement here drops the node
+        role = raw if isinstance(raw, str) else ""  # an Opaque or other non-string role prints as its type
+        label = redact(raw, field="AXRole")
+        self.roles[label] = self.roles.get(label, 0) + 1
+        parts = [label]
+        sub = self.read(el.attr, "AXSubrole")
         if sub:
             parts[0] += "/" + (str(sub) if isinstance(sub, Failed) else redact(sub, field="AXSubrole"))
-        ident = read(el.attr, "AXIdentifier")
+        ident = self.read(el.attr, "AXIdentifier")
         if ident is not None:
             parts.append(self.field("id", ident, name="AXIdentifier"))
-        rd = read(el.attr, "AXRoleDescription")
+        rd = self.read(el.attr, "AXRoleDescription")
         if rd is not None:
             parts.append(self.field("rd", rd, role, "AXRoleDescription"))
         menus = self.menus and self.in_bar and menu_level <= 1  # submenu items (recent items, services) stay shapes
         for name, label in TEXT_ATTRS:
-            v = read(el.attr, name)
+            v = self.read(el.attr, name)
             if v is not None:
                 parts.append(self.field(label, v, role, name, menus))
-        acts = read(el.actions)
+        acts = self.read(el.actions)
         if isinstance(acts, Failed):
             parts.append(f"act={acts}")
-        elif acts:
+        elif isinstance(acts, list) and acts:
             parts.append("act=" + ",".join(redact(a, field="action") for a in acts))
-        sets = [label for name, label in (("AXValue", "value"), ("AXFocused", "focused")) if read(el.settable, name) is True]
+        sets = [label for name, label in (("AXValue", "value"), ("AXFocused", "focused"))
+                if self.read(el.settable, name) is True]
         if sets:
             parts.append("settable=" + ",".join(sets))
-        frame = read(lambda: el.frame)
+        frame = self.read(lambda: el.frame)
         if isinstance(frame, Failed):
             parts.append(f"frame={frame}")
+        elif frame and not finite(frame):
+            parts.append("frame=nonfinite")
         elif frame:
             x, y, w, h = (round(n) for n in frame)
             parts.append(f"size={w}x{h}")
@@ -183,8 +283,8 @@ class Probe:
         except ax.AXFailure as e:
             self.out(f"{pad}<stale: kAXError{ax.ERRORS.get(e.code, e.code)}>")
             return
-        kids = read(el.children) if depth < self.depth else None
-        n = read(el.count) if kids is None else kids if isinstance(kids, Failed) else len(kids)
+        kids = self.read(el.children) if depth < self.depth else None
+        n = self.read(el.count) if kids is None else kids if isinstance(kids, Failed) else len(kids)
         parts.append(f"kids={n}")
         self.out(pad + " ".join(parts))
         if kids is None:
@@ -226,18 +326,25 @@ class Probe:
         before = dict(self.roles)
         flags = []
         for name in ("main", "focused", "minimized", "modal"):
-            v = read(win.attr, "AX" + name.title())
+            v = self.read(win.attr, "AX" + name.title())
             flags.append(f"{name}={v if isinstance(v, Failed) else 'yes' if v else 'no'}")
-        frame = read(lambda: win.frame)
-        origin = (round(frame[0]), round(frame[1])) if isinstance(frame, tuple) else None
-        self.out(f"window #{index} " + self.field("title", read(win.attr, "AXTitle"), "AXWindow", "AXTitle") + " " + " ".join(flags))
-        self.walk(win, 0, origin, 1)
-        counts = {r: c - before.get(r, 0) for r, c in self.roles.items() if c - before.get(r, 0)}
-        self.out(f"window #{index} role counts: " + " ".join(f"{redact(r, field='AXRole')}={c}" for r, c in sorted(counts.items())))
+        frame = self.read(lambda: win.frame)
+        origin = (round(frame[0]), round(frame[1])) if isinstance(frame, tuple) and finite(frame) else None
+        title = self.field("title", self.read(win.attr, "AXTitle"), "AXWindow", "AXTitle")
+        self.out(f"window #{index} {title} " + " ".join(flags))
+        try:
+            self.walk(win, 0, origin, 1)
+        finally:  # a Halt still reports what this window showed so far
+            counts = {r: c - before.get(r, 0) for r, c in self.roles.items() if c - before.get(r, 0)}
+            self.out(f"window #{index} role counts: " + " ".join(f"{r}={c}" for r, c in sorted(counts.items())))
         inputs = counts.get("AXTextArea", 0)
         guess = (f"chat window (has {inputs} AXTextArea, likely the message input)" if inputs
                  else "main window or a dialog (no AXTextArea)")
         self.out(f"window #{index} looks like: {guess}")
+
+
+def finite(nums):
+    return all(isinstance(n, (int, float)) and math.isfinite(n) for n in nums)
 
 
 def _own_names():
@@ -253,11 +360,22 @@ def _own_names():
 
 def probe(app, depth=14, rows=3, menus=False, max_nodes=MAX_NODES, seconds=MAX_SECONDS):
     """Lines describing every window of app (an ax.Element application), plus the menu bar with menus=True."""
-    windows = read(app.attr, "AXWindows", [])
+    p = Probe(depth, rows, menus, max_nodes, seconds)
+    try:
+        _probe(p, app, depth, rows, menus)
+    except Halt:
+        pass
+    if p.truncated:
+        p.out(f"truncated: {p.truncated} after {p.nodes} nodes")
+    return p.lines
+
+
+def _probe(p, app, depth, rows, menus):
+    windows = p.read(app.attr, "AXWindows", [])
     failed = windows if isinstance(windows, Failed) else None
-    windows = [] if failed else windows
-    titles = {t for t in (read(w.attr, "AXTitle") for w in windows) if isinstance(t, str) and t}
-    p = Probe(depth, rows, menus, max_nodes, seconds, hide=titles | _own_names())
+    windows = [w for w in windows if hasattr(w, "attr")] if isinstance(windows, list) else []
+    titles = {t for t in (p.read(w.attr, "AXTitle") for w in windows) if isinstance(t, str) and t}
+    p.hide = frozenset(titles | _own_names())
     p.out(f"agent-kakao macos probe: macOS {platform.mac_ver()[0]}, Python {platform.python_version()}, "
           f"depth {depth}, rows {rows}, {len(windows)} window(s)")
     p.out("strings print as [class len lines] unless they are generic UI words; nothing was clicked or changed")
@@ -268,25 +386,24 @@ def probe(app, depth=14, rows=3, menus=False, max_nodes=MAX_NODES, seconds=MAX_S
             p.window(win, i)
         except ax.AXFailure as e:
             p.out(f"window #{i} <stale: kAXError{ax.ERRORS.get(e.code, e.code)}>")
-    if menus:
-        bar = read(app.attr, "AXMenuBar")
-        items = read(bar.children) if bar is not None and not isinstance(bar, Failed) else bar
-        if isinstance(items, list):
-            p.out("menu bar (titles printed as-is, window titles hidden; check before sharing):")
-            p.in_bar = True
-            for i, item in enumerate(items):
-                if i == 0:  # the system Apple menu: its Recent Items list documents and servers
-                    p.out("  Apple menu skipped")
-                    continue
-                p.walk(item, 1, None, 1)
-            p.in_bar = False
-        else:
-            p.out(f"menu bar not readable: {items if items is not None else 'none'}")
-    else:
+    if not menus:
         p.out("menu bar skipped (add --menus to include app menu titles)")
-    if p.truncated:
-        p.out(f"truncated: {p.truncated} after {p.nodes} nodes")
-    return p.lines
+        return
+    bar = p.read(app.attr, "AXMenuBar")
+    items = p.read(bar.children) if bar is not None and not isinstance(bar, Failed) else bar
+    if not isinstance(items, list):
+        p.out(f"menu bar not readable: {items if items is not None else 'none'}")
+        return
+    p.out("menu bar (titles printed as-is, quoted parts and window titles hidden; check before sharing):")
+    p.in_bar = True
+    try:
+        for i, item in enumerate(items):
+            if i == 0:  # the system Apple menu: its Recent Items list documents and servers
+                p.out("  Apple menu skipped")
+                continue
+            p.walk(item, 1, None, 1)
+    finally:
+        p.in_bar = False
 
 
 def main(argv=None):

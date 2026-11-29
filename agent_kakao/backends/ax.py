@@ -4,6 +4,7 @@ import ctypes
 import re
 import subprocess
 import sys
+import threading
 from ctypes import POINTER, byref, c_char_p, c_double, c_float, c_int32, c_long, c_ubyte, c_uint32, c_ulong
 from ctypes import c_void_p as P
 from ..errors import KakaoError
@@ -11,6 +12,7 @@ from ..errors import KakaoError
 TIMEOUT_S = 3.0  # per AX message; a hung app answers kAXErrorCannotComplete instead of blocking forever
 UTF8 = 0x08000100
 SINT64, FLOAT64 = 4, 6  # kCFNumberSInt64Type, kCFNumberFloat64Type
+INT64_MIN, INT64_MAX = -2 ** 63, 2 ** 63 - 1
 POINT, SIZE, RECT, RANGE, AXERR = 1, 2, 3, 4, 5  # kAXValueType*
 
 ERRORS = {0: "Success", -25200: "Failure", -25201: "IllegalArgument", -25202: "InvalidUIElement",
@@ -18,7 +20,7 @@ ERRORS = {0: "Success", -25200: "Failure", -25201: "IllegalArgument", -25202: "I
           -25206: "ActionUnsupported", -25207: "NotificationUnsupported", -25208: "NotImplemented",
           -25209: "NotificationAlreadyRegistered", -25210: "NotificationNotRegistered", -25211: "APIDisabled",
           -25212: "NoValue", -25213: "ParameterizedAttributeUnsupported", -25214: "NotEnoughPrecision"}
-INVALID, CANNOT_COMPLETE, UNSUPPORTED, API_DISABLED, NO_VALUE = -25202, -25204, -25205, -25211, -25212
+FAILURE, INVALID, CANNOT_COMPLETE, UNSUPPORTED, API_DISABLED, NO_VALUE = -25200, -25202, -25204, -25205, -25211, -25212
 NO_ACCESS = "grant Accessibility to the app running Python: System Settings > Privacy & Security > Accessibility"
 
 
@@ -63,6 +65,7 @@ class CGRect(ctypes.Structure):
 
 
 _L = None
+_L_LOCK = threading.Lock()
 
 
 class _Libs:
@@ -113,7 +116,8 @@ class _Libs:
         self.ids = {name: getattr(lib, f"{name}GetTypeID")() for lib, name in (
             (CF, "CFString"), (CF, "CFNumber"), (CF, "CFBoolean"), (CF, "CFArray"), (CF, "CFDictionary"),
             (AS, "AXUIElement"), (AS, "AXValue"))}
-        wide = AS.AXUIElementCreateSystemWide()  # the system-wide element sets the timeout for the whole process
+        # The system-wide element sets the process-wide default timeout; per-element timeouts override it (AXUIElement.h).
+        wide = AS.AXUIElementCreateSystemWide()
         if wide:
             AS.AXUIElementSetMessagingTimeout(wide, TIMEOUT_S)
             CF.CFRelease(wide)
@@ -122,7 +126,9 @@ class _Libs:
 def _lib():
     global _L
     if _L is None:
-        _L = _Libs()
+        with _L_LOCK:  # two threads must not both load and configure the frameworks
+            if _L is None:
+                _L = _Libs()
     return _L
 
 
@@ -131,9 +137,19 @@ def _release(ref):
         _lib().CF.CFRelease(ref)
 
 
+def _made(ref, what):
+    """ref, or a clear error when a CF/AX Create function returned NULL (out of memory or a rejected argument)."""
+    if not ref:
+        raise RuntimeError(f"{what} returned NULL")
+    return ref
+
+
 def _cfstr(text):
     """A new CFString (caller releases). Bytes with a length, so NULs and emoji survive."""
-    data = text.encode("utf-8")
+    try:
+        data = text.encode("utf-8")
+    except UnicodeEncodeError as e:  # a lone surrogate has no UTF-8 form
+        raise ValueError(f"string has an unpaired surrogate at index {e.start}; it cannot become a CFString") from None
     ref = _lib().CF.CFStringCreateWithBytes(None, data, len(data), UTF8, 0)
     if not ref:
         raise ValueError("CFStringCreateWithBytes failed")
@@ -148,11 +164,13 @@ def _cf(value):
     if isinstance(value, str):
         return _cfstr(value)
     if isinstance(value, int):
+        if not INT64_MIN <= value <= INT64_MAX:  # c_int64 would wrap silently
+            raise OverflowError(f"{value} does not fit a 64-bit CFNumber")
         num = ctypes.c_int64(value)
-        return L.CF.CFNumberCreate(None, SINT64, byref(num))
+        return _made(L.CF.CFNumberCreate(None, SINT64, byref(num)), "CFNumberCreate")
     if isinstance(value, float):
         num = c_double(value)
-        return L.CF.CFNumberCreate(None, FLOAT64, byref(num))
+        return _made(L.CF.CFNumberCreate(None, FLOAT64, byref(num)), "CFNumberCreate")
     if isinstance(value, (list, tuple, dict)):
         pairs = list(value.items()) if isinstance(value, dict) else [(None, v) for v in value]
         keys = (P * max(len(pairs), 1))()
@@ -163,8 +181,9 @@ def _cf(value):
                 if isinstance(value, dict):
                     keys[i] = _cf(k)
             if isinstance(value, dict):
-                return L.CF.CFDictionaryCreate(None, keys, vals, len(pairs), L.key_cb, L.value_cb)
-            return L.CF.CFArrayCreate(None, vals, len(pairs), L.array_cb)
+                return _made(L.CF.CFDictionaryCreate(None, keys, vals, len(pairs), L.key_cb, L.value_cb),
+                             "CFDictionaryCreate")
+            return _made(L.CF.CFArrayCreate(None, vals, len(pairs), L.array_cb), "CFArrayCreate")
         finally:  # the container retained what it needs
             for ref in list(keys) + list(vals):
                 _release(ref)
@@ -175,11 +194,12 @@ def _axvalue(kind, *nums):
     """A new AXValue (caller releases) for POINT (x, y), SIZE (w, h), RECT (x, y, w, h) or RANGE (loc, len)."""
     struct = {POINT: lambda: CGPoint(*nums), SIZE: lambda: CGSize(*nums), RANGE: lambda: CFRange(*nums),
               RECT: lambda: CGRect(CGPoint(*nums[:2]), CGSize(*nums[2:]))}[kind]()
-    return _lib().AS.AXValueCreate(kind, byref(struct))
+    return _made(_lib().AS.AXValueCreate(kind, byref(struct)), "AXValueCreate")
 
 
-def _py(ref):
-    """The Python value of a borrowed CF ref; the ref is not consumed. AXUIElements come back retained in an Element."""
+def _py(ref, timeout=None):
+    """The Python value of a borrowed CF ref; the ref is not consumed. AXUIElements come back retained in an Element;
+    with timeout, each such Element gets that messaging timeout (a timeout is per element, never inherited)."""
     if not ref:
         return None
     L = _lib()
@@ -192,22 +212,28 @@ def _py(ref):
     if tid == ids["CFBoolean"]:
         return bool(CF.CFBooleanGetValue(ref))
     if tid == ids["CFNumber"]:
-        if CF.CFNumberIsFloatType(ref):
-            out = c_double()
-            CF.CFNumberGetValue(ref, FLOAT64, byref(out))
-        else:
+        real = c_double()
+        CF.CFNumberGetValue(ref, FLOAT64, byref(real))
+        if not CF.CFNumberIsFloatType(ref):
             out = ctypes.c_int64()
-            CF.CFNumberGetValue(ref, SINT64, byref(out))
-        return out.value
+            # A false return means lossy. CF also stores integers wider than int64 and then can answer 0 with
+            # success (2**64 on macOS 27), so the int is trusted only when it agrees with the Float64 reading.
+            if CF.CFNumberGetValue(ref, SINT64, byref(out)) and float(out.value) == real.value:
+                return out.value
+        return real.value
     if tid == ids["CFArray"]:
-        return [_py(CF.CFArrayGetValueAtIndex(ref, i)) for i in range(CF.CFArrayGetCount(ref))]
+        return [_py(CF.CFArrayGetValueAtIndex(ref, i), timeout) for i in range(CF.CFArrayGetCount(ref))]
     if tid == ids["CFDictionary"]:
         n = CF.CFDictionaryGetCount(ref)
         keys, vals = (P * max(n, 1))(), (P * max(n, 1))()
         CF.CFDictionaryGetKeysAndValues(ref, keys, vals)
-        return {_py(keys[i]): _py(vals[i]) for i in range(n)}
+        return {_py(keys[i]): _py(vals[i], timeout) for i in range(n)}
     if tid == ids["AXUIElement"]:
-        return Element(CF.CFRetain(ref))
+        el = Element(CF.CFRetain(ref))
+        if timeout is not None:
+            L.AS.AXUIElementSetMessagingTimeout(el._ref, timeout)
+            el._timeout = timeout
+        return el
     if tid == ids["AXValue"]:
         kind = L.AS.AXValueGetType(ref)
         struct = {POINT: CGPoint, SIZE: CGSize, RECT: CGRect, RANGE: CFRange, AXERR: c_int32}.get(kind)
@@ -248,7 +274,7 @@ def trusted():
 def pid_of(bundle_id):
     """The pid of a running app, or None. Parses `lsappinfo list`: LaunchServices knows exactly the registered GUI
     apps by bundle id, where pgrep would need the executable name and could match helpers or other users' copies."""
-    if not re.fullmatch(r"[A-Za-z0-9.-]+", bundle_id or ""):
+    if not isinstance(bundle_id, str) or not re.fullmatch(r"[A-Za-z0-9.-]+", bundle_id):
         return None
     try:
         out = subprocess.run(["/usr/bin/lsappinfo", "list"], capture_output=True, timeout=5).stdout.decode("utf-8", "replace")
@@ -262,8 +288,19 @@ def pid_of(bundle_id):
     return None
 
 
+def session_locked(info):
+    """The decision behind screen_locked() over a CGSessionCopyCurrentDictionary result (None when there is none).
+    Locked when: no dictionary; the screen lock flag is set; the session is not on the console (fast user switching
+    put another user in front); or login has not finished. The key strings are the ones CGSession.h defines, checked
+    on a live Mac; note the CGS/CG spelling differs between them. A missing console or login key counts as fine."""
+    if not isinstance(info, dict):
+        return True
+    return (bool(info.get("CGSSessionScreenIsLocked", False)) or info.get("kCGSSessionOnConsoleKey", True) is False
+            or info.get("kCGSessionLoginDoneKey", True) is False)
+
+
 def screen_locked():
-    """True while the screen is locked, or when there is no GUI session at all (no session dictionary)."""
+    """True while the screen is locked, the session is switched out or not logged in, or there is no GUI session."""
     L = _lib()
     ref = L.CG.CGSessionCopyCurrentDictionary()
     if not ref:
@@ -272,26 +309,36 @@ def screen_locked():
         info = _py(ref)
     finally:
         _release(ref)
-    return bool(info.get("CGSSessionScreenIsLocked", False)) if isinstance(info, dict) else True
+    return session_locked(info)
 
 
 class Element:
     """One AXUIElementRef. The Element owns one retain, released by close(), the with-block or garbage collection."""
-    __slots__ = ("_ref",)
+    __slots__ = ("_ref", "_hash", "_timeout")
 
     def __init__(self, ref):
-        self._ref = ref
+        self._ref, self._timeout = ref, None
+        self._hash = _lib().CF.CFHash(ref) if ref else 0  # cached: an equal pair keeps one hash after close()
 
     @classmethod
     def app(cls, pid, timeout=TIMEOUT_S):
+        """The application element of pid. timeout (seconds) bounds each AX message, i.e. each attr(), children(),
+        perform() call, not a whole walk; a hung app answers kAXErrorCannotComplete after it. AXUIElement.h: a
+        timeout set on an element applies to that element only, and elements copied out of it would use the
+        process-wide default (TIMEOUT_S, set on the system-wide element). So every Element read from this one, at any
+        depth, is given the same timeout."""
+        if sys.platform != "darwin":
+            raise KakaoError("unsupported_platform", "the Accessibility API exists on macOS only")
         if not trusted():
             raise KakaoError("no_accessibility", NO_ACCESS)
         L = _lib()
         ref = L.AS.AXUIElementCreateApplication(pid)
         if not ref:
-            raise AXFailure(-25200, "AXUIElementCreateApplication")
+            raise AXFailure(FAILURE, "AXUIElementCreateApplication")
+        el = cls(ref)
         L.AS.AXUIElementSetMessagingTimeout(ref, timeout)
-        return cls(ref)
+        el._timeout = timeout
+        return el
 
     def close(self):
         ref, self._ref = self._ref, None
@@ -313,10 +360,16 @@ class Element:
         return isinstance(other, Element) and bool(self._ref and other._ref and _lib().CF.CFEqual(self._ref, other._ref))
 
     def __hash__(self):
-        return _lib().CF.CFHash(self._ref) if self._ref else 0
+        return self._hash
 
     def __repr__(self):
-        return f"<Element {self.attr('AXRole', '?')}>"
+        if not self._ref:
+            return "<Element closed>"
+        try:
+            role = self.attr("AXRole", "?")
+        except Exception:  # repr must never raise: a stale element, a busy app, no grant
+            role = "?"
+        return f"<Element {role if isinstance(role, str) else '?'}>"
 
     def _call(self, fn, name, *out):
         key = _cfstr(name)
@@ -325,15 +378,17 @@ class Element:
         finally:
             _release(key)
 
-    def attr(self, name, default=None):
-        """The attribute as Python, or default when the element has no such attribute or value."""
+    def attr(self, name, default=None, lenient=False):
+        """The attribute as Python, or default when the element has no such attribute or value. lenient=True also
+        returns default on kAXErrorFailure, which some apps answer for optional attributes (KakaoTalk text areas for
+        AXDescription and AXIdentifier) every time, so retrying does not help."""
         out = P()
         err = self._call(_lib().AS.AXUIElementCopyAttributeValue, name, byref(out))
-        if err in (NO_VALUE, UNSUPPORTED):
+        if err in (NO_VALUE, UNSUPPORTED) or (lenient and err == FAILURE):
             return default
         _check(err, name)
         try:
-            value = _py(out.value)
+            value = _py(out.value, self._timeout)
         finally:
             _release(out.value)
         return default if value is None else value
@@ -391,7 +446,8 @@ class Element:
         return out.value
 
     def children(self):
-        return [c for c in self.attr("AXChildren", []) if isinstance(c, Element)]
+        kids = self.attr("AXChildren", [])
+        return [c for c in kids if isinstance(c, Element)] if isinstance(kids, list) else []
 
     role = property(lambda self: self.attr("AXRole"))
     subrole = property(lambda self: self.attr("AXSubrole"))
@@ -406,7 +462,8 @@ class Element:
         return (*pos, *size) if isinstance(pos, tuple) and isinstance(size, tuple) else None
 
     def walk(self, max_depth=12):
-        """(depth, element) pairs, depth first, this element at depth 0. A child that vanishes mid-walk is skipped."""
+        """(depth, element) pairs, depth first, this element at depth 0. A child that vanishes mid-walk is skipped;
+        kAXErrorCannotComplete propagates, since a hung app would otherwise cost one timeout per remaining node."""
         stack = [(0, self)]
         while stack:
             depth, el = stack.pop()
@@ -414,16 +471,21 @@ class Element:
             if depth < max_depth:
                 try:
                     kids = el.children()
-                except AXFailure:
+                except AXFailure as e:
+                    if e.code == CANNOT_COMPLETE:
+                        raise
                     continue
                 stack.extend((depth + 1, k) for k in reversed(kids))
 
     def find(self, predicate, max_depth=12):
-        """The first element in walk order for which predicate(element) is true, or None."""
+        """The first element in walk order for which predicate(element) is true, or None. An AXFailure in predicate
+        skips that element, except kAXErrorCannotComplete, which propagates as in walk()."""
         for _, el in self.walk(max_depth):
             try:
                 if predicate(el):
                     return el
-            except AXFailure:
+            except AXFailure as e:
+                if e.code == CANNOT_COMPLETE:
+                    raise
                 continue
         return None
