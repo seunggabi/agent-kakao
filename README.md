@@ -447,7 +447,7 @@ Start with `agent-kakao status` (KakaoTalk version, open windows, unconfirmed se
 |---|---|
 | `room_not_allowed` | `agent-kakao add <alias> "<exact title>"`, or `allow-any` |
 | `send_disabled` | turn on `send_enabled` and the room's `send` |
-| `room_not_found` | check the exact title and that KakaoTalk is logged in |
+| `room_not_found` | check the exact title and that KakaoTalk is logged in. KakaoTalk keeps one computer logged in: after you log in on another PC or Mac, this one logs in again with an empty chat list, and a room comes back only when a new message arrives in it. Send one to the room from your phone |
 | `input_not_empty` | you are typing in that room; send or clear your draft |
 | `duplicate_send` | the same text went to that room within `duplicate_window_s` (60 s); check the chat before sending again |
 | `rate_limited` | a send limit was hit; wait |
