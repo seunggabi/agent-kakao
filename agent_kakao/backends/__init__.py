@@ -35,6 +35,15 @@ def health(tested=()):
     return []
 
 
+def own_sender():
+    """The fixed name a backend gives our own messages, or None where the name is the account's display name and
+    has to be learned from a first send. Known without creating the backend, so it holds in a fresh process."""
+    if sys.platform == "darwin":
+        from .macos import OWN_SENDER
+        return OWN_SENDER
+    return None
+
+
 def approve_dialog(title, text):
     """Ask the person at this computer when a room sets approve. Only a click on Yes approves."""
     if sys.platform == "win32":

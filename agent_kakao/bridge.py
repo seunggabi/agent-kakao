@@ -161,7 +161,10 @@ class Bridge:
     def _me(self, alias, state=None):
         """Our sender name in this room. A backend that names our own messages with a fixed token (own_sender, read
         from its class so a stand-in is never asked) gives it; otherwise it is what the first verified send taught."""
-        own = getattr(type(self._win), "own_sender", None) if self._win is not None else None
+        if self._win is not None:
+            own = getattr(type(self._win), "own_sender", None)
+        else:
+            own = backends.own_sender()  # no backend yet (a fresh process running wait or missed): ask the platform
         return own or (state or self.state())["rooms"].get(alias, {}).get("me")
 
     def _log(self, alias):

@@ -919,6 +919,13 @@ assert mac.side((60, 0, 300, 20), (0, 380)) is False and mac.side((162, 0, 200, 
 m = mac.parse_cell([("AXTextArea", "인용", (882, 0, 100, 20), None), ("AXTextArea", "답장 본문", (882, 0, 100, 20), None),
                     ("AXStaticText", "오후 1:00", None, None)], C)
 assert (m["body"], m["areas"], m["own"]) == ("답장 본문", 2, True), m
+# A reply made with an emoticon or a photo: the quote's text area plus an image. It must never count as one plain
+# text bubble, or deleting "our last message" could delete a person's reply that quotes it.
+m = mac.parse_cell([("AXTextArea", "네", (882, 0, 100, 20), None), ("AXImage", None, (882, 30, 100, 100), None),
+                    ("AXStaticText", "오후 2:01", None, None)], C)
+assert m["areas"] == 2 and m["areas"] != 1, m
+assert mac.parse_cell([("AXImage", None, (882, 0, 100, 100), None)], C)["areas"] == 0, "a photo alone is no target either"
+assert mac.parse_cell([own_area, ("AXStaticText", "오후 2:01", None, None)], C)["areas"] == 1
 
 # S7: a message whose side cannot be told is unknown and ends the carried sender.
 raw, _ = mac.build_transcript([named("하이", "갑", "오전 9:00"), {**msg("어느 쪽", None, "오전 9:01"), "own": None},

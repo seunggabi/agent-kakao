@@ -151,10 +151,13 @@ def parse_cell(items, bounds):
             # A long message shows about 500 characters and an ellipsis. Windows' copy ends such text with three
             # dots, and that is the mark Bridge looks for (messages.truncated), so use the same one.
             body = body.rstrip()[:-1].rstrip() + "..."
-        areas = sum(1 for it in items if it[0] == "AXTextArea")
+        # `areas` is what edit and delete look at: exactly 1 means one plain text bubble. An image counts too, so a
+        # reply made with an emoticon or a photo (a quote's text area plus an image) can never pass for the quoted
+        # message and be edited or deleted in its place.
+        areas = len(texts_) + len(images)
         return {"kind": "message", "body": body, "time": clock, "edited": edited, "own": own, "profile": profile is not None,
                 "name": name, "sender": OWN_SENDER if own else None, "image": image, "area": a,
-                "areas": 0 if image else areas, "extra": extra}
+                "areas": 0 if image and not texts_ else areas, "extra": extra}
     for i, (role, _, _, desc) in enumerate(items):
         if role == "AXButton" and isinstance(desc, str):
             if desc.strip() == GAP:
@@ -745,7 +748,8 @@ class MacOS:
             return
         if not now:
             raise KakaoError("paste_mismatch", f"the input box emptied before the press; nothing {what}")
-        raise KakaoError("input_not_empty", f"the input box changed before the press; it was left as it is, nothing {what}")
+        raise KakaoError("input_not_empty", f"the input box changed before the press; it was left as it is, nothing "
+                         f"{what}. Someone is typing: their draft may now start with the text this call put there")
 
     @_ax_errors
     def send_text(self, hwnd, text):
@@ -1020,8 +1024,8 @@ class MacOS:
 
     def _leave_selection(self, hwnd, sheet=None):
         if sheet is not None:
-            for button in _scan(sheet)["buttons"].get(CANCEL, [])[:1]:
-                _quiet(button.perform, "AXPress")
+            for button in ((_quiet(_scan, sheet) or {}).get("buttons") or {}).get(CANCEL, [])[:1]:
+                _quiet(button.perform, "AXPress")  # a sheet that is already gone must not stop the mode's 취소
             self.sleep(0.2)
         mode = _quiet(self._selection, hwnd)
         if mode:
