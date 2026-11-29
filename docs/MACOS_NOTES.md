@@ -167,8 +167,10 @@ is covered or on another Space (a 380×640 window gave 760×1280 pixels). `scree
 ### Attachments
 
 The three buttons under the input have no AX actions. Their help texts are `추가 기능`, `이모티콘 ⌘E` and
-`파일전송 ⌘O`. So attaching a file needs a key event (⌘O) and then the system open panel, or the pasteboard and ⌘V.
-Neither is built: `send-file` raises `unsupported_on_macos`.
+`파일전송 ⌘O`. So attaching a file needs a key event (⌘O) and then the system open panel, or the pasteboard and a
+paste. One try: with a file on the pasteboard and the room's input focused, a ⌘V key event posted to the process
+while KakaoTalk was in the background pasted nothing. Pressing `편집` → `붙여넣기` through AX instead is untried.
+Nothing is built: `send-file` raises `unsupported_on_macos`.
 
 ### Sending
 
