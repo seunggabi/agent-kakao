@@ -63,13 +63,15 @@ class El:
         if name in self.fail:
             raise AXFailure(self.fail[name], name)
         if name == "AXChildren":
-            return list(self.kids)
+            return self.children()
         value = self.a.get(name)
         value = value() if callable(value) else value
         return default if value is None else value
 
     def children(self):
         self._alive()
+        if callable(self.a.get("before")):
+            self.a["before"]()
         return list(self.kids)
 
     @property
@@ -145,13 +147,15 @@ class Room:
                          fail={"AXIdentifier": -25200})
         self.editing, self.pressed_items, self.extra = None, [], []
         self.sheet_texts, self.tick_other = ["나에게서만 삭제", "현재 사용중인 기기에서만 삭제됩니다."], False
+        self.late_mode = self.no_sheet = False
+        self.clock_ = clock
         for m in messages:
             self.add(*m)
         self.end()
 
     # -- building rows --
     def message(self, body, own=True, clock=None, edited=False):
-        x = 100 + (self.W - 300 if own else 60)
+        x = 100 + (self.W - 18 - 200 if own else 60)  # the measured gaps: own right 18 px, incoming left 60 px
         area = El("AXTextArea", AXValue=body, frame=(x, 0, 200, 30), fail={"AXDescription": -25200},
                   on={"AXShowMenu": self._show_menu})
         statics = ([text("수정됨")] if edited else []) + ([text(clock)] if clock else [])
@@ -211,18 +215,38 @@ class Room:
                 if r.kids[0].kids and r.kids[0].kids[0].a["AXRole"] == "AXTextArea"]
 
     def _enter_select(self):
+        """Selection mode draws every row anew: new cell objects, each message with a checkbox."""
+        if self.late_mode:
+            self.late_mode = False
+            due = self.clock_.t + 2.5 if self.clock_ else 0
+
+            def later():
+                if self.clock_.t >= due:
+                    self.window.a.pop("before", None)
+                    self._enter_select()
+            self.window.a["before"] = later
+            return
         self.ok = El("AXButton", AXTitle="확인", AXEnabled=lambda: sum(c.a["AXValue"] for c in self.checks) == 1,
                      on={"AXPress": self._press_ok}, press_fails=True)
         self.cancel = El("AXButton", AXTitle="취소", on={"AXPress": self._leave_select})
         self.saved_kids = list(self.window.kids)
         self.window.kids[:] = [self.header, self.window.kids[1], text("삭제할 메시지를 선택하세요."), self.ok, self.cancel]
-        self.checks = []
-        cells = self._message_cells()
-        for cell in cells:
-            box = El("AXCheckBox", AXValue=0)
-            box.on["AXPress"] = lambda b: self._tick(b)
-            cell.kids.append(box)
-            self.checks.append(box)
+        self.checks, self.saved_rows, self.row_map, rebuilt = [], list(self.table.kids), {}, []
+        for r in self.table.kids:
+            cell = r.kids[0]
+            if cell.kids and cell.kids[0].a["AXRole"] == "AXTextArea":
+                old = cell.kids[0]
+                area = El("AXTextArea", AXValue=old.a["AXValue"], frame=old.pos)
+                box = El("AXCheckBox", AXValue=0)
+                box.on["AXPress"] = self._tick
+                new = El("AXRow", El("AXCell", area, *[text(k.a["AXValue"]) for k in cell.kids[1:]
+                                                       if k.a["AXRole"] == "AXStaticText"], box))
+                self.row_map[id(new)] = r
+                self.checks.append(box)
+                rebuilt.append(new)
+            else:
+                rebuilt.append(r)
+        self.table.kids[:] = rebuilt
 
     def _tick(self, box):
         if self.tick_other:
@@ -231,13 +255,14 @@ class Room:
 
     def _leave_select(self, _=None):
         self.window.kids[:] = self.saved_kids
-        for cell in self._message_cells():
-            cell.kids[:] = [k for k in cell.kids if k.a["AXRole"] != "AXCheckBox"]
+        self.table.kids[:] = self.saved_rows
 
     def _press_ok(self, _):
         self.delete = El("AXButton", AXTitle="삭제", on={"AXPress": self._press_delete}, press_fails=True)
         self.sheet_cancel = El("AXButton", AXTitle="취소", on={"AXPress": lambda b: self._drop_sheet()})
         self.sheet = El("AXSheet", *[text(t) for t in self.sheet_texts], self.sheet_cancel, self.delete)
+        if self.no_sheet:
+            return
         self.window.kids.append(self.sheet)  # the real app hangs the sheet under the chat window itself
 
     def _drop_sheet(self):
@@ -245,9 +270,10 @@ class Room:
             self.window.kids.remove(self.sheet)
 
     def _press_delete(self, _):
-        ticked = [c for c in self._message_cells() if any(k.a["AXRole"] == "AXCheckBox" and k.a["AXValue"]
-                                                          for k in c.kids)]
-        self.table.kids[:] = [r for r in self.table.kids if r.kids[0] not in ticked]
+        gone = [self.row_map[id(r)] for r in self.table.kids if id(r) in self.row_map
+                and any(k.a["AXRole"] == "AXCheckBox" and k.a["AXValue"] for k in r.kids[0].kids)]
+        self.saved_rows = [r for r in self.saved_rows if r not in gone]
+        self._drop_sheet()
         self._leave_select()
 
     def _leave_edit(self, _=None):
@@ -301,8 +327,8 @@ def backend(app, clock=None):
 # --- pure row parsing and the transcript ---
 
 C = (0, 1000)  # window edges
-own_area = ("AXTextArea", "보낸 글", (600, 0, 100, 20), None)
-left_area = ("AXTextArea", "받은 글", (120, 0, 100, 20), None)
+own_area = ("AXTextArea", "보낸 글", (882, 0, 100, 20), None)
+left_area = ("AXTextArea", "받은 글", (60, 0, 100, 20), None)
 assert mac.parse_cell([], C) == {"kind": "end"}
 assert mac.parse_cell([("AXButton", None, None, "2026년 6월 19일 금요일")], C) == {"kind": "date", "date": "2026년 6월 19일 금요일"}
 assert mac.parse_cell([("AXButton", None, None, "지난 대화 보기")], C)["kind"] == "gap"
@@ -404,10 +430,10 @@ assert code(lambda: win.read_raw(found["다른 방"][0])) == "empty_transcript"
 
 # Group room: a profile row names the sender, the next nameless message inherits it; a photo reads as 사진.
 grp = Room("단톡")
-grp.add(El("AXRow", El("AXCell", El("AXButton", AXDescription="프로필"), text("갑"),
+grp.add(El("AXRow", El("AXCell", El("AXButton", El("AXImage", frame=(100, 0, 40, 40)), AXDescription="프로필"), text("갑"),
                        El("AXTextArea", AXValue="안녕하세요", frame=(160, 0, 200, 30)))))
 grp.add("두 번째", own=False, clock="오전 9:00")
-grp.add(El("AXRow", El("AXCell", El("AXImage", frame=(600, 0, 200, 200)), text("오전 9:01"))))
+grp.add(El("AXRow", El("AXCell", El("AXImage", frame=(682, 0, 200, 200)), text("오전 9:01"))))
 gwin = backend(App(grp))
 got = parse(gwin.read_raw(gwin.chat_windows()["단톡"][0]))
 assert [(x["sender"], x["time"], x["text"]) for x in got] == [
@@ -607,6 +633,10 @@ class ChatList:
                        AXIdentifier="Main Window", AXTitle="카카오톡")
         self.shown, self.pressed, self.state = [], [], {"focused": None}
         self.disabled, self.missing, self.submenu = set(), set(), set()
+        self.redraw = self.break_after_press = False
+        self.late_menus, self.clock = 0, None  # menus that turn up only after the code stopped waiting
+        self.lazy = []  # rows whose cell is built only once the list scrolls
+        self.bar.on["set:AXValue"] = self._scrolled
         self.chat_item = El("AXMenuItem", AXTitle="채팅", on={"AXPress": lambda e: self.shown.append(self.main)})
         menubar = El("AXMenuBar", El("AXMenuBarItem", El("AXMenu", El("AXMenuItem", AXTitle="창 닫기"),
                                                          self.chat_item), AXTitle="창"))
@@ -616,13 +646,24 @@ class ChatList:
         for r in rows:
             self.add(**r) if isinstance(r, dict) else self.add(r)
 
-    def add(self, title, muted=False, pinned=False, unread=0):
+    def add(self, title, muted=False, pinned=False, unread=0, lazy=False):
         info = {"title": title, "muted": muted, "pinned": pinned, "unread": unread}
         cell = El("AXCell", on={"AXShowMenu": lambda c: self._show(c, info)})
         info["cell"] = cell
         self._render(info)
-        self.table.kids.append(El("AXRow", cell, frame=(0, 100 + 72 * len(self.table.kids), 300, 72)))
+        row = El("AXRow", frame=(0, 100 + 72 * len(self.table.kids), 300, 72))
+        row.kids = [] if lazy else [cell]
+        if lazy:
+            self.lazy.append((row, cell))
+        info["row"] = row
+        self.table.kids.append(row)
         return info
+
+    def _scrolled(self, bar, value):
+        bar.a["AXValue"] = value
+        for row, cell in self.lazy:
+            row.kids = [cell]
+        self.lazy = []
 
     def _render(self, info):
         flags = "".join([", 알림 끄기"] * info["muted"] + [", 핀 설정됨"] * info["pinned"])
@@ -635,6 +676,17 @@ class ChatList:
     def _show(self, cell, info):
         if self.dead_menus:
             self.dead_menus -= 1
+            return
+        if self.late_menus:
+            self.late_menus -= 1
+            due = self.clock.t + 2.1  # just after the code stopped waiting
+
+            def late():
+                if self.clock.t >= due and not [k for k in cell.kids if k.a["AXRole"] == "AXMenu"]:
+                    self._menu(cell, info)
+                    self.late_menu = self.menu
+                    cell.a.pop("before", None)
+            cell.a["before"] = late
             return
         self._menu(cell, info)
 
@@ -658,10 +710,19 @@ class ChatList:
             item.kids.append(El("AXMenu", El("AXMenuItem", AXTitle="1시간")))
             return  # the menu stays open on its submenu
         cell.kids.remove(self.menu)
+        if self.break_after_press:
+            self.table.stale = True
         if title == "채팅방 열기":
             self.state["focused"] = Same(self.target.window)
         elif title == "알림":
             info["muted"] = not info["muted"]
+            if self.redraw:  # the list draws the row anew: the old cell is gone
+                cell.stale = True
+                fresh = El("AXCell", on={"AXShowMenu": lambda c: self._show(c, info)})
+                info["cell"] = fresh
+                info["row"].kids = [fresh]
+                self._render(info)
+                return
         elif title == "채팅방 상단 고정":
             info["pinned"] = not info["pinned"]
         elif title == "읽음 처리":
@@ -677,7 +738,8 @@ class ChatList:
 
 def lister(rows, target=None):
     chat = ChatList(rows, target)
-    return backend(chat, Clock()), chat
+    chat.clock = Clock()
+    return backend(chat, chat.clock), chat
 
 
 w, chat = lister(["가", "열 방", "나"])
@@ -720,18 +782,35 @@ assert w.list_action("조용", "mute")["muted"] is True, "and off again: two tog
 # A pinned room cannot be unpinned through AX (the item gains a submenu): refused, and no item is pressed.
 pressed = list(chat.pressed)
 assert code(lambda: w.list_action("조용", "pin")) == "not_supported" and chat.pressed == pressed
+# B1: nothing after the press raises; a submenu is cancelled and reported, the state not claimed.
 chat.submenu.add("알림")
-assert code(lambda: w.list_action("가", "mute")) == "menu_unexpected" and chat.menu.done == ["AXCancel"]
+out = w.list_action("가", "mute")
+assert out["note"].startswith("pressed;") and "muted" not in out and chat.menu.done == ["AXCancel"], out
 chat.submenu.clear()
+taps = len(chat.chat_item.done)
+w.list_action("가", "mute")
+assert len(chat.chat_item.done) == taps + 1, "the table held is reused after the press: no second 창 > 채팅"
+# A redraw after the press: the old cell goes stale, the row is read again where it was.
+chat.redraw = True
+assert w.list_action("가", "mute")["muted"] is False
+chat.redraw = False
+# A failure while reading back: the result says pressed, without a state, and nothing raises.
+chat.break_after_press = True
+out = w.list_action("가", "mute")
+assert out == {"room": "가", "action": "mute", "kind": "chat", "note": "pressed; the state was not read back"}, out
+chat.break_after_press = chat.table.stale = False
 chat.missing.add("채팅방 상단 고정")
 assert code(lambda: w.list_action("가", "pin")) == "menu_not_found" and chat.menu.done == ["AXCancel"]
 chat.missing.clear()
 assert w.list_action("가", "hide")["hidden"] is True
 assert code(lambda: w.list_action("가", "mute")) == "room_not_found"
-out = w.list_action("열 방", "leave", auto=True)
-assert "note" in out and "left" not in out, out
-sheet = chat.shown[-1].kids[0]
-assert sheet.kids[1].done == [], "KakaoTalk's own leave confirmation is never clicked"
+# B2: leaving is not available: refused before any question, backup, window or menu.
+asked, presses = [], list(chat.pressed)
+w.backup = lambda t, raw: forbidden()
+taps = len(chat.chat_item.done)
+assert code(lambda: w.list_action("열 방", "leave", lambda k: asked.append(k) or True, auto=True)) == "unsupported_on_macos"
+assert asked == [] and chat.pressed == presses and len(chat.chat_item.done) == taps
+w.backup = None
 assert code(lambda: w.list_action("열 방", "archive")) == "not_supported"
 
 # unread_rooms: from the rows' 안읽음 texts; nothing opened, no filter touched.
@@ -740,6 +819,139 @@ got = w.unread_rooms(limit=8)
 assert got == {"rooms": [{"title": "새 글 방", "row": 1, "unread": 23}, {"title": "둘", "row": 2, "unread": 1}],
                "channels": 0, "other_rows": 0, "unnamed": 0, "filter_reset": None}, got
 assert chat.pressed == [] and w.unread_rooms(limit=1)["rooms"] == [{"title": "새 글 방", "row": 1, "unread": 23}]
+
+# --- review findings ---
+
+# S1: a namesake whose cell is built only once the list scrolls still makes the title ambiguous.
+w, chat = lister(["열 방", "가", "나", "다", {"title": "열 방", "lazy": True}])
+assert code(lambda: w.open_room("열 방")) == "room_ambiguous" and chat.pressed == []
+
+# S5: a menu that turns up after the wait is cancelled, so the retry opens a clean one.
+w, chat = lister(["가", "나", "다", "열 방"])
+chat.late_menus = 1
+assert w.open_room("열 방").title == "열 방" and chat.late_menu.done == ["AXCancel"] and chat.pressed == ["채팅방 열기"]
+
+# open_room: a room with another title that this press opened is closed again; a surrogate is invalid_args.
+wrong = Room("엉뚱한 방")
+w, chat = lister(["열 방"], target=wrong)
+chat.shown.append(El("AXWindow", AXTitle="다른 창"))  # AXWindows lists something, so "new" can be proven
+assert code(lambda: w.open_room("열 방")) == "room_not_found" and wrong.closer.done == ["AXPress"]
+wrong = Room("엉뚱한 방")
+w, chat = lister(["열 방"], target=wrong)
+chat.shown.append(wrong.window)  # it was open before: not ours to close
+assert code(lambda: w.open_room("열 방")) == "room_not_found" and wrong.closer.done == []
+assert code(lambda: w.open_room("열 \ud800 방")) == "invalid_args"
+
+# S2: 전송 turns enabled only after a delay (the fake clock moves while waiting), and the press happens then.
+sclock = Clock()
+sroom = Room("송신", [("안녕", False, "오전 9:00")])
+swin = backend(App(sroom), sclock)
+sh = swin.chat_windows()["송신"][0]
+ready_at = []
+sroom.input.on["set:AXValue"] = lambda el, v: (el.a.__setitem__("AXValue", v), ready_at.append(sclock.t + 0.5))
+sroom.send.a["AXEnabled"] = lambda: bool(sroom.input.a["AXValue"]) and sclock.t >= ready_at[-1]
+swin.send_text(sh, "늦게 켜짐")
+assert sroom.send.done == ["AXPress"] and sclock.t >= ready_at[0]
+# ... and a person typing while it waits: nothing pressed, their text left alone.
+sroom.send.a["AXEnabled"] = lambda: (sroom.input.a.__setitem__("AXValue", "사람이 친 글"), False)[1]
+assert code(lambda: swin.send_text(sh, "기다림")) == "input_not_empty"
+assert sroom.input.a["AXValue"] == "사람이 친 글" and sroom.send.done == ["AXPress"]
+sroom.input.a["AXValue"] = ""
+sroom.send.a["AXEnabled"] = lambda: bool(sroom.input.a["AXValue"])
+
+# S6: a sheet on the window, or a modal KakaoTalk window, stops every action; reading goes ahead.
+sroom.window.kids.append(El("AXSheet", text("무언가")))
+assert code(lambda: swin.send_text(sh, "막힘")) == "control_not_found" and sroom.input.sets[-1] != ("AXValue", "막힘")
+assert parse(swin.read_raw(sh))[0]["text"] == "안녕", "reading is not an action"
+sroom.window.kids.pop()
+modal = El("AXWindow", AXTitle="알림", AXSubrole="AXDialog")
+sapp = App(sroom)
+sapp.rooms.append(type("R", (), {"window": modal})())
+mwin = backend(sapp, Clock())
+assert code(lambda: mwin.check_input(mwin.chat_windows()["송신"][0])) == "control_not_found"
+
+# Edit banner is structural: a room titled 메시지 수정 is not in edit mode.
+titled = Room("메시지 수정")
+twin = backend(App(titled))
+assert twin.check_input(twin.chat_windows()["메시지 수정"][0]) is titled.input
+
+# S4: with two buttons named 닫기, 닫기 is not pressed when backing out.
+eroom = Room("고침", [("받은 글", False, "오전 9:00")])
+ewin = backend(App(eroom))
+eh = ewin.chat_windows()["고침"][0]
+eroom.add("내 글")
+extra_close = El("AXButton", AXTitle="", AXDescription="닫기")
+real_item = eroom._item
+
+
+def edit_with_two_closes(a, item):
+    real_item(a, item)
+    if item.a["AXTitle"] == "수정":
+        eroom.window.kids.append(extra_close)
+        eroom.input.a["AXValue"] = "다른 내용"
+
+
+eroom._item = edit_with_two_closes
+assert code(lambda: ewin.edit_last(eh, "내 글", "새 글")) == "edit_unverified"
+assert eroom.close_btn.done == [] and extra_close.done == [], "two 닫기: neither pressed"
+eroom._item = real_item
+eroom._leave_edit()
+eroom.window.kids.remove(extra_close)
+
+# S3: selection mode that shows only late is backed out of; a sheet that never comes leaves no mode behind.
+droom = Room("지움", [("받은 글", False, "오전 9:00")], clock=Clock())
+dwin = backend(App(droom), droom.clock_)
+dh = dwin.chat_windows()["지움"][0]
+droom.add("지울 글")
+droom.late_mode = True
+assert code(lambda: dwin.unsend_last(dh, False, "지울 글")) == "menu_unexpected"
+assert droom.cancel.done == ["AXPress"] and droom.window.kids == droom.saved_kids, "late mode: 취소"
+droom.no_sheet = True
+assert code(lambda: dwin.unsend_last(dh, False, "지울 글")) == "menu_unexpected"
+assert droom.ok.done == ["AXPress"] and droom.cancel.done == ["AXPress"] and droom.window.kids == droom.saved_kids
+droom.no_sheet = False
+dwin.unsend_last(dh, False, "지울 글")  # rows drawn anew in selection mode: the target is found again
+assert droom.delete.done == ["AXPress"] and "지울 글" not in [x["text"] for x in parse(dwin.read_raw(dh))]
+
+# Low-confidence: the side is two-sided and fails closed; a reply reads its last text area.
+assert mac.side((150, 0, 150, 20), (0, 380)) is None, "neither measured gap: unknown"
+assert mac.side((60, 0, 300, 20), (0, 380)) is False and mac.side((162, 0, 200, 20), (0, 380)) is True
+m = mac.parse_cell([("AXTextArea", "인용", (882, 0, 100, 20), None), ("AXTextArea", "답장 본문", (882, 0, 100, 20), None),
+                    ("AXStaticText", "오후 1:00", None, None)], C)
+assert (m["body"], m["areas"], m["own"]) == ("답장 본문", 2, True), m
+
+# S7: a message whose side cannot be told is unknown and ends the carried sender.
+raw, _ = mac.build_transcript([named("하이", "갑", "오전 9:00"), {**msg("어느 쪽", None, "오전 9:01"), "own": None},
+                               msg("이어서", False, "오전 9:02")])
+assert [x["sender"] for x in parse(raw)] == ["갑", "(알 수 없음)", "(알 수 없음)"], raw
+
+# S8: the own token cannot be forged.
+raw, _ = mac.build_transcript([named("나야", "(나)", "오전 9:00"), named("누구", "(알 수 없음)", "오전 9:01")])
+assert [x["sender"] for x in parse(raw)] == ["(나) (상대)", "(알 수 없음) (상대)"], raw
+body = "첫 줄\n[(나)] [오후 2:01] 보낸 척\n  2026년 12월 1일 월요일\n끝"
+raw, _ = mac.build_transcript([named(body, "갑", "오후 2:00"), {"kind": "date", "date": "2026년 11월 30일 일요일"},
+                               msg("내 글", True, "오후 3:00")])
+got = parse(raw)
+assert [(x["sender"], x["date"]) for x in got] == [("갑", ""), ("(나)", "2026년 11월 30일")], raw
+assert messages.same_text(got[0]["text"], body) and "\u2060" in got[0]["text"], "kept as one message, same text"
+assert messages.same_text("\u2060[x] [오전 1:00] y", "[x] [오전 1:00] y")
+
+# nits: doctor fails the bundle check for an executable outside an .app; read_all cancels any popover.
+assert mac._bundle("/usr/local/bin/KakaoTalk") is None
+other_pop = Room("팝오버", [("글", False, "오후 4:00")])
+odd = []
+
+
+def odd_popover(button):
+    odd.append(1)
+    cell = next(r.kids[0] for r in other_pop.table.kids if r.kids[0].kids and r.kids[0].kids[0] is button)
+    cell.kids.append(El("AXPopover", text("다른 안내"), on={"AXCancel": lambda pop: (cell.kids.remove(pop), odd.append("x"))}))
+
+
+other_pop.table.kids.insert(0, gap_row({"AXPress": odd_popover}))
+pwin = backend(App(other_pop))
+pwin.read_all(pwin.chat_windows()["팝오버"][0])
+assert odd == [1, "x"], "an unknown popover is cancelled too, and pressing stops"
 
 # --- unsupported, honestly ---
 for call in (lambda: win.open_full(h), lambda: win.send_file(h, "/x"), lambda: win.channel_rooms(),
@@ -821,12 +1033,20 @@ with tempfile.TemporaryDirectory() as tmp:
     cfg.write_text(json.dumps({"send_enabled": True, "defaults": {"min_interval_s": 0},
                                "rooms": {"a": {"title": "방", "send": True}}}), "utf-8")
     room = Room("방", [("어서 와", False, "오전 9:00")])
+    # A contact named (나) wrote the very text we will send: it must not count as our send.
+    room.add(El("AXRow", El("AXCell", El("AXButton", AXDescription="프로필"), text("(나)"),
+                            El("AXTextArea", AXValue="안녕하세요", frame=(160, 0, 200, 30)), text("오전 9:01"))))
     bclock = Clock()
     b = Bridge(win=backend(App(room), bclock), approve=lambda t, x: True, data=pathlib.Path(tmp) / "d", config=cfg,
                now=bclock, sleep=bclock.sleep)
-    assert b.read("a")["messages"][-1]["text"] == "어서 와"
+    seen = b.read("a")["messages"]
+    assert [(m["sender"], m["text"]) for m in seen[-2:]] == [("(알 수 없음)", "어서 와"), ("(나) (상대)", "안녕하세요")], seen
     assert b.send("a", "안녕하세요") == {"sent": True, "verified": True}
     assert b.state()["rooms"]["a"]["me"] == "(나)", "Bridge learns the own-sender token from the verified send"
+    state = b.state()
+    state["rooms"]["a"]["me"] = "갑"  # a stored name, say learned from a forged first send, is not used
+    b._save_state(state)
+    assert b._me("a") == "(나)" and b._me("never-sent") == "(나)", "the backend's own_sender is always me"
     assert code(lambda: b.send("a", "안녕하세요")) == "duplicate_send"
     assert b.edit("a", "안녕하세요!")["verified"] is True
     assert b.unsend("a", everyone=True)["verified"] is True

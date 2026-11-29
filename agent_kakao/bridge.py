@@ -158,6 +158,12 @@ class Bridge:
         return [{"alias": a, "title": r["title"], "open": r["title"] in open_titles, "send": bool(self.var(r, "send"))}
                 for a, r in self.config().get("rooms", {}).items()]
 
+    def _me(self, alias, state=None):
+        """Our sender name in this room. A backend that names our own messages with a fixed token (own_sender, read
+        from its class so a stand-in is never asked) gives it; otherwise it is what the first verified send taught."""
+        own = getattr(type(self._win), "own_sender", None) if self._win is not None else None
+        return own or (state or self.state())["rooms"].get(alias, {}).get("me")
+
     def _log(self, alias):
         return self.data / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".jsonl")
 
@@ -239,7 +245,7 @@ class Bridge:
         self.sync(alias)
         saved = self.saved(alias)
         wait = self.var(room, "reply_wait_s")
-        if wait and saved and saved[-1]["sender"] == room_state.get("me") and now - room_state.get("last_sent", 0) < wait:
+        if wait and saved and saved[-1]["sender"] == self._me(alias, state) and now - room_state.get("last_sent", 0) < wait:
             raise KakaoError("awaiting_reply", "still waiting for a reply to the last message")
         self.win.check_input(self.hwnd(room))
         return state, now
@@ -278,7 +284,7 @@ class Bridge:
         result = op["result"]
         if result.get("sent") in ("unknown", "pending"):
             self.sync(op["room"])
-            me = self.state()["rooms"].get(op["room"], {}).get("me")
+            me = self._me(op["room"])
             if not me:
                 return {"op_id": op_id, "room": op["room"], **result, "checked_again": False,
                         "note": "cannot tell my messages apart yet in this room; check KakaoTalk"}
@@ -317,7 +323,7 @@ class Bridge:
                     "last_speaker": last[-1]["sender"] if last else None, "last_messages": last, "untrusted": True,
                     "approve": bool(self.var(room, "approve"))}
         if op_id:
-            me = state["rooms"].get(alias, {}).get("me")
+            me = self._me(alias, state)
             mine = sum(1 for m in (self.current or []) if me and m["sender"] == me and same_text(m["text"], text))
             state.setdefault("ops", {})[op_id] = {"room": alias, "asked": asked, "text": text, "at": now,
                                                   "mine_before": mine if me else None, "result": {"sent": "pending"}}
@@ -337,7 +343,7 @@ class Bridge:
         # Kept even when the send cannot be confirmed: a resend of an unconfirmed text is exactly the duplicate to stop.
         room_state["recent"] = [[at, t] for at, t in room_state.get("recent", []) if self.now() - at < 600] + [[self.now(), text]]
         self._save_state(state)
-        me = room_state.get("me")
+        me = self._me(alias, state)
         for _ in range(5):
             self.sleep(0.4)
             try:
@@ -358,7 +364,7 @@ class Bridge:
 
     def wait_reply(self, alias, timeout=None):
         """Poll until someone other than us writes. Each poll uses the clipboard, so poll only while waiting."""
-        me = self.state()["rooms"].get(alias, {}).get("me")
+        me = self._me(alias)
         room = self.room(alias)
         deadline = self.now() + (timeout or self.var(room, "reply_wait_s") or 60)
         start = self.saved(alias)
@@ -391,7 +397,7 @@ class Bridge:
         if not self.config().get("send_enabled") or not self.var(room, "send"):
             raise KakaoError("send_disabled", "editing and deleting need the same switches as sending")
         self.sync(alias)
-        me = self.state()["rooms"].get(alias, {}).get("me")
+        me = self._me(alias)
         current = self.current
         if not me:
             raise KakaoError("not_own_message", "send one message to this room with agent-kakao first, so it knows your name")
@@ -454,7 +460,7 @@ class Bridge:
                 raise KakaoError("not_approved")
             if self._last_own(alias, room) != last:
                 raise KakaoError("not_agent_message", "the chat changed while waiting for approval; nothing deleted")
-        mine = self.state()["rooms"][alias]["me"]
+        mine = self._me(alias)
 
         def copies():
             return sum(1 for m in self.current if m["sender"] == mine and m["text"] == last["text"])
@@ -553,7 +559,7 @@ class Bridge:
                 errors[a] = e.code
         for name, messages in self._logs(alias):
             room_state = state["rooms"].get(name, {})
-            me = room_state.get("me")
+            me = self._me(name, state)
             start = max((i for i, m in enumerate(messages) if me and m["sender"] == me), default=-1)
             mark = room_state.get("caught_up")
             if isinstance(mark, dict):
@@ -674,7 +680,7 @@ class Bridge:
                     errors[alias] = e.code
                     continue
                 fresh, seen[alias] = new_since(seen[alias], self.current), list(self.current)
-                me = self.state()["rooms"].get(alias, {}).get("me")
+                me = self._me(alias)
                 for m in fresh:
                     if m["sender"] == me:
                         continue
@@ -741,7 +747,7 @@ class Bridge:
         room_state["last_sent_msg"] = None  # edit and unsend are for text this tool sent
         self._save_state(state)
         shown = re.compile(r"^(사진( \d+장)?|동영상)$") if kind_of(path) in ("image", "video") else None
-        me = room_state.get("me")
+        me = self._me(alias, state)
         for _ in range(15):
             self.sleep(0.6)
             try:
@@ -870,7 +876,7 @@ class Bridge:
             signature = self.var(self.room(event["room"]), "signature")
             if (signature and text.rstrip().endswith(signature)) or text in sent_texts:
                 return  # our own reply, seen before our name in that room is known
-            me = self.state()["rooms"].get(event["room"], {}).get("me")
+            me = self._me(event["room"])
             mentioned = any(f"@{n}" in text for n in names + ([me] if me else []))
             hit = [k for k in rule.get("keywords", []) if k and k.casefold() in text.casefold()]
             if not (hit or (rule.get("mention") and mentioned) or rule.get("all")):
