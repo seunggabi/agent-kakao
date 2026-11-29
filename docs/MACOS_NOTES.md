@@ -263,6 +263,10 @@ with three lines and an emoji, a message near the length limit, the duplicate bl
 
 Also run: `room <alias> mute` twice (on, then off again) and `room <alias> pin`.
 
+`read` on a group room with other people's messages: of 40 messages, 20 read as own and 20 under two contact names,
+none as the unknown sender, five as `사진`. And on your own chat: its window is titled with your own name, not
+`나와의 채팅`, so add it under your name; the row in the list reads `나와의 채팅, <name>` and matches either way.
+
 Not run on a real room: `room` with read or hide, `ask`, `wait` and `watch` (they need someone to answer), the queue
 while the screen is locked, and `schedule`. `leave` raises `unsupported_on_macos`: `채팅방 나가기` has never been pressed,
 and this app's `모두에게서 삭제` acts with no confirmation, so nothing may assume that leaving asks first.
