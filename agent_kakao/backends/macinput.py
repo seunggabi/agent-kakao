@@ -38,7 +38,7 @@ HID_TAP = 0  # CGEventTypes.h: "typedef CF_ENUM(uint32_t, CGEventTapLocation) {"
 # integer field that contains the mouse button click state. A click state of 1 represents a single click. A click
 # state of 2 represents a double-click."
 CLICK_STATE = 1
-PARENT_DEPTH = 8  # how far up AXParent a hit element may sit below the target
+PARENT_DEPTH = 3  # how far up AXParent a hit element may sit below the target
 EDGE = 2.0  # a click point stays at least this many points inside the element's edges
 MAX_POINTS = 5  # candidate click points per call
 CENTRE = (0.5, 0.5)
@@ -271,11 +271,12 @@ def click_element(app, window, element, *, count=1, where=CENTRE, locked, hit=el
     The click point: where is (fx, fy), fractions of element's frame (default the centre), kept at least EDGE points
     inside its edges; or up to MAX_POINTS such pairs, of which the first that passes the checks is used. That choice is
     made in the first pass; the second pass checks the chosen point only and never falls back to another candidate.
-    Every check runs again right before posting; a double click is one guarded target, with no hit-test between its
-    two clicks (the first may change what is under the pointer). After the post nothing raises: the pointer goes back
-    where it was and the click point is returned. No retries, nothing beyond count clicks. A count other than 1 or 2,
-    or a bad where, raises ValueError before anything. locked, hit, post, cursor_now, restore and shown are the system
-    effects, for tests."""
+    Every check runs again right before posting. The gap between that last check and the post is microseconds but
+    not closed: an overlay appearing in that instant would get the click. A double click is one guarded target, with
+    no hit-test between its two clicks (the first may change what is under the pointer). After the post nothing
+    raises: the pointer goes back where it was and the click point is returned. No retries, nothing beyond count
+    clicks. A count other than 1 or 2, or a bad where, raises ValueError before anything. locked, hit, post,
+    cursor_now, restore and shown are the system effects, for tests."""
     count, points = _count(count), _where(where)
     try:
         chosen, _, _ = _verify(app, window, element, locked, hit, shown, points)

@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 import unicodedata
-from . import ax, macboard
+from . import ax, macboard, macinput
 from .ax import AXFailure
 from ..errors import KakaoError
 from ..messages import DATE_RE, MSG_RE, same_text, truncated
@@ -48,6 +48,10 @@ UNREAD_RE = re.compile(r"안읽음\s*(\d+)(?:,.*)?", re.S)
 # Sending a file: 편집 > 붙여넣기 with the file on the pasteboard opens this sheet on the chat window.
 EDIT_MENU, PASTE_ITEM, FILE_SHEET_TEXTS, SEND_ONE = "편집", "붙여넣기", ["파일 전송"], "1개 전송"
 FILE_SHEET_WAIT_S, FRONT_WAIT_S = 3.0, 2.0
+# The photo viewer: a new window with the photo, a 더보기 button and its own close button.
+VIEWER_MORE, VIEWER_WAIT_S, VIEWER_DRAW_S, CLOSE_WAIT_S = "더보기", 3.0, 0.8, 2.0
+# The "view all" strip answers a hit-test 15% or 85% down, not at its centre (live); its viewer's caption ends so.
+STRIP_POINTS, FULL_CAPTION = [(0.5, 0.5), (0.5, 0.15), (0.5, 0.85)], "님의 메시지"
 MAX_DEPTH, MAX_NODES = 12, 3000
 # Measured on a 380 px window: an own body's right gap is always 18 px, an incoming body's left gap always 60 px.
 OWN_RIGHT_MAX, OWN_LEFT_MIN, IN_LEFT = 30, 70, (50, 70)
@@ -114,7 +118,7 @@ def _norm(text):
 
 # --- pure row parsing, so it can be tested and extended without AX ---
 
-def parse_cell(items, bounds):
+def parse_cell(items, bounds, depths=None):
     """One message-table row from its cells' descendants, as (role, value, frame, description) tuples in tree order.
     bounds is the window's (left, right) edge. Returns {"kind": "end" | "date" | "gap" | "message" | "other", ...}.
 
@@ -135,9 +139,18 @@ def parse_cell(items, bounds):
     files = [i for i, it in enumerate(items) if it[0] == "AXGroup" and it[3] == FILE_GROUP]
     file_name = None
     if files and not texts_:
-        # The file name is the first static text inside the group; validity and size follow it.
-        file_name = next((it[1].strip() for it in items[files[0] + 1:]
+        # The file name is the first static text inside the group; validity and size follow it. With depths (the
+        # tree depth of each item) only the group's own subtree counts, so a group with no text of its own never
+        # takes the time or the read count after it for a name.
+        g = files[0]
+        inside = items[g + 1:]
+        if depths is not None:
+            end = next((j for j in range(g + 1, len(items)) if depths[j] <= depths[g]), len(items))
+            inside = items[g + 1:end]
+        file_name = next((it[1].strip() for it in inside
                           if it[0] == "AXStaticText" and isinstance(it[1], str) and it[1].strip()), None)
+    if files and not texts_ and file_name is None:
+        return {"kind": "other"}  # a file bubble without its name (expired, unknown): neither a file nor a photo
     if texts_ or images or file_name:
         a = texts_[-1] if texts_ else files[0] if file_name else images[0]
         role, value, frame, _ = items[a]
@@ -376,7 +389,7 @@ def _parts(window):
             "close": found["described"].get(CLOSE, [])}
 
 
-def _flatten(el, items, els, depth=0):
+def _flatten(el, items, els, depth=0, depths=None):
     for k in _kids(el):
         role = _str(k, "AXRole")
         if role in SKIP_ROLES:  # an open context menu hangs under the text area
@@ -386,8 +399,10 @@ def _flatten(el, items, els, depth=0):
         desc = _str(k, "AXDescription") if role in ("AXButton", "AXGroup") else None
         items.append((role, value, frame, desc))
         els.append(k)
+        if depths is not None:
+            depths.append(depth)
         if depth < 4 and role != "AXButton":  # an avatar image inside the 프로필 button is not a photo
-            _flatten(k, items, els, depth + 1)
+            _flatten(k, items, els, depth + 1, depths)
 
 
 def _ax_errors(fn):
@@ -413,7 +428,8 @@ class MacOS:
     own_sender = OWN_SENDER  # Bridge uses this as "me" instead of learning it from the first send
 
     def __init__(self, pid_of=None, trusted=None, app=None, screen_locked=None, run=None,
-                 sleep=None, clock=None, windows_of=None, capture_allowed=None, board=None, front_pid=None):
+                 sleep=None, clock=None, windows_of=None, capture_allowed=None, board=None, front_pid=None,
+                 click=None):
         self.pid_of = pid_of or ax.pid_of
         self.trusted = trusted or ax.trusted
         self.make_app = app or ax.Element.app
@@ -423,6 +439,7 @@ class MacOS:
         self.capture_allowed = capture_allowed or ax.capture_allowed
         self.board = board or macboard  # the pasteboard: send_file only
         self.front_pid = front_pid or ax.front_pid
+        self.click = click or macinput.click_element  # the one guarded real click: newest_photo only
         self.sleep = sleep or time.sleep
         self.clock = clock or time.monotonic
         self.pid, self._el = None, None
@@ -675,12 +692,13 @@ class MacOS:
         for row in _kids(table):
             if _str(row, "AXRole") != "AXRow":
                 continue
-            items, els = [], []
+            items, els, depths = [], [], []
             for cell in _kids(row):
-                _flatten(cell, items, els)
-            parsed = parse_cell(items, bounds)
+                _flatten(cell, items, els, 0, depths)
+            parsed = parse_cell(items, bounds, depths)
             index = parsed.get("area", parsed.get("button"))
             parsed["el"] = els[index] if index is not None else None
+            parsed["cell"] = next((c for c in _kids(row) if _str(c, "AXRole") == "AXCell"), None)
             parsed["checks"] = [(el, bool(it[1])) for it, el in zip(items, els) if it[0] == "AXCheckBox"]
             out.append(parsed)
         return out
@@ -1143,30 +1161,29 @@ class MacOS:
     def _unsupported(self, what):
         raise KakaoError("unsupported_on_macos", f"{what}: {UNSUPPORTED}")
 
-    def open_full(self, hwnd):
-        self._unsupported("the full-text viewer")
-
-    def newest_photo(self, hwnd):
-        self._unsupported("the photo viewer")
 
     @_ax_errors
     def window_capture(self, hwnd):
         """(width, height, PNG bytes) of the chat window. The window server captures it by number, so it works while
-        the window is covered or on another Space. The number comes from matching the window's frame against the
-        app's windows, which needs no title. Needs the Screen Recording grant; the file lives in a private temporary
-        folder only for the moment of the capture."""
+        the window is covered or on another Space. Needs the Screen Recording grant."""
         self._chat(hwnd, act=False)
-        frame = _frame(hwnd.element)
+        return self._capture(hwnd.element, "the chat window")
+
+    def _capture(self, window, what, among=None):
+        """(width, height, PNG bytes) of any app window. Its window-server number comes from matching its AX frame
+        against the app's windows (2 px tolerance; titles are not needed), restricted to the numbers in among when
+        given. The file lives in a private temporary folder only for the moment of the capture."""
+        frame = _frame(window)
         if frame is None:
-            raise KakaoError("control_not_found", "the chat window has no frame; no screenshot was taken")
+            raise KakaoError("control_not_found", f"{what} has no frame; no screenshot was taken")
         if not self.capture_allowed():
             raise KakaoError("no_screen_recording", "allow Screen Recording for the app that runs agent-kakao "
                              "(System Settings > Privacy & Security), then try again")
         # The window server's bounds sit a pixel inside the frame AX reports.
         hits = [number for number, bounds in self.windows_of(self.pid)
-                if all(abs(a - b) <= 2 for a, b in zip(bounds, frame))]
+                if (among is None or number in among) and all(abs(a - b) <= 2 for a, b in zip(bounds, frame))]
         if len(hits) != 1:
-            raise KakaoError("control_not_found", "could not tell which window to capture; no screenshot was taken")
+            raise KakaoError("control_not_found", f"could not tell which window is {what}; no screenshot was taken")
         with tempfile.TemporaryDirectory(prefix="agent-kakao-") as tmp:
             path = pathlib.Path(tmp) / "window.png"
             try:
@@ -1179,6 +1196,192 @@ class MacOS:
             raise KakaoError("capture_failed", "the screenshot was not a PNG")
         width, height = struct.unpack(">II", data[16:24])
         return width, height, data
+
+    # --- the one real click: bring KakaoTalk to the front, click through macinput, give the front back ---
+
+    def _activate(self, app, hwnd, what):
+        """Bring KakaoTalk to the front with this chat window focused, or focus_failed (nothing <what>)."""
+        _quiet(app.set, "AXFrontmost", True)
+        _quiet(hwnd.element.perform, "AXRaise")
+        if not self._wait(lambda: _get(app, "AXFrontmost") is True and _get(app, "AXFocusedWindow") == hwnd.element,
+                          limit=FRONT_WAIT_S):
+            raise KakaoError("focus_failed", f"KakaoTalk did not come to the front with this chat; nothing {what}")
+
+    def _give_front(self, front, app=None):
+        """Give the front back to the app that had it (pure AX), only while KakaoTalk is still in front: a person who
+        moved to a third app meanwhile keeps it. Never raises."""
+        try:
+            if app is not None and _get(app, "AXFrontmost") is not True:
+                return
+        except Exception:
+            return
+        if front and front != self.pid:
+            _quiet(lambda: self.make_app(front).set("AXFrontmost", True))
+
+    def _bottom_into_view(self, table, element):
+        """Make element lie inside the message table's viewport, scrolling to the bottom once if needed."""
+        area = _get(table, "AXParent")
+        if area is None or not hasattr(area, "attr"):
+            raise KakaoError("control_not_found", "the message list has no scroll area; no click was made")
+
+        def inside(el):
+            f, v = _frame(el), _frame(area)
+            return bool(f and v and f[0] >= v[0] and f[1] >= v[1] and f[0] + f[2] <= v[0] + v[2]
+                        and f[1] + f[3] <= v[1] + v[3])
+        if inside(element):
+            return True
+        bars = [k for k in _kids(area) if _str(k, "AXRole") == "AXScrollBar"]
+        bars = [b for b in bars if _str(b, "AXOrientation") == "AXVerticalOrientation"] or bars
+        if len(bars) == 1:
+            _quiet(bars[0].set, "AXValue", 1.0)
+            self.sleep(0.3)
+        return False
+
+    def _last_block(self, hwnd, wanted):
+        """(parts, last row) when the last non-empty row passes wanted(row), else bubble_not_found."""
+        parts = self._chat(hwnd)
+        content = [r for r in self._rows(hwnd.element, parts["table"]) if r["kind"] != "end"]
+        if not content or not wanted(content[-1]):
+            raise KakaoError("bubble_not_found", "the lowest block in the chat is not the one wanted; nothing clicked")
+        return parts, content[-1]
+
+    def _click_last(self, hwnd, wanted, element_of, count=2, where=macinput.CENTRE):
+        """Activate KakaoTalk and post count clicks (2: a double click) on the last row's element. Returns
+        (app, front, windows before, window numbers before); on refusal the front is given back and it raises."""
+        parts, last = self._last_block(hwnd, wanted)
+        element = element_of(last)
+        if not self._bottom_into_view(parts["table"], element):
+            parts, last = self._last_block(hwnd, wanted)
+            element = element_of(last)
+            if not self._bottom_into_view(parts["table"], element):
+                raise KakaoError("control_not_found", "the lowest block is not fully in view; nothing clicked")
+        front = self.front_pid()
+        app = self._app()
+        try:
+            self._activate(app, hwnd, "clicked")
+            before = self._windows(app)  # in front, AXWindows lists every window
+            numbers = {n for n, _ in self.windows_of(self.pid)}
+            self.click(app, hwnd.element, element, count=count, where=where, locked=self.screen_locked)
+        except BaseException:
+            self._give_front(front, app)
+            raise
+        return app, front, before, numbers
+
+    @_ax_errors
+    def newest_photo(self, hwnd):
+        """(width, height, PNG bytes) of KakaoTalk's photo viewer showing the chat's newest photo. The last row must
+        be a photo; KakaoTalk comes to the front for a moment and macinput posts one guarded double click on it,
+        which opens the viewer as a new window. That window is captured, closed with its own close button, and the
+        front goes back to the app that had it. A window this call did not identify as the viewer is never closed."""
+        app, front, before, numbers = self._click_last(
+            hwnd, lambda r: r["kind"] == "message" and r.get("image") and not r["areas"], lambda r: r["el"])
+        try:
+            def new_windows():
+                found = [w for w in self._windows(app) if not any(w == b for b in before)]
+                return found or None
+            new = self._wait(new_windows, limit=VIEWER_WAIT_S)
+            if not new:
+                raise KakaoError("viewer_not_found", "the photo viewer did not open")
+            self.sleep(0.3)  # a second window can follow the first
+            new = new_windows() or []
+            if len(new) != 1 or not self._is_viewer(new[0]):
+                raise KakaoError("viewer_not_found", "the window that opened is not the photo viewer; nothing was closed")
+        except BaseException:
+            self._give_front(front, app)
+            raise
+        viewer = new[0]
+        try:
+            self.sleep(VIEWER_DRAW_S)  # unverified tuning: the viewer may take a moment to draw the photo
+            fresh = {n for n, _ in self.windows_of(self.pid)} - numbers
+            return self._capture(viewer, "the photo viewer", among=fresh or None)
+        finally:
+            self._close_viewer(viewer)
+            self._give_front(front, app)
+
+    @staticmethod
+    def _is_viewer(w):
+        """The photo viewer: an ordinary window that is not a chat window or the main window, with its own close
+        button, an image and a button described 더보기 among its children."""
+        if _str(w, "AXRole") != "AXWindow" or _str(w, "AXIdentifier") == MAIN_ID or _parts(w) is not None:
+            return False
+        kids = _kids(w)
+        return (hasattr(_get(w, "AXCloseButton"), "perform") and any(_str(k, "AXRole") == "AXImage" for k in kids)
+                and any(_str(k, "AXRole") == "AXButton" and _str(k, "AXDescription") == VIEWER_MORE for k in kids))
+
+    def _close_viewer(self, viewer):
+        try:
+            button = _get(viewer, "AXCloseButton")
+            if hasattr(button, "perform"):
+                _quiet(button.perform, "AXPress")
+            deadline = self.clock() + CLOSE_WAIT_S
+            while self.clock() < deadline:
+                try:
+                    viewer.attr("AXRole")
+                except AXFailure:
+                    return
+                self.sleep(0.1)
+        except Exception:
+            pass
+
+    def _click_full_strip(self, hwnd):
+        """The last row must be a cut text message (own or incoming) with exactly one untitled, undescribed button
+        (the "view all" strip) in its cell. KakaoTalk comes to the front and macinput clicks the strip once; the
+        strip answers a hit-test 15% or 85% down, not at its centre, so those points follow the centre."""
+        def strip_of(row):
+            found = [k for k in _walk(row["cell"], limit=3) if _str(k, "AXRole") == "AXButton"
+                     and not _str(k, "AXTitle") and not _str(k, "AXDescription")]
+            if len(found) != 1:
+                raise KakaoError("bubble_not_found", "no single view-all strip next to the last message; nothing clicked")
+            return found[0]
+        wanted = (lambda r: r["kind"] == "message" and r["areas"] == 1 and truncated(r["body"]))
+        return self._click_last(hwnd, wanted, strip_of, count=1, where=STRIP_POINTS)
+
+    @_ax_errors
+    def open_full(self, hwnd):
+        """The full text of the last message, which the chat shows cut at about 500 characters with a "view all"
+        strip. One guarded click on the strip opens a dialog window (subrole AXDialog) holding the whole text in a
+        text area and `<name>님의 메시지`; the text is read, the dialog is closed with its own close button and the
+        front goes back. A window this call did not identify as that dialog is never closed. If closing fails the
+        text is still returned, as on Windows, whose open_full closes the viewer without checking; the dialog left
+        open then makes later actions stop with control_not_found (a KakaoTalk dialog is in the way)."""
+        app, front, before, _ = self._click_full_strip(hwnd)
+        try:
+            def new_windows():
+                found = [w for w in self._windows(app) if not any(w == b for b in before)]
+                return found or None
+            new = self._wait(new_windows, limit=VIEWER_WAIT_S)
+            if not new:
+                raise KakaoError("viewer_not_found", "the full-text viewer did not open")
+            self.sleep(0.3)
+            new = new_windows() or []
+            text = self._full_text(new[0]) if len(new) == 1 else None
+            if text is None:
+                raise KakaoError("viewer_not_found", "the window that opened is not the full-text viewer; nothing was "
+                                 "closed")
+        except BaseException:
+            self._give_front(front, app)
+            raise
+        try:
+            if not text.strip():
+                raise KakaoError("empty_transcript", "the full-text viewer showed no text")
+            return text
+        finally:
+            self._close_viewer(new[0])
+            self._give_front(front, app)
+
+    @staticmethod
+    def _full_text(w):
+        """The full text when w is the full-text viewer: an AXDialog window, not a chat window, with its own close
+        button, exactly one text area inside a scroll area holding a string, and a static text ending 님의 메시지.
+        None otherwise."""
+        if (_str(w, "AXRole") != "AXWindow" or _str(w, "AXSubrole") != "AXDialog" or _parts(w) is not None
+                or not hasattr(_get(w, "AXCloseButton"), "perform")):
+            return None
+        found = _scan(w)
+        if len(found["areas"]) != 1 or not any(isinstance(t, str) and t.endswith(FULL_CAPTION) for t in found["texts"]):
+            return None
+        value = _get(found["areas"][0], "AXValue")
+        return _norm(value) if isinstance(value, str) else None
 
     @_ax_errors
     def send_file(self, hwnd, path):
@@ -1194,6 +1397,8 @@ class MacOS:
         touching it. A surface that is not the send sheet (an alert about the file, say) is never clicked: it stays
         open for the person and the call raises file_rejected."""
         self._encodable(str(path))
+        if not pathlib.PurePosixPath(str(path)).is_absolute():
+            raise KakaoError("invalid_args", "send_file takes an absolute path; nothing sent")
         name = pathlib.Path(path).name
         want = str(path)
         parts = self._chat(hwnd)
@@ -1205,7 +1410,8 @@ class MacOS:
         if found is None or saved is None:
             raise KakaoError("clipboard_busy", "the pasteboard could not be read; nothing sent")
         if board.only_non_text(found):
-            raise KakaoError("clipboard_has_non_text", "the pasteboard holds an image or file; stopped so it is not lost")
+            raise KakaoError("clipboard_has_non_text", "the pasteboard holds an image or a copied file; stopped so it "
+                             "is not lost")
         front = self.front_pid()
         app = self._app()
         restored = []
@@ -1214,19 +1420,15 @@ class MacOS:
             if restored:
                 return
             restored.append(True)
-            _quiet(board.put_text, saved)
-            if front and front != self.pid:
-                _quiet(lambda: self.make_app(front).set("AXFrontmost", True))
+            if saved or found:  # an empty pasteboard stays empty rather than turning into empty text
+                _quiet(board.put_text, saved)
+            self._give_front(front, app)
 
-        sheet = None
+        sheet, button, done = None, None, False
         try:
             if not board.put_file(want) or not _same_name(board.file(), want):
                 raise KakaoError("picker_unexpected", "the pasteboard did not take the file; nothing sent")
-            _quiet(app.set, "AXFrontmost", True)
-            _quiet(hwnd.element.perform, "AXRaise")
-            if not self._wait(lambda: _get(app, "AXFrontmost") is True and _get(app, "AXFocusedWindow") == hwnd.element,
-                              limit=FRONT_WAIT_S):
-                raise KakaoError("focus_failed", "KakaoTalk did not come to the front with this chat; nothing sent")
+            self._activate(app, hwnd, "sent")
             _quiet(box.set, "AXFocused", True)
             if not self._wait(lambda: _get(app, "AXFocusedUIElement") == box, limit=FRONT_WAIT_S):
                 raise KakaoError("focus_failed", "the input box did not take the focus; nothing sent")
@@ -1234,19 +1436,25 @@ class MacOS:
             if not parts["input"] == box:
                 raise KakaoError("focus_failed", "the chat window changed; nothing sent")
             self._guard_input(parts)
+            paste = self._paste_item(app)
+            # 붙여넣기 acts on whatever window is key, so everything is checked again right before the press.
+            if not (_get(app, "AXFrontmost") is True and _get(app, "AXFocusedWindow") == hwnd.element
+                    and _get(app, "AXFocusedUIElement") == box):
+                raise KakaoError("focus_failed", "the focus moved before the paste; nothing sent")
+            if self._value(box):
+                raise KakaoError("input_not_empty", "the input box took text before the paste; nothing sent")
             if not _same_name(board.file(), want):
                 raise KakaoError("picker_unexpected", "the pasteboard changed before the paste; nothing sent")
-            paste = self._paste_item(app)
             _quiet(paste.perform, "AXPress")
             sheet = self._wait(lambda: self._file_sheet(hwnd, name), limit=FILE_SHEET_WAIT_S)
             if sheet is None:
-                # No sheet: the paste may have typed the path or the name into the input instead.
+                # The input was empty before the paste, so anything in it now came from this paste.
                 try:
-                    now = self._value(box)
-                    if now and (want in now or name in now):
+                    if self._value(box):
                         _quiet(box.set, "AXValue", "")
                 except (KakaoError, AXFailure):
                     pass
+                self._cancel_stray_sheet(app, hwnd, name)
                 raise KakaoError("file_dialog_not_found", "KakaoTalk did not show its send sheet; nothing sent")
             self._check_sheet(sheet)
             restore()  # before the irreversible press; a failure here must not stop or undo the send
@@ -1254,16 +1462,32 @@ class MacOS:
             if again is None or again["kind"] != "send" or not again["sheet"] == sheet["sheet"]:
                 raise KakaoError("file_dialog_not_found", "the send sheet changed before the press; nothing sent")
             button = again["send"]
-        except Exception as e:
-            if sheet is None:
-                sheet = _quiet(self._file_sheet, hwnd, name)
-            if sheet and sheet["kind"] in ("send", "wrong") and sheet["cancel"] is not None:
-                _quiet(sheet["cancel"].perform, "AXPress")
-            restore()
-            if isinstance(e, KakaoError):
-                raise
-            raise KakaoError("control_not_found", f"the chat window did not answer ({e}); nothing sent") from e
+            done = True
+        finally:
+            if not done:
+                if sheet is None:
+                    sheet = _quiet(self._file_sheet, hwnd, name)
+                if sheet and sheet["kind"] in ("send", "wrong") and sheet["cancel"] is not None:
+                    _quiet(sheet["cancel"].perform, "AXPress")
+                restore()
         _quiet(button.perform, "AXPress")
+
+    def _cancel_stray_sheet(self, app, hwnd, name):
+        """A paste that reached another KakaoTalk window opens its sheet there. When exactly one 파일 전송 sheet
+        elsewhere lists exactly this file name, it is ours by content: press its 취소. Nothing else is touched."""
+        found = []
+        for w in self._windows(app):
+            if w == hwnd.element:
+                continue
+            try:
+                got = self._file_sheet(ChatWindow(w, None), name)
+            except (KakaoError, AXFailure):
+                continue
+            if got and got["kind"] in ("send", "wrong"):
+                found.append(got)
+        ours = [g for g in found if g["kind"] == "send"]
+        if len(found) == 1 and len(ours) == 1:
+            _quiet(ours[0]["cancel"].perform, "AXPress")
 
     def _paste_item(self, app):
         """편집 > 붙여넣기 from the menu bar: exactly one, enabled (it turns enabled a moment after activation)."""
@@ -1294,7 +1518,10 @@ class MacOS:
         cancels, sends = found["buttons"].get(CANCEL, []), found["buttons"].get(SEND_ONE, [])
         if texts != FILE_SHEET_TEXTS or len(found["tables"]) != 1:
             return {"kind": "other", "sheet": sheet, "cancel": None}
-        rows = [r for r in _kids(found["tables"][0]) if _str(r, "AXRole") == "AXRow"]
+        kids = _kids(found["tables"][0])
+        if any(_str(k, "AXRole") not in ("AXRow", "AXColumn", "AXGroup") for k in kids):
+            return {"kind": "wrong", "sheet": sheet, "cancel": cancels[0] if len(cancels) == 1 else None}
+        rows = [r for r in kids if _str(r, "AXRole") == "AXRow"]
         names = []
         for row in rows:
             cells = [c for c in _kids(row) if _str(c, "AXRole") == "AXCell"]

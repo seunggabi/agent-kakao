@@ -233,6 +233,7 @@ for bad in (0, 3, -1, True, False, 1.0, 2.0, "2", None):
 run = Run([label.copy()])
 assert run.click(app, win, strip) == (300.0, 560.0) and len(run.posts) == 1
 deep = strip
+assert mi.PARENT_DEPTH == 3, "the hit element may sit at most 3 levels below the target"
 for i in range(mi.PARENT_DEPTH):
     deep = Fake(f"d{i}", parent=deep)
 run = Run([deep])

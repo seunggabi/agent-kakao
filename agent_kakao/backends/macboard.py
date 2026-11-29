@@ -2,10 +2,13 @@
 with the file on the pasteboard. Everything runs as a subprocess with a list argv and a timeout; a path goes to
 AppleScript as an argv item (`on run argv`), never into the script's source.
 
-What is saved and restored is the plain-text flavour only. Anything else that was on the pasteboard (an image, rich
-text, a copied file) would be lost, so kinds() lets the caller refuse when such a flavour is there with no text,
-the same guard Windows applies (`clipboard_has_non_text`). Rich text that sits next to plain text loses its
-formatting, as on Windows, where only the plain text is put back."""
+What is saved and restored is the plain-text flavour only. Anything else that was on the pasteboard (an image, a
+copied file, which Finder puts there next to its name as text) would be lost, so kinds() lets the caller refuse when
+any such flavour is there (`clipboard_has_non_text`, stricter than Windows, which refuses only when no text is on
+the clipboard). Rich text that sits next to plain text loses its formatting, as on Windows, where only the plain
+text is put back. Every call runs with a UTF-8 locale: pbpaste and pbcopy encode by the locale, and under C or an
+empty one (launchd, agent runtimes) Korean text would be damaged on the way out and back."""
+import os
 import subprocess
 
 TIMEOUT_S = 10
@@ -17,9 +20,13 @@ TEXT_KINDS = frozenset({"string", "Unicode text", "«class utf8»", "«class ut1
                         "«class RTF »", "«class HTML»"})
 
 
+def _env():
+    return {**os.environ, "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+
+
 def _run(run, argv, data=None):
     try:
-        out = (run or subprocess.run)(argv, input=data, capture_output=True, timeout=TIMEOUT_S)
+        out = (run or subprocess.run)(argv, input=data, capture_output=True, timeout=TIMEOUT_S, env=_env())
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return out if out.returncode == 0 else None
@@ -58,5 +65,5 @@ def kinds(run=None):
 
 
 def only_non_text(found):
-    """True when the pasteboard holds something but no text flavour: restoring the text alone would lose it."""
-    return bool(found) and not any(k in TEXT_KINDS for k in found)
+    """True when the pasteboard holds any flavour that is not text: restoring the text alone would lose it."""
+    return bool(found) and any(k not in TEXT_KINDS for k in found)
