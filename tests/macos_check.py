@@ -344,6 +344,13 @@ assert (m["body"], m["own"], m["name"], m["areas"]) == ("파일: 보고서 (최�
 raw, _ = mac.build_transcript([mac.parse_cell(FILE + [("AXStaticText", "오전 8:14", None, None)], C)])
 assert [(x["sender"], x["text"]) for x in parse(raw)] == [("(나)", "파일: 보고서 (최종).pdf")], raw
 assert mac.parse_cell([("AXGroup", None, (700, 0, 282, 80), "파일")], C)["kind"] == "other", "a file group with no name is not a message"
+# macOS hands file names back decomposed (Korean as jamo): names compare in composed form, and a file reads composed.
+import unicodedata  # noqa: E402
+NFD = unicodedata.normalize("NFD", "/tmp/에이전트 테스트.txt")
+assert NFD != "/tmp/에이전트 테스트.txt" and mac._same_name(NFD, "/tmp/에이전트 테스트.txt") and not mac._same_name(NFD, "/tmp/다른.txt")
+assert not mac._same_name(None, "/tmp/x") and mac._nfc(None) is None
+m = mac.parse_cell([("AXGroup", None, (700, 0, 282, 80), "파일"), ("AXStaticText", unicodedata.normalize("NFD", "보고서.pdf"), None, None)], C)
+assert m["body"] == "파일: 보고서.pdf" and unicodedata.is_normalized("NFC", m["body"])
 # A long message is cut at about 500 characters with an ellipsis; it reads back with the mark Bridge knows.
 cut = mac.parse_cell([("AXTextArea", "가" * 498 + " …", (600, 0, 100, 20), None), ("AXButton", None, None, None)], C)
 assert cut["body"] == "가" * 498 + "..." and messages.truncated(cut["body"]), cut["body"][-8:]
@@ -983,8 +990,197 @@ pwin = backend(App(other_pop))
 pwin.read_all(pwin.chat_windows()["팝오버"][0])
 assert odd == [1, "x"], "an unknown popover is cancelled too, and pressing stops"
 
+# --- send_file: the pasteboard, a moment in front, 편집 > 붙여넣기, the 파일 전송 sheet, 1개 전송 ---
+
+
+class Board:
+    """The pasteboard: plain text plus at most one file, as macboard sees it."""
+
+    def __init__(self):
+        self.txt, self.f, self.k, self.log = b"saved text", None, ["string", "Unicode text"], []
+        self.change_on_second_read = False
+        self.reads = 0
+
+    only_non_text = staticmethod(mac.macboard.only_non_text)
+
+    def kinds(self):
+        return list(self.k)
+
+    def text(self):
+        return self.txt
+
+    def put_text(self, data):
+        self.log.append(("text", data))
+        self.txt, self.f = data, None
+        return True
+
+    def put_file(self, path):
+        self.log.append(("file", path))
+        self.f, self.txt = path, b""
+        return True
+
+    def file(self):
+        self.reads += 1
+        if self.change_on_second_read and self.reads >= 2:
+            self.f = None  # someone copied something else meanwhile
+        return self.f
+
+
+class FileDesk:
+    """A chat window, its app and another app in front, with the quirks seen live."""
+
+    def __init__(self, paste="sheet", focus_ok=True):
+        self.clock = Clock()
+        self.room = Room("파일방", [("안녕", False, "오전 9:00")])
+        self.board, self.paste = Board(), paste
+        self.state = {"front": False, "focused": None, "ui": None}
+        self.other = El("AXApplication", on={"set:AXFrontmost": lambda el, v: self.state.__setitem__("front", not v)})
+        self.room.window.on["AXRaise"] = lambda w: self.state.__setitem__("focused", w) if self.state["front"] else None
+        self.room.input.on["set:AXFocused"] = (lambda el, v: self.state.__setitem__("ui", el)) if focus_ok else (lambda el, v: None)
+        self.paste_item = El("AXMenuItem", AXTitle="붙여넣기", AXEnabled=lambda: self.state["front"],
+                             on={"AXPress": self._paste})
+        menubar = El("AXMenuBar", El("AXMenuBarItem", El("AXMenu", El("AXMenuItem", AXTitle="복사하기"), self.paste_item),
+                                     AXTitle="편집"))
+        self.el = El("AXApplication", AXWindows=lambda: [self.room.window] if self.state["front"] else [],
+                     AXFocusedWindow=lambda: self.state["focused"], AXMainWindow=lambda: None,
+                     AXFrontmost=lambda: self.state["front"], AXFocusedUIElement=lambda: self.state["ui"],
+                     AXMenuBar=menubar, on={"set:AXFrontmost": lambda el, v: self.state.__setitem__("front", v)})
+        self.sheet = self.cancel = self.send = None
+        self.backend = mac.MacOS(pid_of=lambda b: 4242, trusted=lambda: True,
+                                 app=lambda pid: self.el if pid == 4242 else self.other, screen_locked=lambda: False,
+                                 run=forbidden, sleep=self.clock.sleep, clock=self.clock, board=self.board,
+                                 front_pid=lambda: 777)
+        self.state["focused"] = self.room.window  # reachable while in the background
+        self.h = self.backend.chat_windows()["파일방"][0]
+
+    def _paste(self, item):
+        path = self.board.f
+        if not path or self.paste == "none":
+            return
+        if self.paste == "typed":
+            self.room.input.a["AXValue"] = path
+            return
+        name = pathlib.PurePosixPath(path).name
+        if self.paste == "alert":
+            self.sheet = El("AXSheet", text("이 파일을 열 수 없습니다."), El("AXButton", AXTitle="확인"))
+        else:
+            names = {"sheet": [name], "two": [name, "다른.pdf"], "renamed": ["다른.pdf"]}[self.paste]
+            rows = [El("AXRow", El("AXCell", El("AXImage"), text(n), text("22.0bytes"), El("AXButton"))) for n in names]
+            self.cancel = El("AXButton", AXTitle="취소", on={"AXPress": lambda b: self._drop()})
+            self.send = El("AXButton", AXTitle=f"{len(names)}개 전송", on={"AXPress": lambda b: self._send(name)},
+                           press_fails=True)
+            self.sheet = El("AXSheet", El("AXScrollArea", El("AXTable", *rows, El("AXColumn"))), self.cancel, self.send,
+                            El("AXButton", AXDescription="전송 메뉴"), text("파일 전송"))
+        self.room.window.kids.append(self.sheet)
+
+    def _drop(self):
+        if self.sheet in self.room.window.kids:
+            self.room.window.kids.remove(self.sheet)
+
+    def _send(self, name):
+        self._drop()
+        self.room.add(El("AXRow", El("AXCell", El("AXGroup", text(name), text("22.0bytes"), AXDescription="파일",
+                                                  frame=(682, 0, 200, 60)), text("오후 2:01"))))
+
+    def untouched(self):
+        """Nothing left behind: pasteboard text and front app back, no sheet, input empty."""
+        return (self.board.txt == b"saved text" and self.state["front"] is False and self.sheet not in self.room.window.kids
+                and self.room.input.a["AXValue"] == "")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    doc = pathlib.Path(tmp) / "보고서 (최종).pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    path = doc.as_posix()
+
+    d = FileDesk()
+    d.backend.send_file(d.h, path)  # 1개 전송 raises kAXErrorFailure while sending: nothing comes out
+    assert d.send.done == ["AXPress"] and d.untouched(), d.state
+    assert d.board.log == [("file", path), ("text", b"saved text")], "the text is back before the press"
+    assert parse(d.backend.read_raw(d.h))[-1] == {"date": "", "time": "오후 2:01", "sender": "(나)",
+                                                  "text": "파일: 보고서 (최종).pdf"}
+
+    for paste, expected in (("two", "file_dialog_not_found"), ("renamed", "file_dialog_not_found"),
+                            ("none", "file_dialog_not_found"), ("typed", "file_dialog_not_found")):
+        d = FileDesk(paste)
+        assert code(lambda: d.backend.send_file(d.h, path)) == expected, paste
+        assert d.untouched() and (d.send is None or d.send.done == []), paste
+        assert d.cancel is None or d.cancel.done == ["AXPress"], "our sheet is cancelled with its 취소"
+
+    d = FileDesk("alert")
+    assert code(lambda: d.backend.send_file(d.h, path)) == "file_rejected"
+    assert d.sheet in d.room.window.kids and d.sheet.kids[1].done == [], "an unknown surface is left open, unclicked"
+    assert d.board.txt == b"saved text" and d.state["front"] is False
+
+    d = FileDesk()
+    d.board.change_on_second_read = True
+    assert code(lambda: d.backend.send_file(d.h, path)) == "picker_unexpected"
+    assert d.paste_item.done == [] and d.untouched(), "the pasteboard changed between put and paste: no paste"
+
+    d = FileDesk(focus_ok=False)
+    assert code(lambda: d.backend.send_file(d.h, path)) == "focus_failed" and d.paste_item.done == [] and d.untouched()
+
+    d = FileDesk()
+    d.board.k = ["«class PNGf»"]
+    assert code(lambda: d.backend.send_file(d.h, path)) == "clipboard_has_non_text" and d.board.log == []
+
+    d = FileDesk()
+    d.room.input.a["AXValue"] = "쓰는 중"
+    assert code(lambda: d.backend.send_file(d.h, path)) == "input_not_empty" and d.board.log == []
+
+    # Through Bridge: the file shows up as 파일: <name> from us, so the send is verified.
+    d = FileDesk()
+    cfg = pathlib.Path(tmp) / "config.json"
+    cfg.write_text(json.dumps({"send_enabled": True, "defaults": {"min_interval_s": 0},
+                               "rooms": {"f": {"title": "파일방", "send": True}}}), "utf-8")
+    fb = Bridge(win=d.backend, approve=lambda t, x: True, data=pathlib.Path(tmp) / "fd", config=cfg, now=d.clock,
+                sleep=d.clock.sleep)
+    out = fb.send_file("f", path)
+    assert out["sent"] is True and out["verified"] is True, out
+
+# macboard and front_pid on fake processes: list argv, the path as an argv item, never in the script.
+calls = []
+
+
+class Ran:
+    def __init__(self, out=b"", rc=0):
+        self.stdout, self.returncode = out, rc
+
+
+def fake_run(argv, **kw):
+    calls.append((argv, kw.get("input")))
+    if argv[0] == "/usr/bin/pbpaste":
+        return Ran(b"text")
+    if argv[0] == "/usr/bin/osascript" and "furl" in argv[2]:
+        return Ran("/tmp/a b\"; rm.pdf\n".encode())
+    if argv[0] == "/usr/bin/osascript" and "clipboard info" in argv[2]:
+        return Ran("«class furl»\nstring\n".encode())
+    if argv[:2] == ["/usr/bin/lsappinfo", "front"]:
+        return Ran(b"ASN:0x0-0x43043:\n")
+    if argv[:2] == ["/usr/bin/lsappinfo", "info"]:
+        return Ran(b'[ NULL ]\n    pid = 4020 !cgsConnection\n')
+    return Ran()
+
+
+mb = mac.macboard
+weird = '/tmp/a b"; rm.pdf'
+assert mb.text(fake_run) == b"text" and mb.put_text(b"x", fake_run) and calls[-1] == (["/usr/bin/pbcopy"], b"x")
+assert mb.put_file(weird, fake_run) and calls[-1][0][-1] == weird and weird not in calls[-1][0][2]
+assert mb.file(fake_run) == weird and mb.kinds(fake_run) == ["«class furl»", "string"]
+assert mb.only_non_text(["«class furl»"]) and not mb.only_non_text([]) and not mb.only_non_text(["string"])
+assert mb.text(lambda *a, **k: Ran(rc=1)) is None and mb.file(lambda *a, **k: (_ for _ in ()).throw(OSError())) is None
+assert ax.front_pid(fake_run) == 4020 and calls[-1][0] == ["/usr/bin/lsappinfo", "info", "-only", "pid", "ASN:0x0-0x43043:"]
+assert ax.front_pid(lambda argv, **kw: Ran(b"garbage")) is None
+
+# Only send_file reaches the pasteboard.
+import ast  # noqa: E402
+tree = ast.parse((ROOT / "agent_kakao/backends/macos.py").read_text("utf-8"))
+users = {f.name for c in tree.body if isinstance(c, ast.ClassDef) for f in c.body if isinstance(f, ast.FunctionDef)
+         and any(isinstance(n, ast.Attribute) and n.attr == "board" for n in ast.walk(f))}
+assert users == {"__init__", "send_file"}, users
+
 # --- unsupported, honestly ---
-for call in (lambda: win.open_full(h), lambda: win.send_file(h, "/x"), lambda: win.channel_rooms(),
+for call in (lambda: win.open_full(h), lambda: win.channel_rooms(),
              lambda: win.leave_channel("방", None), lambda: win.leave_channels(), lambda: win.leave_old_channels(None),
              lambda: win.newest_photo(h)):
     assert code(call) == "unsupported_on_macos"

@@ -173,10 +173,25 @@ is covered or on another Space (a 380×640 window gave 760×1280 pixels). `scree
 ### Attachments
 
 The three buttons under the input have no AX actions. Their help texts are `추가 기능`, `이모티콘 ⌘E` and
-`파일전송 ⌘O`. So attaching a file needs a key event (⌘O) and then the system open panel, or the pasteboard and a
-paste. One try: with a file on the pasteboard and the room's input focused, a ⌘V key event posted to the process
-while KakaoTalk was in the background pasted nothing. Pressing `편집` → `붙여넣기` through AX instead is untried.
-Nothing is built: `send-file` raises `unsupported_on_macos`.
+`파일전송 ⌘O`. A file goes in through the pasteboard and the Edit menu instead, with no key or mouse event:
+
+- While KakaoTalk is in the background, `편집` → `붙여넣기` is disabled, also with the room's input focused. Setting
+  the app element's `AXFrontmost` (it is settable) and raising the window brings it to the front; the item is then
+  enabled.
+- With one file on the pasteboard, pressing `붙여넣기` opens an `AXSheet` on the chat window and sends nothing yet.
+  The sheet holds the text `파일 전송`, a table with one row per file (an image, the file name, the size, a button),
+  and the buttons `취소` and `1개 전송`, plus one described `전송 메뉴`.
+- The sheet stays reachable after KakaoTalk goes back to the background. `1개 전송` sends; its press returns
+  `kAXErrorFailure` like the others.
+- An image arrives as a photo (`사진`), anything else as `파일: <name>`.
+- macOS hands a path back from the pasteboard with Korean decomposed into jamo, so names are compared in composed
+  form. Without that, a Korean file name was refused before anything was pasted.
+- Only the plain text that was on the pasteboard is put back. An image, rich text or a file that was there is lost,
+  so `send-file` refuses when the pasteboard holds something that is not text.
+
+The cell menu of a file or photo you sent has `열기` (a file) or `폴더열기` (a photo), and no item that opens the photo
+viewer. Photo cells also do not open their menu reliably through `AXShowMenu`: of several tried, some did and some
+did not. So the photo viewer takes a real double click.
 
 ### Sending
 
@@ -264,7 +279,7 @@ Items are pressable by title:
 Run against a real room with `agent-kakao` itself, KakaoTalk in the background on another Space: `doctor`, `status`,
 `add`, `rooms`, `read` (which opens the room from the list by itself), `history`, `unread`, `send`, `send --stdin`
 with three lines and an emoji, a message near the length limit, the duplicate block, `edit`, `unsend --everyone`,
-`unsend` and `screenshot`. Each send, edit and delete came back `verified: true` from the re-read. `agent-kakao mcp` lists the same
+`unsend`, `screenshot`, and `send-file` with an image and with a text file whose name is Korean. Each send, edit and delete came back `verified: true` from the re-read. `agent-kakao mcp` lists the same
 31 tools as on Windows.
 
 Also run: `room <alias> mute` twice (on, then off again) and `room <alias> pin`.

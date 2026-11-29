@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 import unicodedata
-from . import ax
+from . import ax, macboard
 from .ax import AXFailure
 from ..errors import KakaoError
 from ..messages import DATE_RE, MSG_RE, same_text, truncated
@@ -45,6 +45,9 @@ LIST_ITEMS = {"read": "읽음 처리", "pin": "채팅방 상단 고정", "mute":
               "leave": "채팅방 나가기"}
 MUTED_FLAG, PINNED_FLAG = "알림 끄기", "핀 설정됨"
 UNREAD_RE = re.compile(r"안읽음\s*(\d+)(?:,.*)?", re.S)
+# Sending a file: 편집 > 붙여넣기 with the file on the pasteboard opens this sheet on the chat window.
+EDIT_MENU, PASTE_ITEM, FILE_SHEET_TEXTS, SEND_ONE = "편집", "붙여넣기", ["파일 전송"], "1개 전송"
+FILE_SHEET_WAIT_S, FRONT_WAIT_S = 3.0, 2.0
 MAX_DEPTH, MAX_NODES = 12, 3000
 # Measured on a 380 px window: an own body's right gap is always 18 px, an incoming body's left gap always 60 px.
 OWN_RIGHT_MAX, OWN_LEFT_MIN, IN_LEFT = 30, 70, (50, 70)
@@ -156,7 +159,8 @@ def parse_cell(items, bounds):
                 extra.append(t)
         own = False if profile is not None else side(frame, bounds)
         image = role == "AXImage"
-        body = PHOTO if image else FILE_PREFIX + file_name if role == "AXGroup" else (value if isinstance(value, str) else "")
+        # A file name is emitted composed, the form a path on disk compares equal to (see _nfc).
+        body = PHOTO if image else FILE_PREFIX + _nfc(file_name) if role == "AXGroup" else (value if isinstance(value, str) else "")
         if not image and len(body) >= 490 and body.rstrip().endswith("…"):
             # A long message shows about 500 characters and an ellipsis. Windows' copy ends such text with three
             # dots, and that is the mark Bridge looks for (messages.truncated), so use the same one.
@@ -296,6 +300,16 @@ def build_transcript(rows):
 
 # --- the window handle ---
 
+def _nfc(text):
+    """Composed form. macOS hands file names back decomposed (Korean as separate jamo), so names are compared in one
+    form; nothing else is folded."""
+    return unicodedata.normalize("NFC", text) if isinstance(text, str) else text
+
+
+def _same_name(a, b):
+    return isinstance(a, str) and isinstance(b, str) and _nfc(a) == _nfc(b)
+
+
 class ChatWindow:
     """A chat window handle: the window element and its title when handed out. Bridge only passes it back."""
     __slots__ = ("element", "title")
@@ -399,7 +413,7 @@ class MacOS:
     own_sender = OWN_SENDER  # Bridge uses this as "me" instead of learning it from the first send
 
     def __init__(self, pid_of=None, trusted=None, app=None, screen_locked=None, run=None,
-                 sleep=None, clock=None, windows_of=None, capture_allowed=None):
+                 sleep=None, clock=None, windows_of=None, capture_allowed=None, board=None, front_pid=None):
         self.pid_of = pid_of or ax.pid_of
         self.trusted = trusted or ax.trusted
         self.make_app = app or ax.Element.app
@@ -407,6 +421,8 @@ class MacOS:
         self.run = run or subprocess.run
         self.windows_of = windows_of or ax.windows_of
         self.capture_allowed = capture_allowed or ax.capture_allowed
+        self.board = board or macboard  # the pasteboard: send_file only
+        self.front_pid = front_pid or ax.front_pid
         self.sleep = sleep or time.sleep
         self.clock = clock or time.monotonic
         self.pid, self._el = None, None
@@ -1038,10 +1054,10 @@ class MacOS:
             return {"table": found["tables"][0], "ok": buttons[OK][0], "cancel": buttons[CANCEL][0]}
         return None
 
-    def _wait(self, probe, stop=()):
-        """Poll probe until it returns something true or MODE_WAIT_S pass. An exception of a type in stop ends the
+    def _wait(self, probe, stop=(), limit=MODE_WAIT_S):
+        """Poll probe until it returns something true or limit seconds pass. An exception of a type in stop ends the
         wait and propagates; other KakaoError and AXFailure count as "not yet"."""
-        deadline = self.clock() + MODE_WAIT_S
+        deadline = self.clock() + limit
         while True:
             try:
                 got = probe()
@@ -1164,8 +1180,139 @@ class MacOS:
         width, height = struct.unpack(">II", data[16:24])
         return width, height, data
 
+    @_ax_errors
     def send_file(self, hwnd, path):
-        self._unsupported("sending files")
+        """Send one file: put it on the pasteboard, bring KakaoTalk to the front for a moment (편집 > 붙여넣기 is
+        disabled while it is in the background), press 붙여넣기 with the input focused, check the 파일 전송 sheet that
+        opens on the chat window (one row, exactly this file name, 취소 and 1개 전송), give the pasteboard text and
+        the front app back, then press 1개 전송. That press reports kAXErrorFailure while sending, so nothing raises
+        after it; Bridge confirms by reading the chat for `파일: <name>` (or `사진`).
+
+        Before the press every failure leaves the pasteboard text and the front app restored, the sheet cancelled
+        with its 취소 and the input as it was found. Only the plain-text flavour of the pasteboard is kept; when it
+        holds something else and no text (an image, a copied file) this stops with clipboard_has_non_text before
+        touching it. A surface that is not the send sheet (an alert about the file, say) is never clicked: it stays
+        open for the person and the call raises file_rejected."""
+        self._encodable(str(path))
+        name = pathlib.Path(path).name
+        want = str(path)
+        parts = self._chat(hwnd)
+        self._guard_input(parts)
+        box = parts["input"]
+        board = self.board
+        found = board.kinds()
+        saved = board.text()
+        if found is None or saved is None:
+            raise KakaoError("clipboard_busy", "the pasteboard could not be read; nothing sent")
+        if board.only_non_text(found):
+            raise KakaoError("clipboard_has_non_text", "the pasteboard holds an image or file; stopped so it is not lost")
+        front = self.front_pid()
+        app = self._app()
+        restored = []
+
+        def restore():
+            if restored:
+                return
+            restored.append(True)
+            _quiet(board.put_text, saved)
+            if front and front != self.pid:
+                _quiet(lambda: self.make_app(front).set("AXFrontmost", True))
+
+        sheet = None
+        try:
+            if not board.put_file(want) or not _same_name(board.file(), want):
+                raise KakaoError("picker_unexpected", "the pasteboard did not take the file; nothing sent")
+            _quiet(app.set, "AXFrontmost", True)
+            _quiet(hwnd.element.perform, "AXRaise")
+            if not self._wait(lambda: _get(app, "AXFrontmost") is True and _get(app, "AXFocusedWindow") == hwnd.element,
+                              limit=FRONT_WAIT_S):
+                raise KakaoError("focus_failed", "KakaoTalk did not come to the front with this chat; nothing sent")
+            _quiet(box.set, "AXFocused", True)
+            if not self._wait(lambda: _get(app, "AXFocusedUIElement") == box, limit=FRONT_WAIT_S):
+                raise KakaoError("focus_failed", "the input box did not take the focus; nothing sent")
+            parts = self._chat(hwnd)
+            if not parts["input"] == box:
+                raise KakaoError("focus_failed", "the chat window changed; nothing sent")
+            self._guard_input(parts)
+            if not _same_name(board.file(), want):
+                raise KakaoError("picker_unexpected", "the pasteboard changed before the paste; nothing sent")
+            paste = self._paste_item(app)
+            _quiet(paste.perform, "AXPress")
+            sheet = self._wait(lambda: self._file_sheet(hwnd, name), limit=FILE_SHEET_WAIT_S)
+            if sheet is None:
+                # No sheet: the paste may have typed the path or the name into the input instead.
+                try:
+                    now = self._value(box)
+                    if now and (want in now or name in now):
+                        _quiet(box.set, "AXValue", "")
+                except (KakaoError, AXFailure):
+                    pass
+                raise KakaoError("file_dialog_not_found", "KakaoTalk did not show its send sheet; nothing sent")
+            self._check_sheet(sheet)
+            restore()  # before the irreversible press; a failure here must not stop or undo the send
+            again = self._file_sheet(hwnd, name)
+            if again is None or again["kind"] != "send" or not again["sheet"] == sheet["sheet"]:
+                raise KakaoError("file_dialog_not_found", "the send sheet changed before the press; nothing sent")
+            button = again["send"]
+        except Exception as e:
+            if sheet is None:
+                sheet = _quiet(self._file_sheet, hwnd, name)
+            if sheet and sheet["kind"] in ("send", "wrong") and sheet["cancel"] is not None:
+                _quiet(sheet["cancel"].perform, "AXPress")
+            restore()
+            if isinstance(e, KakaoError):
+                raise
+            raise KakaoError("control_not_found", f"the chat window did not answer ({e}); nothing sent") from e
+        _quiet(button.perform, "AXPress")
+
+    def _paste_item(self, app):
+        """편집 > 붙여넣기 from the menu bar: exactly one, enabled (it turns enabled a moment after activation)."""
+        def item():
+            bar = _get(app, "AXMenuBar")
+            menus = [k for m in _kids(bar) if _str(m, "AXTitle") == EDIT_MENU for k in _kids(m)
+                     if _str(k, "AXRole") == "AXMenu"] if bar is not None else []
+            found = [i for m in menus for i in _kids(m) if _str(i, "AXTitle") == PASTE_ITEM]
+            return found[0] if len(found) == 1 and _get(found[0], "AXEnabled") is True else None
+        found = self._wait(item, limit=FRONT_WAIT_S)
+        if found is None:
+            raise KakaoError("picker_not_found", "편집 > 붙여넣기 is missing or disabled; nothing sent")
+        return found
+
+    @staticmethod
+    def _file_sheet(hwnd, name):
+        """The sheet on this chat window: {"kind": "send", ...} when it is exactly the one-file send sheet for
+        `name`, {"kind": "wrong", ...} when it is the send sheet with other content (other files, another name),
+        {"kind": "other", ...} for any other surface (never clicked), or None when there is no sheet."""
+        sheets = [k for k in _kids(hwnd.element) if _str(k, "AXRole") == "AXSheet"]
+        if not sheets:
+            return None
+        if len(sheets) > 1:
+            return {"kind": "other", "sheet": sheets[0], "cancel": None}
+        sheet = sheets[0]
+        found = _scan(sheet)
+        texts = [t for t in found["texts"] if t is not None]
+        cancels, sends = found["buttons"].get(CANCEL, []), found["buttons"].get(SEND_ONE, [])
+        if texts != FILE_SHEET_TEXTS or len(found["tables"]) != 1:
+            return {"kind": "other", "sheet": sheet, "cancel": None}
+        rows = [r for r in _kids(found["tables"][0]) if _str(r, "AXRole") == "AXRow"]
+        names = []
+        for row in rows:
+            cells = [c for c in _kids(row) if _str(c, "AXRole") == "AXCell"]
+            shown = [_str(k, "AXValue") for k in (_kids(cells[0]) if cells else []) if _str(k, "AXRole") == "AXStaticText"]
+            names.append(_nfc(shown[0]) if shown else None)
+        cancel = cancels[0] if len(cancels) == 1 else None
+        if names != [_nfc(name)] or len(sends) != 1 or cancel is None:
+            return {"kind": "wrong", "sheet": sheet, "cancel": cancel}
+        return {"kind": "send", "sheet": sheet, "cancel": cancel, "send": sends[0]}
+
+    @staticmethod
+    def _check_sheet(sheet):
+        if sheet["kind"] == "other":
+            raise KakaoError("file_rejected", "KakaoTalk showed something other than its send sheet; it was left open "
+                             "for you and nothing in it was clicked. Nothing sent")
+        if sheet["kind"] == "wrong":
+            raise KakaoError("file_dialog_not_found", "the send sheet did not list exactly this one file; it was "
+                             "cancelled, nothing sent")
 
     @_ax_errors
     def unread_rooms(self, limit=8):
