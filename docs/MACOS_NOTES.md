@@ -160,6 +160,17 @@ Everything below works while KakaoTalk is in the background or on another Space,
   (the target is the last message, it is ours, its text matches) must pass before the item is pressed. Nothing can
   stop it afterwards.
 
+### Opening a room
+
+- Bring the main window back with `창` → `채팅`, find the row whose title text equals the room title, set its
+  `AXSelected`, and check that the table reports exactly that one row selected and that the app's focused element
+  is the table. Then one Return key event posted to the KakaoTalk process opens the room, also in the background.
+  The new window becomes `AXFocusedWindow`. Because focus is on the table, the key cannot reach an input box.
+- This is the one step that needs a key event. Everything else found so far is AX only.
+- Open questions: pressing `지난 대화 보기` did not add rows within 5 s and a popover appeared in that row; and a room
+  window that loses focus while the app is on another Space is no longer reachable and was gone from the `창` menu
+  on the next look. Both need a session where the windows can be watched.
+
 ### Menu bar
 
 Items are pressable by title:
