@@ -292,6 +292,10 @@ with three lines and an emoji, a message near the length limit, the duplicate bl
 
 Also run: `room <alias> mute` twice (on, then off again) and `room <alias> pin`.
 
+Also run, in your own chat: `full` on a 903-character message (the whole text came back), `send-file` with an
+image, and `photo` on it (the capture shows the viewer window with the image). All three brought KakaoTalk to the
+front and gave it back; the viewer and the full-text window were closed again.
+
 `read` on a group room with other people's messages: of 40 messages, 20 read as own and 20 under two contact names,
 none as the unknown sender, five as `사진`. And on your own chat: its window is titled with your own name, not
 `나와의 채팅`, so add it under your name; the row in the list reads `나와의 채팅, <name>` and matches either way.
