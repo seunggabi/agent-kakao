@@ -763,7 +763,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (bundle / "Contents" / "MacOS").mkdir(parents=True)
     import plistlib
     (bundle / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "26.10.0"}))
-    exe = str(bundle / "Contents" / "MacOS" / "KakaoTalk")
+    exe = (bundle / "Contents" / "MacOS" / "KakaoTalk").as_posix()  # ps prints a POSIX path; this test also runs on Windows
 
     def run(cmd, **kw):
         if cmd[0] == "/bin/ps":
