@@ -4,7 +4,7 @@ import json
 import sys
 from importlib import resources
 
-from . import __version__
+from . import __version__, backends
 from .core import CONFIG, DATA, KINDS, TESTED_KAKAO, Bridge, KakaoError
 
 # Whether repeating the same call can help. "safe": nothing was sent, run it again.
@@ -64,7 +64,7 @@ def doctor(bridge):
         checks.append({"check": name, "ok": ok, "detail": detail})
 
     cfg = bridge.config()
-    check("windows", sys.platform == "win32", platform.platform())
+    check("macos" if sys.platform == "darwin" else "windows", sys.platform in ("win32", "darwin"), platform.platform())
     check("python", sys.version_info >= (3, 11), platform.python_version())
     check("config", bridge.config_path.exists(), f"{len(cfg.get('rooms', {}))} rooms, send_enabled={bool(cfg.get('send_enabled'))}, "
           f"read_any={bool(cfg.get('read_any'))}, send_any={bool(cfg.get('send_any'))}, files={bool(cfg.get('files'))}")
@@ -90,6 +90,8 @@ def doctor(bridge):
             history = False
         check("clipboard_history_off", not history, "chat text passes the clipboard; Windows clipboard history keeps it"
               if history else "")
+    for name, ok, detail in backends.health(TESTED_KAKAO):
+        check(name, ok, detail)
     state = bridge.state()
     check("no_unconfirmed_sends", not state.get("unconfirmed"), f"{state.get('unconfirmed', 0)} in a row; run reset after checking")
     logs = list(bridge.data.glob("*.jsonl")) if bridge.data.exists() else []

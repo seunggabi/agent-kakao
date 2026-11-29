@@ -13,7 +13,7 @@ This file records structure and roles only. No room names, senders or message te
 | Dependency choice | decided: `ctypes`, below |
 | Lock, approval dialog, screen-lock detection | checked, below |
 | Main window, chat list rows, menu bar | checked, below |
-| Chat window: messages, input box, send, edit, delete | checked on a real room, below |
+| Chat window: messages, input box, send, edit, delete | checked on a real room, and through the CLI, below |
 | Opening a room, incoming messages, row context menu, media, notifications | **not inspected yet** |
 
 The accessibility items need a person's go-ahead, because reading the chat list shows real room names and previews.
@@ -150,7 +150,8 @@ Everything below works while KakaoTalk is in the background or on another Space,
 ### Sending
 
 - The input is an `AXTextArea` inside its own scroll area, with a settable `AXValue`. An empty value means no draft.
-- Setting `AXValue` enables the button titled `전송`. Pressing it sends.
+- Setting `AXValue` enables the button titled `전송`, a moment later and not at once: wait for it to turn enabled
+  instead of looking once. Pressing it sends. Line breaks and emoji in the value arrive as they are.
 - **`AXPress` on `전송` returned `kAXErrorFailure` and the message was sent anyway.** The same happened on the `수정`
   button. An error after the press says nothing about delivery: never retry on it, and decide by re-reading the
   table. Checked: the new row appeared within 0.25 s and the input was empty again.
@@ -163,8 +164,11 @@ Everything below works while KakaoTalk is in the background or on another Space,
   `모두에게서 삭제`, `나에게서만 삭제`, `수정`, `답장`, `리액션`, `공유`, `공지`, plus the person's own shortcuts. Match the
   exact title; two items are both called `공유`-something.
 - **Edit**: pressing `수정` fills the input with the original text, shows a static text `메시지 수정`, and swaps `전송`
-  for buttons titled `수정` and `닫기`. Setting the new value and pressing `수정` changes the message; the row gains
-  `수정됨`. Check that the input holds the expected original before typing, and press `닫기` to back out.
+  for a button titled `수정`. Two more things appear, and both matter when telling what is what: a button with an
+  empty title whose **description** is `닫기`, and a second, read-only text area straight under the window that
+  previews the original. The input is the text area inside a scroll area. Setting the new value and pressing `수정`
+  changes the message; the row gains `수정됨`. Check that the input holds the expected original before typing.
+  `닫기` backs out and empties the input.
 - **Delete for everyone**: `모두에게서 삭제` deleted the message **at once, with no confirmation**, for both sides. So
   every check (the target is the last message, it is ours, its text matches) must pass before the item is pressed.
   Nothing can stop it afterwards. The row stays, as a placeholder with no time.
@@ -172,12 +176,14 @@ Everything below works while KakaoTalk is in the background or on another Space,
   1. The window shows `삭제할 메시지를 선택하세요.`, every message cell gains an `AXCheckBox` (value 0 or 1, press to
      tick), the input and `전송` go away, and buttons `확인` (disabled) and `취소` appear. Nothing is ticked.
   2. Ticking one box changes the text to `선택된 메시지 1개` and enables `확인`.
-  3. `확인` opens an `AXSheet` in a small separate window, with the texts `나에게서만 삭제` and
-     `현재 사용중인 기기에서만 삭제됩니다.` and the buttons `취소` and `삭제`.
+  3. `확인` opens an `AXSheet` that is a child of the chat window itself, with the texts `나에게서만 삭제` and
+     `현재 사용중인 기기에서만 삭제됩니다.` and the buttons `취소` and `삭제`. While it is up, `AXFocusedWindow` returns
+     the sheet and `AXMainWindow` the chat window.
   4. `삭제` removes the row and the window returns to normal. Its press also returned `kAXErrorFailure`.
 
   Check after step 2 that exactly one box is ticked and that it is the target's. Check both sheet texts before
-  step 4. `취소` backs out at either point.
+  step 4. `취소` backs out at either point. Selection mode rebuilds the rows, so the target's element is a new one:
+  find it again as the last row with the same text.
 
 ### Chat list row menu, and opening a room
 
@@ -212,6 +218,13 @@ Items are pressable by title:
 - `창`: `창 닫기`, `모든 채팅창 닫기`, `친구`, `채팅`, `더보기`, then one item per open window
 
 `창 닫기` gives `close_window` a way that needs no key event, and `채팅` switches the main window to the chat list.
+
+## Checked through the CLI
+
+Run against a real room with `agent-kakao` itself, KakaoTalk in the background on another Space: `doctor`, `status`,
+`add`, `rooms`, `read` (which opens the room from the list by itself), `send`, `send --stdin` with three lines and
+an emoji, the duplicate block, `edit`, `unsend --everyone` and `unsend`. Each send, edit and delete came back
+`verified: true` from the re-read.
 
 ## Still to inspect
 

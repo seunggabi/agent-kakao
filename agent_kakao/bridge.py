@@ -710,7 +710,9 @@ class Bridge:
         The file holds private chat content; it stays in the data folder."""
         from . import ui
         room = self.room(alias)
-        width, height, px = ui.window_capture(self.hwnd(room))
+        hwnd = self.hwnd(room)
+        capture = getattr(self.win, "window_capture", None) or ui.window_capture  # a backend may capture itself
+        width, height, px = capture(hwnd)
         folder = self.data / "screens"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"

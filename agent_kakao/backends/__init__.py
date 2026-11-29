@@ -25,6 +25,16 @@ def pick():
     raise KakaoError("unsupported_platform", "KakaoTalk for Windows only")
 
 
+def health(tested=()):
+    """Backend checks for doctor as (check, ok, detail), for platforms whose checks live in the backend; they work
+    even when the backend cannot be created (KakaoTalk not running, no Accessibility grant). Windows checks stay in
+    cli.doctor."""
+    if sys.platform == "darwin":
+        from .macos import health as macos_health
+        return macos_health(tested)
+    return []
+
+
 def approve_dialog(title, text):
     """Ask the person at this computer when a room sets approve. Only a click on Yes approves."""
     if sys.platform == "win32":

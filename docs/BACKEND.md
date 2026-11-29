@@ -5,7 +5,7 @@ A backend drives one KakaoTalk app on one OS. `Bridge` (policy) and `cli.py` rea
 | Platform | Backend | State |
 |---|---|---|
 | `win32` | `backends/windows.py`, class `Win32` | done |
-| `darwin` | `backends/macos.py`, class `MacOS` | in progress ([#5](https://github.com/seunggabi/agent-kakao/issues/5)); creating it raises `unsupported_platform` |
+| `darwin` | `backends/macos.py`, class `MacOS` | in progress ([#5](https://github.com/seunggabi/agent-kakao/issues/5)): reading, sending, editing, deleting, opening a room, chat-list actions and unread rooms; the rest raises `unsupported_on_macos` |
 | anything else | none | `unsupported_platform` |
 
 The backend knows nothing of allowlists, limits, approvals or logs. `tests/modules_check.py` fails when `bridge` or `cli` uses a private member (`win._x`) or a backend imports `bridge` or `cli`.
@@ -88,5 +88,16 @@ Two attributes, set by `Bridge` before a leave:
 
 - Windows: `MessageBoxTimeoutW`, topmost, No as the default button (`backends.windows.approve_dialog`).
 - macOS: `osascript` `display dialog` with No as the default button, giving up after 120 s. The chat-derived text is passed as an argument to the script, never put into its source.
+
+## macOS differences
+
+- Creating `MacOS` raises `kakao_not_running` (not running, or signed out) or `no_accessibility`; `doctor` gets its macOS checks from `backends.health()`, which works without a backend.
+- A handle is a `ChatWindow` (the window's AX element and its title when handed out). Every call first checks the window still has that title and still looks like a chat window, else `control_not_found`.
+- No clipboard, keys or mouse: everything is AX attributes and actions. `open_room` uses the chat-list row menu's `채팅방 열기`.
+- `list_action` turns mute and pin on only (the item that turns them off is not known yet: `menu_not_found`) and reports the state read back from the row's flags (`muted`, `pinned`, `unread`, `hidden`). Leave always stops at KakaoTalk's confirmation, also with `auto`. `unread_rooms` reads `안읽음 N` from the loaded rows without touching any filter; `channels` is always 0.
+- `unsend_last(everyone=False)` goes through selection mode: ticks only that message, presses `확인`, and presses `삭제` only when the sheet reads exactly as expected; otherwise it backs out with `취소`.
+- Transcripts are built from the message table. Own messages read as sender `(나)`. An incoming sender is the name after the 프로필 button on the first message of their run, carried over to the following nameless messages (and over own messages) until a date line, a gap or another profile row; with none loaded it is `(알 수 없음)`. Photos and emoticons read as `사진`. `수정됨` is not part of the text.
+- `edit_last` and `unsend_last` also raise `bubble_mismatch` when your last message's text is not the expected one; `unsend_last` raises `unsend_unavailable` when `모두에게서 삭제` is missing or disabled.
+- An optional `window_capture(hwnd)` is used by `screenshot` when a backend has it; on macOS it raises `unsupported_on_macos`.
 
 Findings about KakaoTalk for Mac that the macOS backend builds on are in [MACOS_NOTES.md](MACOS_NOTES.md).
