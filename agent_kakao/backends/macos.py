@@ -443,17 +443,30 @@ class MacOS:
     def _list_rows(table):
         """Chat-list rows: the title (first static text in the cell) and the texts after it (time, flags, unread).
         The preview is a text field and never read."""
-        out = []
-        for i, row in enumerate(r for r in _kids(table) if _str(r, "AXRole") == "AXRow"):
-            cells = [c for c in _kids(row) if _str(c, "AXRole") == "AXCell"]
-            texts = [_str(k, "AXValue") for k in _kids(cells[0]) if _str(k, "AXRole") == "AXStaticText"] if cells else []
-            texts = [t for t in texts if t is not None]
-            flags = " ".join(texts[1:])
-            unread = next((int(m[1]) for t in texts[1:] if (m := UNREAD_RE.fullmatch(t.strip()))), 0)
-            out.append({"index": i, "row": row, "cell": cells[0] if cells else None,
-                        "title": texts[0] if texts else None, "muted": MUTED_FLAG in flags,
-                        "pinned": PINNED_FLAG in flags, "unread": unread})
-        return out
+        return [MacOS._list_row(i, row) for i, row in enumerate(r for r in _kids(table) if _str(r, "AXRole") == "AXRow")]
+
+    @staticmethod
+    def _list_row(index, row):
+        cells = [c for c in _kids(row) if _str(c, "AXRole") == "AXCell"]
+        texts = [_str(k, "AXValue") for k in _kids(cells[0]) if _str(k, "AXRole") == "AXStaticText"] if cells else []
+        texts = [t for t in texts if t is not None]
+        flags = " ".join(texts[1:])
+        unread = next((int(m[1]) for t in texts[1:] if (m := UNREAD_RE.fullmatch(t.strip()))), 0)
+        return {"index": index, "row": row, "cell": cells[0] if cells else None,
+                "title": texts[0] if texts else None, "muted": MUTED_FLAG in flags,
+                "pinned": PINNED_FLAG in flags, "unread": unread}
+
+    def _row_again(self, table, known):
+        """The row found a moment ago, read afresh at the same place. Reading every row of a long list takes
+        seconds, so after the one full scan that proved the title unique, only that place is read again. None when
+        another room sits there now (the list moved): the caller then scans again."""
+        rows = [r for r in _kids(table) if _str(r, "AXRole") == "AXRow"]
+        if known["index"] >= len(rows):
+            return None
+        row = self._list_row(known["index"], rows[known["index"]])
+        if row["cell"] is None or not self._matches(row["title"], known["want"]):
+            return None
+        return {**row, "want": known["want"]}
 
     @staticmethod
     def _matches(shown, title):
@@ -684,10 +697,12 @@ class MacOS:
         """(row, menu) for the one chat-list row titled `title`. Before each try 창 > 채팅 is pressed and the row
         is scrolled into view and fetched again (cells are reused), since AXShowMenu on a stale list opens nothing.
         One retry, then menu_not_found. The menu is always a child of the re-checked cell."""
+        found = None
         for _ in range(2):
             table = self._list_table(self._main_window(app))
-            self._scroll_into_view(table, self._find_row(table, title)["row"])
-            row = self._find_row(table, title)
+            found = (found and self._row_again(table, found)) or self._find_row(table, title)
+            self._scroll_into_view(table, found["row"])
+            row = self._row_again(table, found) or self._find_row(table, title)
             menu = self._menu(row["cell"], wait=LIST_MENU_WAIT_S, required=False)
             if menu is not None:
                 return row, menu
@@ -935,11 +950,15 @@ class MacOS:
 
     @_ax_errors
     def list_action(self, title, action, confirm=None, auto=False):
-        """A chat-list row menu action (read, mute, pin, hide, leave) on the one row with exactly this title. mute and
-        pin are pressed only to turn the setting on, the direction whose item title is known; the result is the
-        state read back from the row's flags, never the press result. Leave stops at KakaoTalk's own confirmation,
-        also with auto (confirming it is not available on macOS yet). Fake-tested only: none of these items has been
-        pressed on the real app."""
+        """A chat-list row menu action (read, mute, pin, hide, leave) on the one row with exactly this title. The
+        result is the state read back from the row, never the press result.
+
+        mute toggles, as on Windows: 알림 is one item for both directions. pin only turns the pin on: on a pinned
+        room 채팅방 상단 고정 gains a submenu (move up, move down) and pressing it through AX no longer toggles, so
+        unpinning is refused and left to the person. Pinning moves the row to the top, so the row is looked up again
+        by title after the press. Leave stops at KakaoTalk's own confirmation, also with auto.
+
+        Pressed on the real app: pin. Tested on fake trees only: read, mute, hide, leave."""
         if action not in LIST_ITEMS:
             raise KakaoError("not_supported", f"{action} is not a chat-list action")
         if confirm and not confirm("room"):
@@ -954,14 +973,11 @@ class MacOS:
             saved = self.backup(title, raw)
             self.close_window(hwnd, wait=3)
         app = self._app()
-        row = self._find_row(self._list_table(self._main_window(app)), title)
-        if (action == "mute" and row["muted"]) or (action == "pin" and row["pinned"]):
-            raise KakaoError("menu_not_found", f"the room is already {'muted' if action == 'mute' else 'pinned'}; "
-                             "the item that turns it off is not known on macOS yet; nothing was clicked")
         row, menu = self._row_menu(app, title)
-        if (action == "mute" and row["muted"]) or (action == "pin" and row["pinned"]):
+        if action == "pin" and row["pinned"]:
             self._cancel(menu)
-            raise KakaoError("menu_unexpected", "the room's state changed; nothing was clicked")
+            raise KakaoError("not_supported", "the room is pinned, and unpinning is not available on macOS: "
+                             "do it in KakaoTalk; nothing was clicked")
         before = self._popups(app)
         self._press_row_item(row, menu, LIST_ITEMS[action])
         self.sleep(0.5)
@@ -970,13 +986,17 @@ class MacOS:
             out["note"] = "KakaoTalk now asks for confirmation; the person at the computer decides there"
             return out
         new = [p for p in self._popups(app) if not any(p == b for b in before)]
-        still = [k for k in _kids(row["cell"]) if _str(k, "AXRole") == "AXMenu"]
+        try:
+            still = [k for k in _kids(row["cell"]) if _str(k, "AXRole") == "AXMenu"]
+        except (KakaoError, AXFailure):
+            still = []  # the row moved (a pinned room jumps to the top), so its old cell is gone, menu and all
         if new or still:
             for el in still + new:
                 _quiet(el.perform, "AXCancel")
             raise KakaoError("menu_unexpected", f"{LIST_ITEMS[action]} opened something else; it was cancelled, "
                              "nothing in it was clicked")
-        after = self._find_row(self._list_table(self._main_window(app)), title, required=False)
+        table = self._list_table(self._main_window(app))
+        after = self._row_again(table, row) or self._find_row(table, title, required=False)
         if action == "hide":
             out["hidden"] = after is None
         elif after is None:

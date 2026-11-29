@@ -714,10 +714,12 @@ assert w.list_action("열 방", "pin")["pinned"] is True
 assert w.list_action("열 방", "read")["unread"] == 0
 assert code(lambda: w.list_action("열 방", "read")) == "menu_not_found", "읽음 처리 is disabled with nothing unread"
 assert chat.menu.done == ["AXCancel"]
+# mute toggles: the muted room turns its notifications back on through the same item.
+assert w.list_action("조용", "mute")["muted"] is False and chat.pressed[-1] == "알림"
+assert w.list_action("조용", "mute")["muted"] is True, "and off again: two toggles end where they started"
+# A pinned room cannot be unpinned through AX (the item gains a submenu): refused, and no item is pressed.
 pressed = list(chat.pressed)
-assert code(lambda: w.list_action("조용", "mute")) == "menu_not_found" and chat.pressed == pressed, \
-    "turning mute off has no known item: nothing opened"
-assert code(lambda: w.list_action("조용", "pin")) == "menu_not_found"
+assert code(lambda: w.list_action("조용", "pin")) == "not_supported" and chat.pressed == pressed
 chat.submenu.add("알림")
 assert code(lambda: w.list_action("가", "mute")) == "menu_unexpected" and chat.menu.done == ["AXCancel"]
 chat.submenu.clear()

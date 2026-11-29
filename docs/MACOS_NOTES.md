@@ -218,9 +218,18 @@ Neither is built: `send-file` raises `unsupported_on_macos`.
 - Return on a selected row opens the room too (one key event posted to the process, with focus on the table).
   The menu item is preferred: it needs no event and cannot land anywhere else.
 - A room window stays reachable for as long as nothing else in KakaoTalk takes focus (watched for 7 s).
-- Not pressed yet: `채팅방 상단 고정`, `알림`, `읽음 처리`, `조용한 채팅방으로 보관`, `채팅방 나가기`. Whether `알림` toggles at
-  once or opens a submenu, what the pin item is called on a pinned room, and what `채팅방 나가기` asks are unverified.
-  The row's flag text (`알림 끄기`, `핀 설정됨`) gives the state before and after.
+- **State is a check mark.** `채팅방 상단 고정` and `알림` carry `AXMenuItemMarkChar = ✓` when the room is pinned or its
+  notifications are on. The titles are the same in both directions. The row's flag text (`알림 끄기`, `핀 설정됨`)
+  says the same and needs no menu.
+- **`알림` toggles** at once, both ways. Pressed twice, the room ends where it started.
+- **`채팅방 상단 고정` pins, and cannot unpin through AX.** Pressing it on an unpinned room pins the room and moves its
+  row to the top of the list, so the row's old element goes stale: look the row up again by title before reading
+  the result. On a pinned room the item gains a submenu (`최상단으로`, `한 칸 위로`, `한 칸 아래로`), and then neither
+  `AXPress` nor `AXPick` on it unpins; the menu just stays open. Unpinning is refused and left to the person.
+- `읽음 처리` is disabled when nothing is unread. Not pressed yet: `읽음 처리` on an unread room, `조용한 채팅방으로 보관`
+  and `채팅방 나가기`.
+- **Reading the whole list is slow**: about 40 ms a row, 6 s for 157 rows, because off-screen cells are built on
+  demand. Scan once to prove a title unique, then read only that row again.
 
 Row texts, beyond the title: the member count (`22명`) for groups, the time or date with flags, and after the
 preview an unread text of the form `안읽음 23` (sometimes with a further flag after a comma).
@@ -243,8 +252,10 @@ with three lines and an emoji, a message near the length limit, the duplicate bl
 `unsend`. Each send, edit and delete came back `verified: true` from the re-read. `agent-kakao mcp` lists the same
 31 tools as on Windows.
 
-Not run on a real room: `room` (read, mute, pin, hide), `leave`, `ask`, `wait` and `watch` (they need someone to
-answer), the queue while the screen is locked, and `schedule`.
+Also run: `room <alias> mute` twice (on, then off again) and `room <alias> pin`.
+
+Not run on a real room: `room` with read or hide, `leave`, `ask`, `wait` and `watch` (they need someone to answer),
+the queue while the screen is locked, and `schedule`.
 
 ## Still to inspect
 
