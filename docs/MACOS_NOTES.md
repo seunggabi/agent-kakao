@@ -15,7 +15,8 @@ This file records structure and roles only. No room names, senders or message te
 | Main window, chat list rows, menu bar | checked, below |
 | Chat window: messages, input box, send, edit, delete | checked on a real room, and through the CLI, below |
 | Opening a room, incoming messages, the chat-list row menu, screenshots | checked on real rooms, below |
-| Attachments, the photo viewer, the full-text viewer, leaving a room, channels, notifications | **not built**: see "Still to inspect" |
+| Attachments (`send-file`), the photo viewer (`photo`), the full-text window (`full`) | built, below |
+| Leaving a room, channels, notifications | **not built**: see "Still to inspect" |
 
 Inspecting the app shows real room names and previews, so it needs the account owner's go-ahead.
 
@@ -158,9 +159,12 @@ Everything below works while KakaoTalk is in the background or on another Space,
 - A message over about 500 characters shows 500 of them and ends with ` …` (U+2026). The cell then also holds a
   button with no title, no description and **no AX action**: the "view all" strip. The backend turns the ellipsis
   into the three dots Windows' copy leaves, so `Bridge` treats both alike.
-- The full text of someone else's long message is therefore out of reach through AX: the strip only takes a click.
-  `full` raises `unsupported_on_macos` when the last message is cut. For an own message, edit mode fills the input
-  with the full text.
+- The full text of a long message is therefore out of reach through AX alone: the strip only takes a click. `full`
+  posts one guarded click on it (`backends/macinput.py`), trying the middle of the strip, then near its top and
+  bottom edge, since part of it may be covered.
+- The click opens a window of subrole `AXDialog`: a scroll area with one text area holding the whole text (948
+  characters read back for a 948-character message), a static text `<name>님의 메시지`, and a close button. `full`
+  reads the text area and closes the window with that button.
 - Sending up to the 1000-character limit, then editing and deleting that message, works and verifies.
 
 ### Screenshots
@@ -191,7 +195,11 @@ The three buttons under the input have no AX actions. Their help texts are `추�
 
 The cell menu of a file or photo you sent has `열기` (a file) or `폴더열기` (a photo), and no item that opens the photo
 viewer. Photo cells also do not open their menu reliably through `AXShowMenu`: of several tried, some did and some
-did not. So the photo viewer takes a real double click.
+did not. So the photo viewer takes a real double click, posted by `photo` through the same guarded click.
+
+The viewer is a standard window holding an `AXImage`, buttons described `이전` and `더보기`, and a close button.
+`photo` captures that window by its number (`screencapture -l`, as `screenshot` does) and closes it with its close
+button. A window that does not have this shape is not closed.
 
 ### Sending
 
@@ -308,7 +316,7 @@ With `--menus` it also prints menu-bar titles as they are; read that output befo
 - [ ] A gap that can still be loaded: do rows appear in place after the press?
 - [ ] The row menu items listed above as not pressed.
 - [ ] The filter chips above the chat list.
-- [ ] `저장하기` on a photo or file that can still be saved, and the photo viewer.
+- [ ] `저장하기` on a photo or file that can still be saved.
 - [ ] Whether KakaoTalk posts macOS notifications.
 - [ ] `CGSSessionScreenIsLocked` while locked, and AX while locked.
 - [ ] Keyboard shortcuts (search, close window).

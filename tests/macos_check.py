@@ -1103,7 +1103,7 @@ class FileDesk:
 with tempfile.TemporaryDirectory() as tmp:
     doc = pathlib.Path(tmp) / "보고서 (최종).pdf"
     doc.write_bytes(b"%PDF-1.4")
-    path = doc.as_posix()
+    path = "/" + doc.as_posix().split(":", 1)[-1].lstrip("/")  # POSIX-shaped on Windows too (C:/... is not absolute there)
 
     d = FileDesk()
     d.backend.send_file(d.h, path)  # 1개 전송 raises kAXErrorFailure while sending: nothing comes out
