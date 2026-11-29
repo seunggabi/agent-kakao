@@ -1060,7 +1060,7 @@ class FileDesk:
         if self.paste == "typed":
             self.room.input.a["AXValue"] = path
             return
-        name = pathlib.PurePosixPath(path).name
+        name = pathlib.Path(path).name  # the OS's own path rules: this test also runs on Windows
         if self.paste == "alert":
             self.sheet = El("AXSheet", text("이 파일을 열 수 없습니다."), El("AXButton", AXTitle="확인"))
         else:
