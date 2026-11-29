@@ -186,15 +186,31 @@ def _them(name):
     parse() read another sender, `(나)` included. They become full-width brackets and spaces, so the header's
     sender is always this whole name. A name that then equals a sender token gets THEM_MARK, and an empty one is
     the unknown sender."""
-    # Invisible format characters (zero-width space, word joiner, bidi controls) are dropped: they would let a name
-    # look like a token while differing from it.
-    name = "".join(c for c in name if unicodedata.category(c) != "Cf")
+    # Characters that draw nothing are dropped: they would let a name look like a token while differing from it.
+    name = "".join(c for c in name if not _invisible(c))
     name = " ".join(name.replace("[", "［").replace("]", "］").split())
     if not name:
         return UNKNOWN_SENDER
-    # Compared in compatibility form, so full-width `（나）` is marked like `(나)`.
-    looks = " ".join(unicodedata.normalize("NFKC", name).split())
-    return name + THEM_MARK if looks in (OWN_SENDER, UNKNOWN_SENDER) else name
+    # Any name that contains a sender token once it is reduced to what a reader sees (compatibility form, so
+    # full-width `（나）` counts; no spaces or marks) gets THEM_MARK. Marking too often costs nothing.
+    looks = _skeleton(name)
+    return name + THEM_MARK if any(_skeleton(token) in looks for token in (OWN_SENDER, UNKNOWN_SENDER)) else name
+
+
+_BLANK = {0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800}  # grapheme joiner, Hangul fillers, braille blank
+
+
+def _invisible(c):
+    """Format controls, the fillers and joiners that render as nothing, and variation selectors."""
+    o = ord(c)
+    return (unicodedata.category(c) in ("Cf", "Cc", "Cn", "Co", "Cs") or o in _BLANK
+            or 0xFE00 <= o <= 0xFE0F or 0xE0100 <= o <= 0xE01EF)
+
+
+def _skeleton(text):
+    """What is left of a name for comparing: compatibility form, then letters, digits and punctuation only."""
+    text = unicodedata.normalize("NFKC", text)
+    return "".join(c for c in text if not _invisible(c) and unicodedata.category(c)[0] in "LNP")
 
 
 def assign_senders(rows):
