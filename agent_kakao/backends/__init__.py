@@ -22,7 +22,7 @@ def pick():
     if sys.platform == "darwin":
         from .macos import MacOS
         return MacOS()
-    raise KakaoError("unsupported_platform", "KakaoTalk for Windows only")
+    raise KakaoError("unsupported_platform", "KakaoTalk for Windows or macOS only")
 
 
 def health(tested=()):

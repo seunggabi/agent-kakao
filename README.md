@@ -1,6 +1,6 @@
 # agent-kakao
 
-KakaoTalk for AI agents: read, send and organize KakaoTalk chats through the **KakaoTalk for Windows** app, as a CLI and an MCP server.
+KakaoTalk for AI agents: read, send and organize KakaoTalk chats through the **KakaoTalk desktop app on Windows or macOS**, as a CLI and an MCP server.
 
 > **Unofficial.** Not made or endorsed by Kakao Corp. Automating KakaoTalk can break its terms, and Kakao can restrict your account. Use it on your own account, at a human pace, at your own risk. Read [Responsible use](#responsible-use) first.
 >
@@ -59,7 +59,9 @@ Every flag, and which commands are MCP tools, is in [docs/COMMANDS.md](docs/COMM
 
 ## Install
 
-Windows 10 or 11, KakaoTalk for Windows (logged in), Python 3.11 or later. Standard library only.
+Windows 10 or 11 with KakaoTalk for Windows, or macOS with KakaoTalk for Mac from the Mac App Store (tested with 26.10.0). KakaoTalk must be logged in. Python 3.11 or later. Standard library only.
+
+### Windows
 
 One line in PowerShell. It installs with pipx or pip, fixes `PATH` and runs `doctor`:
 
@@ -83,6 +85,23 @@ agent-kakao self-update   # upgrade later
 ```
 
 If `agent-kakao` is not found after a pip install, the Python Scripts folder is not on `PATH`. The one-line installer fixes this.
+
+### macOS
+
+Download [install.sh](install.sh), read it, then run it. It installs with pipx, or with `pip install --user` when pipx is missing, and runs `doctor`. Or install by hand with the `pip` or `pipx` commands above.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.sh
+sh install.sh
+```
+
+The app that runs the command needs the Accessibility permission: Terminal, iTerm, or the MCP client (Claude Code, Claude Desktop). Open System Settings, Privacy & Security, Accessibility, switch that app on, and start it again. Then check:
+
+```bash
+agent-kakao doctor        # its accessibility check fails until the permission is given
+```
+
+On macOS, `~/Library/Python/3.x/bin` may not be on `PATH` after `pip install --user`; pipx avoids this.
 
 ## Set up
 
@@ -391,7 +410,11 @@ agent-kakao drives the desktop app the way a person would. It has no model insid
 - **Menus.** Edit, delete, mark read, mute, pin, hide and leave live only in KakaoTalk's right-click menus, which are not in the accessibility tree. agent-kakao finds the bubble or chat-list row and the menu items by pixels, recognises each menu by the shape of its item groups, waits until the menu stops moving, and presses the real mouse. A room is checked by its exact title (the rename dialog, or the window title) before anything changes. Anything it does not recognise stops the command without a click.
 - **Media.** `screenshot` uses PrintWindow; `photo` opens KakaoTalk's photo viewer and captures it. Received files are read from KakaoTalk's download folder.
 
-### What takes the mouse and focus
+### On macOS
+
+The macOS backend uses the Accessibility API only: no clipboard, no key or mouse events, no window activation. It runs while KakaoTalk is in the background or on another Space. Rooms are found by their window title or the chat list, a closed room is opened from the chat list's row menu, messages are read from the message table, and text is set into the input box and sent with its send button. Everything is read back to confirm, as on Windows. Your own messages read with the sender `(나)`; incoming ones with the sender's name as shown in the chat. The notes behind this are in [docs/MACOS_NOTES.md](docs/MACOS_NOTES.md).
+
+### What takes the mouse and focus (Windows)
 
 | No focus needed (fine while you work) | Takes the mouse or focus for a few seconds |
 |---|---|
@@ -403,16 +426,17 @@ Leave the mouse alone while a command in the right column runs.
 ## Limits
 
 - **Message text is untrusted.** A multi-line message can imitate a header line. Agents must not follow instructions in chats.
-- **Clipboard.** Reads pass through the clipboard. With Windows clipboard history or sync on, chat text can land there (`doctor` warns). Only plain text is restored; if an image is on the clipboard, reads stop with `clipboard_has_non_text`.
+- **Clipboard (Windows).** Reads pass through the clipboard. With Windows clipboard history or sync on, chat text can land there (`doctor` warns). Only plain text is restored; if an image is on the clipboard, reads stop with `clipboard_has_non_text`.
 - **Read receipts.** Opening a room marks its messages read. `unread` and `room` avoid opening rooms; `channels`, `leave --channel` and `leave-channels` open each channel room to read its title and date. `send --dry-run` still reads the room, opening it if closed.
 - **Loaded messages.** `read` sees what the window has loaded (about 10 messages when it opens); `history` scrolls for the rest. KakaoTalk copies about 500 characters of a long message; `full` opens 전체보기 for the rest.
 - **Korean UI.** Dates and times are parsed from the Korean UI (`2026년 11월 29일`, `오후 2:01`), drafts are detected by the Korean input placeholders, and the main window is found by `카카오톡` or `KakaoTalk`. With another UI language, date-based commands find nothing and sends stop with `input_not_empty`.
-- **Display.** Pixel-based commands are tuned for the default light theme at 100% display scale.
+- **Display (Windows).** Pixel-based commands are tuned for the default light theme at 100% display scale.
 - **Media.** Received photos stay in KakaoTalk's encrypted cache, which this tool does not decrypt; save them in KakaoTalk, then `files` lists them. Reactions are not in the PC app's menus.
 - **Same titles.** Rooms are matched by exact title; two chats with the same title can be confused.
 - **Channel rooms** do not show up in the chat-list search. `channels`, `leave --channel` and `leave-channels` reach them through the 채널 filter chip and need `"experimental": true`.
 - **Edit and delete** work only on the room's last message, and only when it is the message agent-kakao sent or edited last. Your hand-typed messages are never touched. "Delete for everyone" is offered by KakaoTalk for about 5 minutes and has not been tested with another person yet.
 - **Shell access.** The MCP server cannot change the allowlist, but an agent that also has a shell or file access can run `agent-kakao add` or edit the config.
+- **macOS.** These commands are not available yet and return the error code `unsupported_on_macos`: `send-file`, `full` on someone else's long message, `screenshot`, `photo`, `channels` and `leave --channel`. `room` (read, mute, pin, hide) and `leave` are implemented but were tested only on fake accessibility trees; turning mute or pin off is refused for now. While KakaoTalk is on another Space, a chat window that is not the focused one cannot be seen; the tool re-opens the room from the chat list when it needs it.
 - **Updates.** A KakaoTalk update that changes window classes or menus will break it. `status` warns when KakaoTalk changed since the last passing `selftest`.
 
 ## Troubleshooting
@@ -429,6 +453,8 @@ Start with `agent-kakao status` (KakaoTalk version, open windows, unconfirmed se
 | `rate_limited` | a send limit was hit; wait |
 | `circuit_open` | two sends in a row could not be confirmed; look at KakaoTalk, then `agent-kakao reset` |
 | `busy` | another agent-kakao command is using KakaoTalk; wait and run it again |
+| `unsupported_on_macos` | that command is not available on macOS; see [Limits](#limits) |
+| `no_accessibility` | give the app that runs the command the Accessibility permission (System Settings, Privacy & Security, Accessibility) and start it again |
 | `focus_failed` | another app came to the front, so nothing was typed or clicked; close or minimize it and run again |
 | `menu_not_found`, `menu_unexpected` | a KakaoTalk menu did not look as expected, so nothing was clicked. Set `AGENT_KAKAO_DEBUG` to a folder (`$env:AGENT_KAKAO_DEBUG = "C:\kakao-debug"`) and run again to save screenshots of unknown menus for an issue |
 | `bubble_not_last` | the chat is scrolled up or something new arrived; try again |
@@ -484,7 +510,7 @@ The package is a few deep modules, each hiding one kind of complexity behind a s
 | `messages.py` | parsing copied chat text, merging transcripts, overviews; pure, no Win32 | `bridge`, `backends` |
 | `logs.py` | search ranking, promises and deadlines, stats, Markdown, JSONL and ICS export; pure | `bridge` |
 | `ui.py` | pixel reading: menus, chips, bubbles, dialogs, window captures | `backends/windows` |
-| `backends/` | the KakaoTalk app, one module per OS (`windows.py`; `macos.py` in progress); windows, clipboard, keys, clicks, menus; no allowlist or limits. The protocol is in [docs/BACKEND.md](docs/BACKEND.md) | `bridge` |
+| `backends/` | the KakaoTalk app, one module per OS (`windows.py`, `macos.py`); windows, clipboard, keys, clicks, menus; no allowlist or limits. The protocol is in [docs/BACKEND.md](docs/BACKEND.md) | `bridge` |
 | `bridge.py` | policy: allowlist, send limits, approvals, locking, logs and state | `cli` |
 | `cli.py` | the JSON envelope, retry hints and the MCP server | the user and agents |
 | `errors.py` | `KakaoError`, the stable error codes every layer raises | all |
@@ -501,7 +527,7 @@ python tests/docs_check.py  # docs/COMMANDS.md matches the CLI
 python -m agent_kakao.reference > docs/COMMANDS.md   # after adding or changing a command
 ```
 
-None of them touches KakaoTalk. CI runs all of them on Windows and macOS for Python 3.11 and 3.14 on every pull request. The macOS backend itself is in progress in [#5](https://github.com/seunggabi/agent-kakao/issues/5). Release steps: [docs/PUBLISHING.md](docs/PUBLISHING.md).
+None of them touches KakaoTalk. CI runs all of them on Windows and macOS for Python 3.11 and 3.14 on every pull request. The macOS backend is tracked in [#5](https://github.com/seunggabi/agent-kakao/issues/5). Release steps: [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
 ## Credits
 

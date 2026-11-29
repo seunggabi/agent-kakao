@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
   "name": "io.github.seunggabi/agent-kakao",
-  "description": "KakaoTalk for Windows as MCP tools: allowlisted rooms, verified sends, search, digests, files.",
+  "description": "KakaoTalk for Windows and macOS as MCP tools: allowlisted rooms, verified sends, search, digests, files.",
   "repository": {
     "url": "https://github.com/seunggabi/agent-kakao",
     "source": "github"

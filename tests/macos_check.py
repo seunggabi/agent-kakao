@@ -812,13 +812,14 @@ with tempfile.TemporaryDirectory() as tmp:
     import platform
     real_platform, platform.platform = platform.platform, lambda: "macOS-test"  # no uname subprocess
     try:
-        report = cli.doctor(b)
+        # doctor branches on the OS it runs on: on Windows it would ask this backend for a Windows executable.
+        report = cli.doctor(b) if sys.platform == "darwin" else None
     finally:
         mac.health, platform.platform = real_health, real_platform
-    names = [c["check"] for c in report["checks"]]
-    if sys.platform == "darwin":
+    if report is not None:
+        names = [c["check"] for c in report["checks"]]
         assert names[0] == "macos" and report["checks"][0]["ok"] and "accessibility" in names, report
-    assert tmp not in json.dumps(report), "doctor prints no paths"
+        assert tmp not in json.dumps(report), "doctor prints no paths"
     b.win.run = lambda cmd, **kw: Done("")  # ps finds nothing; /Applications is patched away
     st = cli.status(b)
     assert st["open_windows"] == ["방"] and st["kakao_version"] is None and "windows_error" not in st, st

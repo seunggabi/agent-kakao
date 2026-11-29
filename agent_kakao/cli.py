@@ -1,4 +1,4 @@
-"""agent-kakao: KakaoTalk for Windows as a CLI and MCP server for AI agents. Every command prints one JSON envelope."""
+"""agent-kakao: KakaoTalk for Windows and macOS as a CLI and MCP server for AI agents. Every command prints one JSON envelope."""
 import argparse
 import json
 import sys

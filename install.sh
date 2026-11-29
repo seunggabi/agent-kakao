@@ -1,0 +1,52 @@
+#!/bin/sh
+# Installs agent-kakao on macOS with pipx (or pip --user when pipx is missing), then runs doctor.
+# Download, read, then run: sh install.sh. Safe to run again. Needs no sudo.
+set -eu
+
+source="git+https://github.com/seunggabi/agent-kakao"
+
+if [ "$(uname -s)" != "Darwin" ]; then
+    echo "install.sh is for macOS. On Windows use install.ps1 (see README.md)." >&2
+    exit 1
+fi
+
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "Python 3.11 or later is needed: brew install python@3.12" >&2
+    exit 1
+fi
+version=$(python3 -c "import sys; print('%d.%d' % sys.version_info[:2])")
+if ! python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"; then
+    echo "Python $version is too old; agent-kakao needs 3.11 or later." >&2
+    exit 1
+fi
+
+if command -v pipx >/dev/null 2>&1; then
+    pipx install --force "$source"
+else
+    python3 -m pip install --user --upgrade "$source"
+    scripts=$(python3 -c "import sysconfig; print(sysconfig.get_path('scripts', 'posix_user'))")
+    case ":$PATH:" in
+        *":$scripts:"*) ;;
+        *)
+            echo "Add $scripts to your PATH to use agent-kakao in new terminals, for example:"
+            echo "  echo 'export PATH=\"$scripts:\$PATH\"' >> ~/.zshrc"
+            PATH="$scripts:$PATH"
+            ;;
+    esac
+fi
+
+echo
+doctor_out=$(agent-kakao doctor) || true
+printf '%s\n' "$doctor_out"
+if printf '%s' "$doctor_out" | python3 -c "
+import json, sys
+checks = json.load(sys.stdin).get('data', {}).get('checks', [])
+sys.exit(0 if any(c.get('check') == 'accessibility' and not c.get('ok') for c in checks) else 1)
+" 2>/dev/null; then
+    echo
+    echo "agent-kakao needs the Accessibility permission for the app that runs it"
+    echo "(Terminal, iTerm, or your MCP client such as Claude Code or Claude Desktop):"
+    echo "System Settings > Privacy & Security > Accessibility. Switch that app on, restart it, then run agent-kakao doctor again."
+fi
+echo
+echo "Next: agent-kakao init    (set up your own chat and the sending switch)"
