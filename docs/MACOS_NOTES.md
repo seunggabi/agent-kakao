@@ -147,6 +147,22 @@ Everything below works while KakaoTalk is in the background or on another Space,
   not help. Read `AXValue` and treat that error as "no value" on optional attributes.
 - So `read_raw` needs no clipboard on macOS: walk the rows and build the lines `parse()` expects.
 
+### Long messages
+
+- A message over about 500 characters shows 500 of them and ends with ` …` (U+2026). The cell then also holds a
+  button with no title, no description and **no AX action**: the "view all" strip. The backend turns the ellipsis
+  into the three dots Windows' copy leaves, so `Bridge` treats both alike.
+- The full text of someone else's long message is therefore out of reach through AX: the strip only takes a click.
+  `full` raises `unsupported_on_macos` when the last message is cut. For an own message, edit mode fills the input
+  with the full text.
+- Sending up to the 1000-character limit, then editing and deleting that message, works and verifies.
+
+### Attachments
+
+The three buttons under the input have no AX actions. Their help texts are `추가 기능`, `이모티콘 ⌘E` and
+`파일전송 ⌘O`. So attaching a file needs a key event (⌘O) and then the system open panel, or the pasteboard and ⌘V.
+Neither is built: `send-file` raises `unsupported_on_macos`.
+
 ### Sending
 
 - The input is an `AXTextArea` inside its own scroll area, with a settable `AXValue`. An empty value means no draft.
@@ -222,9 +238,13 @@ Items are pressable by title:
 ## Checked through the CLI
 
 Run against a real room with `agent-kakao` itself, KakaoTalk in the background on another Space: `doctor`, `status`,
-`add`, `rooms`, `read` (which opens the room from the list by itself), `send`, `send --stdin` with three lines and
-an emoji, the duplicate block, `edit`, `unsend --everyone` and `unsend`. Each send, edit and delete came back
-`verified: true` from the re-read.
+`add`, `rooms`, `read` (which opens the room from the list by itself), `history`, `unread`, `send`, `send --stdin`
+with three lines and an emoji, a message near the length limit, the duplicate block, `edit`, `unsend --everyone` and
+`unsend`. Each send, edit and delete came back `verified: true` from the re-read. `agent-kakao mcp` lists the same
+31 tools as on Windows.
+
+Not run on a real room: `room` (read, mute, pin, hide), `leave`, `ask`, `wait` and `watch` (they need someone to
+answer), the queue while the screen is locked, and `schedule`.
 
 ## Still to inspect
 
@@ -238,7 +258,7 @@ With `--menus` it also prints menu-bar titles as they are; read that output befo
 - [ ] A gap that can still be loaded: do rows appear in place after the press?
 - [ ] The row menu items listed above as not pressed.
 - [ ] The filter chips above the chat list.
-- [ ] Long messages, the photo viewer, file attach, and what the transcript shows for photos and files.
+- [ ] The photo viewer, and what a received file looks like in a row.
 - [ ] Whether KakaoTalk posts macOS notifications.
 - [ ] `CGSSessionScreenIsLocked` while locked, and AX while locked.
 - [ ] Keyboard shortcuts (search, close window).

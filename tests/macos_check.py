@@ -25,6 +25,7 @@ from agent_kakao.backends import macos as mac  # noqa: E402
 from agent_kakao.backends.ax import AXFailure  # noqa: E402
 from agent_kakao.bridge import Bridge  # noqa: E402
 from agent_kakao.errors import KakaoError  # noqa: E402
+from agent_kakao import messages  # noqa: E402
 from agent_kakao.messages import parse  # noqa: E402
 
 mac.APP_PATH = str(ROOT / "no-such" / "KakaoTalk.app")
@@ -306,6 +307,11 @@ assert mac.parse_cell([], C) == {"kind": "end"}
 assert mac.parse_cell([("AXButton", None, None, "2026년 6월 19일 금요일")], C) == {"kind": "date", "date": "2026년 6월 19일 금요일"}
 assert mac.parse_cell([("AXButton", None, None, "지난 대화 보기")], C)["kind"] == "gap"
 assert mac.parse_cell([("AXGroup", None, None, None)], C)["kind"] == "other"
+# A long message is cut at about 500 characters with an ellipsis; it reads back with the mark Bridge knows.
+cut = mac.parse_cell([("AXTextArea", "가" * 498 + " …", (600, 0, 100, 20), None), ("AXButton", None, None, None)], C)
+assert cut["body"] == "가" * 498 + "..." and messages.truncated(cut["body"]), cut["body"][-8:]
+assert messages.same_text(cut["body"], "가" * 900), "a cut row matches the full text that was sent"
+assert mac.parse_cell([("AXTextArea", "짧은 글 …", (600, 0, 100, 20), None)], C)["body"] == "짧은 글 …", "a short ellipsis stays"
 m = mac.parse_cell([("AXImage", None, (700, 0, 282, 200), None), ("AXStaticText", "오후 3:00", None, None)], C)
 assert (m["body"], m["own"], m["image"], m["areas"], m["time"]) == ("사진", True, True, 0, "오후 3:00"), m
 # Measured gaps: own right gap 18, incoming left gap 60, even for a wide own bubble that starts left of centre.

@@ -10,7 +10,7 @@ import time
 from . import ax
 from .ax import AXFailure
 from ..errors import KakaoError
-from ..messages import DATE_RE, same_text
+from ..messages import DATE_RE, same_text, truncated
 
 BUNDLE = "com.kakao.KakaoTalkMac"
 TEAM_ID = "L75WVXX68A"
@@ -138,6 +138,10 @@ def parse_cell(items, bounds):
             own = None
         image = role == "AXImage"
         body = PHOTO if image else (value if isinstance(value, str) else "")
+        if not image and len(body) >= 490 and body.rstrip().endswith("…"):
+            # A long message shows about 500 characters and an ellipsis. Windows' copy ends such text with three
+            # dots, and that is the mark Bridge looks for (messages.truncated), so use the same one.
+            body = body.rstrip()[:-1].rstrip() + "..."
         areas = sum(1 for it in items if it[0] == "AXTextArea")
         return {"kind": "message", "body": body, "time": clock, "edited": edited, "own": own, "profile": profile is not None,
                 "name": name, "sender": OWN_SENDER if own else name, "image": image, "area": a,
@@ -749,7 +753,11 @@ class MacOS:
         while True:
             try:
                 parts = self._chat(hwnd)
-                if parts["banner"] and len(parts["buttons"].get(EDIT, [])) == 1 and self._value(parts["input"]) == body:
+                shown = self._value(parts["input"])
+                # A cut message fills the input with its full text, which starts with what the row shows.
+                same = shown == body or (truncated(body) and isinstance(shown, str)
+                                         and _norm(shown).startswith(body[:-3].rstrip()))
+                if parts["banner"] and len(parts["buttons"].get(EDIT, [])) == 1 and same:
                     return parts
             except (KakaoError, AXFailure):
                 pass
