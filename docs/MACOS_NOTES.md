@@ -136,7 +136,13 @@ Everything below works while KakaoTalk is in the background or on another Space,
 - A gap older than what the server keeps cannot be loaded. Pressing its button opens an `AXPopover` in that cell
   whose first text is `대화를 불러올 수 없습니다.`, with a button `톡클라우드 알아보기` that must not be pressed. `AXCancel`
   on the popover closes it. `read_all` presses a gap, and stops at the first one that answers this way.
-- Own messages sit right of the window's centre line. The sender of an incoming message is not confirmed yet.
+- **Whose message.** Measured in a 380 px wide window: an incoming text area always starts 60 px from the window's
+  left edge, and an own text area always ends 18 px from its right edge. So a message is own when its right gap is
+  smaller than its left gap. The bubble's midpoint is a weaker test, and the time text can sit on either side.
+- **Sender.** The first message of a sender's run is `프로필` button, static text with the name, text area. The
+  messages that follow have no name and belong to the same sender. Own messages never have the button.
+- A photo or an emoticon is an `AXImage` where the text area would be.
+- The table holds the loaded rows, including those scrolled out of view, not only the visible ones.
 - The text area's `AXDescription` and `AXIdentifier` often fail with `kAXErrorFailure` (-25200), and retrying does
   not help. Read `AXValue` and treat that error as "no value" on optional attributes.
 - So `read_raw` needs no clipboard on macOS: walk the rows and build the lines `parse()` expects.
@@ -179,6 +185,11 @@ Everything below works while KakaoTalk is in the background or on another Space,
 `채팅방 이름 설정`, `채팅방 상단 고정`, `즐겨찾기`, `알림`, `읽음 처리` (disabled when nothing is unread), `새폴더 만들기`,
 `조용한 채팅방으로 보관`, `채팅방 나가기`.
 
+- **The menu only opens under two conditions.** The row must be inside the list's viewport: scroll by setting the
+  `AXValue` of the list's `AXScrollBar`, then fetch the row again, because cells are reused. And `창` → `채팅` must
+  have been pressed just before: without it `AXShowMenu` returned success and opened nothing, most often after an
+  attempt on an off-screen row. Opening a menu changes nothing, so one retry after pressing `창` → `채팅` again is
+  safe.
 - **Opening a room needs no key event**: press `채팅방 열기`. The room window becomes `AXFocusedWindow`, also in the
   background. When the room is already open, the same item focuses it, which is how a window that lost focus on
   another Space is reached again.
@@ -210,7 +221,7 @@ In 나와의 채팅 only. Ask before sending anything.
 shapes (`[text len=12 lines=1]`), so its output can be shared. It never clicks, types or touches the clipboard.
 With `--menus` it also prints menu-bar titles as they are; read that output before sharing it.
 
-- [ ] An incoming message: where the sender's name sits, and its context-menu items.
+- [ ] The context-menu items of an incoming message.
 - [ ] A gap that can still be loaded: do rows appear in place after the press?
 - [ ] The row menu items listed above as not pressed.
 - [ ] The filter chips above the chat list.
