@@ -6,7 +6,7 @@ set -eu
 source="git+https://github.com/seunggabi/agent-kakao"
 
 if [ "$(uname -s)" != "Darwin" ]; then
-    echo "install.sh is for macOS. On Windows use install.ps1 (see README.md)." >&2
+    echo "install.sh is for macOS. On Windows use install.ps1 (see README.en.md)." >&2
     exit 1
 fi
 

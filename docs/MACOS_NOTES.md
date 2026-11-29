@@ -45,7 +45,7 @@ The app is sandboxed (`com.apple.security.app-sandbox`), with a container at
   there. Confirm with one real download before `files` and `photo` rely on it.
 - `files.user-selected.read-write` and `files.bookmarks.app-scope`: any other save folder goes through a picker.
 - `application-groups`: a shared group container exists. Do not read it or the app container. They hold the local
-  database, which is out of scope (see [Responsible use](../README.md#responsible-use)).
+  database, which is out of scope (see [Responsible use](../README.en.md#responsible-use)).
 
 ## Dependency choice: ctypes, no new dependency
 
