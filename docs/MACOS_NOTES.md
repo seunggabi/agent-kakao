@@ -13,8 +13,8 @@ This file records structure and roles only. No room names, senders or message te
 | Dependency choice | decided: `ctypes`, below |
 | Lock, approval dialog, screen-lock detection | checked, below |
 | Main window, chat list rows, menu bar | checked, below |
-| Chat window: messages, input box, message menu | **not inspected yet** |
-| Transcript copy format, row context menu, media, notifications | **not inspected yet** |
+| Chat window: messages, input box, send, edit, delete | checked on a real room, below |
+| Opening a room, incoming messages, row context menu, media, notifications | **not inspected yet** |
 
 The accessibility items need a person's go-ahead, because reading the chat list shows real room names and previews.
 They are listed under "Still to inspect".
@@ -118,6 +118,48 @@ Read with the Accessibility API, no clicks. Names below are what AX reports (`AX
 - On screen the list has filter chips (`전체`, `안읽음 N`, the person's own folders, an add button). Their AX roles
   are not confirmed yet.
 
+### Chat window
+
+Everything below works while KakaoTalk is in the background or on another Space, with no clipboard, key or mouse.
+
+- The window title is the room title. Its close button is the standard `AXCloseButton` (press).
+- Header: buttons described `프로필`, `검색`, `보이스톡`, `페이스톡`, `메뉴` (none has an AX action), a static text with the
+  title, and a button whose description is the member count.
+- Messages: `AXScrollArea` → `AXTable` → `AXRow` → `AXCell`. A cell is one of:
+  - **date line**: one button whose description is `2026년 6월 19일 금요일`, the format `parse()` already reads
+  - **gap**: one button described `지난 대화 보기` with a press action. It marks history that is not loaded
+  - **message**: an `AXTextArea` whose value is the full body (line breaks kept), then optional static texts:
+    `수정됨` after an edit, and the time, `오전 9:03` or `오전 9:03, 안읽음 1`. Messages in the same minute share one
+    time; only the last carries it. The cell and the text area offer `AXShowMenu`
+  - **deleted message**: a text area with the placeholder body and no time
+  - an empty cell closes the table
+- Own messages sit right of the window's centre line. The sender of an incoming message is not confirmed yet.
+- The text area's `AXDescription` and `AXIdentifier` often fail with `kAXErrorFailure` (-25200), and retrying does
+  not help. Read `AXValue` and treat that error as "no value" on optional attributes.
+- So `read_raw` needs no clipboard on macOS: walk the rows and build the lines `parse()` expects.
+
+### Sending
+
+- The input is an `AXTextArea` inside its own scroll area, with a settable `AXValue`. An empty value means no draft.
+- Setting `AXValue` enables the button titled `전송`. Pressing it sends.
+- **`AXPress` on `전송` returned `kAXErrorFailure` and the message was sent anyway.** The same happened on the `수정`
+  button. An error after the press says nothing about delivery: never retry on it, and decide by re-reading the
+  table. Checked: the new row appeared within 0.25 s and the input was empty again.
+
+### Message context menu
+
+- `AXShowMenu` on a message's text area returns at once and adds an `AXMenu` as a child of that text area.
+  `AXCancel` on that menu closes it. A menu search must skip the menu bar, whose menus are always in the tree.
+- Items on your own message, by title: `찾아보기: …`, `… 번역`, `오려두기`, `복사하기`, `붙여넣기`, `공유…`, `대화 캡처`,
+  `모두에게서 삭제`, `나에게서만 삭제`, `수정`, `답장`, `리액션`, `공유`, `공지`, plus the person's own shortcuts. Match the
+  exact title; two items are both called `공유`-something.
+- **Edit**: pressing `수정` fills the input with the original text, shows a static text `메시지 수정`, and swaps `전송`
+  for buttons titled `수정` and `닫기`. Setting the new value and pressing `수정` changes the message; the row gains
+  `수정됨`. Check that the input holds the expected original before typing, and press `닫기` to back out.
+- **Delete**: `모두에게서 삭제` deleted the message **at once, with no confirmation**, for both sides. So every check
+  (the target is the last message, it is ours, its text matches) must pass before the item is pressed. Nothing can
+  stop it afterwards.
+
 ### Menu bar
 
 Items are pressable by title:
@@ -138,11 +180,9 @@ With `--menus` it also prints menu-bar titles as they are; read that output befo
 
 - [ ] How a chat window appears in the AX tree, its title, and how a row opens one (Return on the selected row,
       or a double click).
-- [ ] Whether messages are AX rows with sender, time and text. If not, what Cmd+A, Cmd+C copies and in what format
-      (`parse()` expects `[name] [오후 2:01] text` and `2026년 11월 29일 토요일`).
-- [ ] The input box: role, reading its value for the draft guard, setting `AXValue` versus pasting, and whether
-      Return sends after `AXValue`.
-- [ ] The message context menu: reachable with `AXShowMenu`? Item titles for your own and other people's messages.
+- [ ] An incoming message: where the sender's name sits, and its context-menu items.
+- [ ] `나에게서만 삭제`: does it ask first?
+- [ ] Pressing `지난 대화 보기` until none is left, for `read_all`.
 - [ ] Chat list rows: where the unread count sits, the row context menu and its item titles, the filter chips.
 - [ ] Long messages, the photo viewer, file attach, and what the transcript shows for photos and files.
 - [ ] Whether KakaoTalk posts macOS notifications.
