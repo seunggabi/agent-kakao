@@ -1074,8 +1074,12 @@ class FileDesk:
         if self.paste == "alert":
             self.sheet = El("AXSheet", text("이 파일을 열 수 없습니다."), El("AXButton", AXTitle="확인"))
         else:
-            names = {"sheet": [name], "two": [name, "다른.pdf"], "renamed": ["다른.pdf"], "elsewhere": [name]}[self.paste]
+            names = {"sheet": [name], "two": [name, "다른.pdf"], "renamed": ["다른.pdf"], "elsewhere": [name],
+                     "late": [name]}[self.paste]
             rows = [El("AXRow", El("AXCell", El("AXImage"), text(n), text("22.0bytes"), El("AXButton"))) for n in names]
+            if self.paste == "late":  # the sheet is there before its row shows the name
+                at = self.clock() + 0.4
+                rows[0].kids[0].kids[1].a["AXValue"] = lambda: name if self.clock() >= at else ""
             self.cancel = El("AXButton", AXTitle="취소", on={"AXPress": lambda b: self._drop()})
             self.send = El("AXButton", AXTitle=f"{len(names)}개 전송", on={"AXPress": lambda b: self._send(name)},
                            press_fails=True)
@@ -1157,6 +1161,10 @@ with tempfile.TemporaryDirectory() as tmp:
     d = FileDesk("elsewhere")
     assert code(lambda: d.backend.send_file(d.h, path)) == "file_dialog_not_found"
     assert d.cancel.done == ["AXPress"] and d.send.done == [] and d.untouched()
+    # A sheet whose row fills in a moment later is judged on its last read, not its first: it sends.
+    d = FileDesk("late")
+    d.backend.send_file(d.h, path)
+    assert d.send.done == ["AXPress"] and d.cancel.done == [], "not cancelled while half-built"
     # A relative path is refused; an empty pasteboard is emptied again, so the file reference does not stay on it.
     d = FileDesk()
     assert code(lambda: d.backend.send_file(d.h, "보고서.pdf")) == "invalid_args" and d.board.log == []
@@ -1249,19 +1257,28 @@ class PhotoDesk:
         self.image = El("AXImage", AXDescription="사진", frame=(682, 300 if in_view else 600, 200, 150))
         if last == "photo":
             self.room.add(El("AXRow", El("AXCell", self.image, text("오후 2:01"))))
+        elif last == "emoticon":
+            self.image.a["AXDescription"] = "이모티콘"
+            self.room.add(El("AXRow", El("AXCell", self.image, text("오후 2:01"))))
         else:
             self.room.add("마지막은 글", own=True)
         self.opens = opens
+        self.arrives = False  # a message that lands while KakaoTalk comes to the front
         self.room.window.on["AXRaise"] = lambda w: self.state.__setitem__("focused", w) if self.state["front"] else None
         self.el = El("AXApplication", AXWindows=lambda: [self.room.window] + self.opened if self.state["front"] else [],
                      AXFocusedWindow=lambda: self.state["focused"], AXMainWindow=lambda: None,
                      AXFrontmost=lambda: self.state["front"],
-                     on={"set:AXFrontmost": lambda el, v: self.state.__setitem__("front", v)})
+                     on={"set:AXFrontmost": lambda el, v: self._to_front(v)})
         self.backend = mac.MacOS(pid_of=lambda b: 4242, trusted=lambda: True,
                                  app=lambda pid: self.el if pid == 4242 else self.other, screen_locked=lambda: False,
                                  run=self._shoot, sleep=self.clock.sleep, clock=self.clock, front_pid=lambda: 777,
                                  click=self._click, capture_allowed=lambda: True, windows_of=self._numbers)
         self.h = self.backend.chat_windows()["사진방"][0]
+
+    def _to_front(self, v):
+        self.state["front"] = v
+        if v and self.arrives:
+            self.room.add("방금 온 글", own=False)
 
     def _scroll(self, v):
         self.bar.a["AXValue"] = v
@@ -1306,6 +1323,11 @@ d = PhotoDesk(in_view=False)
 assert d.backend.newest_photo(d.h)[0] == 864 and d.bar.sets == [("AXValue", 1.0)], "scrolled to the bottom first"
 d = PhotoDesk(last="text")
 assert code(lambda: d.backend.newest_photo(d.h)) == "bubble_not_found" and d.clicks == [] and d.fronts == []
+d = PhotoDesk(last="emoticon")  # an image, but not one described 사진
+assert code(lambda: d.backend.newest_photo(d.h)) == "bubble_not_found" and d.clicks == [] and d.fronts == []
+d = PhotoDesk()
+d.arrives = True  # the photo is no longer the last row once KakaoTalk is in front: no click, the front goes back
+assert code(lambda: d.backend.newest_photo(d.h)) == "bubble_not_found" and d.clicks == [] and d.fronts == [True]
 d = PhotoDesk("refused")
 assert code(lambda: d.backend.newest_photo(d.h)) == "click_blocked" and d.fronts == [True] and d.opened == []
 for opens in ("none", "two", "chat", "plain"):

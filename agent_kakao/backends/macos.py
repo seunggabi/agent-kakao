@@ -153,7 +153,7 @@ def parse_cell(items, bounds, depths=None):
         return {"kind": "other"}  # a file bubble without its name (expired, unknown): neither a file nor a photo
     if texts_ or images or file_name:
         a = texts_[-1] if texts_ else files[0] if file_name else images[0]
-        role, value, frame, _ = items[a]
+        role, value, frame, label = items[a]
         profile = next((i for i, it in enumerate(items[:a]) if it[0] == "AXButton" and it[3] == PROFILE), None)
         name = None
         if profile is not None and profile + 1 < a and items[profile + 1][0] == "AXStaticText":
@@ -184,6 +184,8 @@ def parse_cell(items, bounds, depths=None):
         areas = len(texts_) + len(images)
         return {"kind": "message", "body": body, "time": clock, "edited": edited, "own": own, "profile": profile is not None,
                 "name": name, "sender": OWN_SENDER if own else None, "image": image, "area": a,
+                # An emoticon is an image too; only one described 사진 is a photo the viewer opens.
+                "photo": image and isinstance(label, str) and label.strip() == PHOTO,
                 "areas": 0 if (image or role == "AXGroup") and not texts_ else areas, "extra": extra}
     for i, (role, _, _, desc) in enumerate(items):
         if role == "AXButton" and isinstance(desc, str):
@@ -396,7 +398,7 @@ def _flatten(el, items, els, depth=0, depths=None):
             continue
         value = _get(k, "AXValue") if role in ("AXTextArea", "AXStaticText", "AXCheckBox") else None
         frame = _frame(k) if role in ("AXTextArea", "AXImage", "AXGroup") else None
-        desc = _str(k, "AXDescription") if role in ("AXButton", "AXGroup") else None
+        desc = _str(k, "AXDescription") if role in ("AXButton", "AXGroup", "AXImage") else None
         items.append((role, value, frame, desc))
         els.append(k)
         if depths is not None:
@@ -1273,11 +1275,12 @@ class MacOS:
     @_ax_errors
     def newest_photo(self, hwnd):
         """(width, height, PNG bytes) of KakaoTalk's photo viewer showing the chat's newest photo. The last row must
-        be a photo; KakaoTalk comes to the front for a moment and macinput posts one guarded double click on it,
+        be a photo (an image described 사진, so not an emoticon); KakaoTalk comes to the front for a moment and
+        macinput posts one guarded double click on it,
         which opens the viewer as a new window. That window is captured, closed with its own close button, and the
         front goes back to the app that had it. A window this call did not identify as the viewer is never closed."""
         app, front, before, numbers = self._click_last(
-            hwnd, lambda r: r["kind"] == "message" and r.get("image") and not r["areas"], lambda r: r["el"])
+            hwnd, lambda r: r["kind"] == "message" and r.get("photo") and not r["areas"], lambda r: r["el"])
         try:
             def new_windows():
                 found = [w for w in self._windows(app) if not any(w == b for b in before)]
