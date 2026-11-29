@@ -28,13 +28,14 @@ SRC = (ROOT / "agent_kakao/backends/macinput.py").read_text("utf-8")
 for word in ("CGEventCreateKeyboardEvent", "Keyboard", "KeyDown", "KeyUp", "Pasteboard", "pasteboard", "pbcopy",
              "pbpaste", "clipboard", "osascript", "CGEventPostToPid"):
     assert word not in SRC, f"macinput mentions {word}"
-assert SRC.count("L.CG.CGEventPost(") == 2, "post_click posts exactly one down and one up"
+assert SRC.count("L.CG.CGEventPost(") == 2, "post_click has one down and one up call site, looped count times"
 found = set()
 for node in ast.walk(ast.parse(SRC)):
     if isinstance(node, ast.ImportFrom):
         found.add("." * node.level + (node.module or ""))
         if node.level:
-            found |= {"." * node.level + (node.module or "") + ("." if node.module else "") + a.name for a in node.names}
+            base = "." * node.level + (node.module or "")
+            found |= {base + ("." if node.module else "") + a.name for a in node.names}
 assert not found & {"..bridge", "..cli", "..core", "..win32"}, found
 
 reached = []
@@ -93,7 +94,7 @@ class Run:
 
     def __init__(self, hits, locked=False, pointer=(5.0, 6.0), post_error=None, restore_error=None, cursor_error=None,
                  displayed=True):
-        self.hits, self.calls, self.posts, self.restores = list(hits), [], [], []
+        self.hits, self.calls, self.posts, self.restores, self.counts = list(hits), [], [], [], []
         self.displayed = displayed
         self.is_locked, self.pointer = locked, pointer
         self.post_error, self.restore_error, self.cursor_error = post_error, restore_error, cursor_error
@@ -102,8 +103,9 @@ class Run:
         self.calls.append((x, y))
         return self.hits.pop(0) if len(self.hits) > 1 else self.hits[0]
 
-    def post(self, x, y):
+    def post(self, x, y, count):
         self.posts.append((x, y))
+        self.counts.append(count)
         if self.post_error:
             raise self.post_error
 
@@ -120,9 +122,9 @@ class Run:
     def shown(self, x, y):
         return self.displayed
 
-    def click(self, app, win, element):
-        return mi.click_element(app, win, element, locked=lambda: self.is_locked, hit=self.hit, post=self.post,
-                                cursor_now=self.cursor, restore=self.restore, shown=self.shown)
+    def click(self, app, win, element, count=1):
+        return mi.click_element(app, win, element, count=count, locked=lambda: self.is_locked, hit=self.hit,
+                                post=self.post, cursor_now=self.cursor, restore=self.restore, shown=self.shown)
 
 
 def refused(code, app, win, element, run):
@@ -140,7 +142,30 @@ app, win, cell, strip, label, sibling = world()
 run = Run([strip.copy()])
 assert run.click(app, win, strip) == (300.0, 560.0)
 assert run.posts == [(300.0, 560.0)] and run.restores == [(5.0, 6.0)], (run.posts, run.restores)
+assert run.calls == [(300.0, 560.0), (300.0, 560.0)] and run.counts == [1], (run.calls, run.counts)
+
+# A double click: one guarded target, the same two passes, one post of count 2, no hit-test between its clicks.
+run = Run([strip.copy()])
+assert run.click(app, win, strip, count=2) == (300.0, 560.0)
+assert run.posts == [(300.0, 560.0)] and run.counts == [2] and run.restores == [(5.0, 6.0)], (run.posts, run.counts)
 assert run.calls == [(300.0, 560.0), (300.0, 560.0)], run.calls
+refused("click_blocked", app, win, strip, Run([sibling.copy()]))
+run = Run([strip.copy(), sibling.copy()])
+try:
+    run.click(app, win, strip, count=2)
+    raise AssertionError("a double click refuses like a click")
+except KakaoError as e:
+    assert e.code == "click_blocked" and run.posts == [] and run.restores == [], e.code
+
+# Only 1 or 2: anything else is a programming error, caught before any check or input.
+for bad in (0, 3, -1, True, False, 1.0, 2.0, "2", None):
+    run = Run([strip.copy()])
+    try:
+        run.click(app, win, strip, count=bad)
+        raise AssertionError(f"count={bad!r} must be refused")
+    except ValueError:
+        pass
+    assert run.calls == [] and run.posts == [] and run.restores == [], bad
 
 # A descendant of the target under the point is the target (the strip's label); deep but bounded chains.
 run = Run([label.copy()])
@@ -157,7 +182,8 @@ refused("screen_locked", app, win, strip, Run([strip.copy()], locked=True))
 for front in (False, None, 1, "true"):
     a = Fake("app", AXFrontmost=front, AXFocusedWindow=win.copy())
     refused("focus_failed", a, win, strip, Run([strip.copy()]))
-refused("focus_failed", Fake("app", AXFrontmost=True, AXFocusedWindow=Fake("other-win")), win, strip, Run([strip.copy()]))
+other = Fake("app", AXFrontmost=True, AXFocusedWindow=Fake("other-win"))
+refused("focus_failed", other, win, strip, Run([strip.copy()]))
 refused("focus_failed", Fake("app", AXFrontmost=True), win, strip, Run([strip.copy()]))
 for frame in (None, (1, 2), (120.0, 550.0, 0.0, 20.0), (120.0, 550.0, 360.0, -1.0), (math.nan, 550.0, 360.0, 20.0),
               (120.0, math.inf, 360.0, 20.0), (True, 550.0, 360.0, 20.0), ("120", 550.0, 360.0, 20.0)):
@@ -243,6 +269,77 @@ except KeyboardInterrupt:
 assert run.posts == [(300.0, 560.0)] and run.restores == [(5.0, 6.0)], (run.posts, run.restores)
 run = Run([strip.copy()], restore_error=RuntimeError("warp failed"))
 assert run.click(app, win, strip) == (300.0, 560.0) and len(run.posts) == 1 and len(run.restores) == 1
+
+
+
+class FakeCG:
+    """CoreGraphics with recording event calls: events are ints, nothing reaches the window server."""
+
+    def __init__(self, null_at=None, post_error_at=None):
+        self.made, self.states, self.posted, self.released = [], {}, [], []
+        self.null_at, self.post_error_at = null_at, post_error_at
+
+    def CGEventCreateMouseEvent(self, source, kind, at, button):
+        assert source is None and button == mi.LEFT_BUTTON
+        self.made.append((kind, at.x, at.y))
+        return None if len(self.made) == self.null_at else len(self.made)
+
+    def CGEventSetIntegerValueField(self, ev, field, value):
+        assert field == mi.CLICK_STATE == 1
+        self.states[ev] = value
+
+    def CGEventPost(self, tap, ev):
+        assert tap == mi.HID_TAP == 0
+        self.posted.append(ev)
+        if len(self.posted) == self.post_error_at:
+            raise RuntimeError("post failed")
+
+
+class FakeLibs:
+    def __init__(self, cg):
+        self.CG, self.CF = cg, self
+        self.CFRelease = cg.released.append
+
+
+def events(cg):
+    """(kind, x, y, click state) of each posted event, in order."""
+    return [cg.made[ev - 1] + (cg.states[ev],) for ev in cg.posted]
+
+
+for count in (1, 2):
+    cg = FakeCG()
+    mi._lib = ax._lib = lambda: FakeLibs(cg)
+    mi.post_click(300.0, 560.0, count)
+    want = [(kind, 300.0, 560.0, n) for n in range(1, count + 1) for kind in (mi.LEFT_DOWN, mi.LEFT_UP)]
+    assert events(cg) == want, (count, events(cg))
+    assert sorted(cg.released) == list(range(1, 2 * count + 1)), cg.released  # every event released once
+assert (mi.LEFT_DOWN, mi.LEFT_UP) == (1, 2)
+cg = FakeCG(null_at=4)  # the second pair's up cannot be made: nothing at all is posted
+mi._lib = ax._lib = lambda: FakeLibs(cg)
+try:
+    mi.post_click(1, 2, 2)
+    raise AssertionError("a NULL event must stop the post")
+except RuntimeError:
+    pass
+assert cg.posted == [] and sorted(cg.released) == [1, 2, 3], (cg.posted, cg.released)
+cg = FakeCG(post_error_at=1)  # the first down fails: its up still follows, the second click does not happen
+mi._lib = ax._lib = lambda: FakeLibs(cg)
+try:
+    mi.post_click(1, 2, 2)
+    raise AssertionError("the post error propagates out of post_click")
+except RuntimeError:
+    pass
+assert cg.posted == [1, 2] and sorted(cg.released) == [1, 2, 3, 4], (cg.posted, cg.released)
+for bad in (0, 3, True):
+    cg = FakeCG()
+    mi._lib = ax._lib = lambda: FakeLibs(cg)
+    try:
+        mi.post_click(1, 2, bad)
+        raise AssertionError(f"post_click count={bad!r}")
+    except ValueError:
+        pass
+    assert cg.made == [] and cg.posted == [], bad
+mi._lib = ax._lib = forbidden
 
 assert reached == [], f"a test reached the real system: {reached}"
 mi._lib, ax._lib = real_mi_lib, real_ax_lib

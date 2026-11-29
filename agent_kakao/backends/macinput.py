@@ -1,7 +1,8 @@
 """The one place the macOS backend posts a mouse click. Everything else drives KakaoTalk through AX actions; a few
-controls (the "view all" strip of a long message) have no action and take only a real click. click_element() refuses,
-clicking nothing, unless the app is in front, the target is on screen inside the focused window and a system-wide
-hit-test at the click point lands on the target itself. It posts one left click, puts the pointer back and returns.
+controls have no action and take only a real click: the "view all" strip of a long message (a click) and a photo
+(a double click opens the viewer). click_element() refuses, clicking nothing, unless the app is in front, the target
+is on screen inside the focused window and a system-wide hit-test at the click point lands on the target itself. It
+posts one left click or one double click, puts the pointer back and returns.
 
 Frameworks load on first use, so this module imports anywhere. Signatures are from the macOS SDK headers
 (CoreGraphics CGEvent.h, CGEventTypes.h, CGRemoteOperation.h; HIServices AXUIElement.h), quoted next to each one.
@@ -60,11 +61,12 @@ class _Input:
                 (CG, "CGEventCreate", P, [P]),
                 # CGEvent.h: "CG_EXTERN CGPoint CGEventGetLocation(CGEventRef __nullable event)"
                 (CG, "CGEventGetLocation", CGPoint, [P]),
-                # CGEvent.h: "CG_EXTERN CGEventRef __nullable CGEventCreateMouseEvent(CGEventSourceRef __nullable source,
-                # CGEventType mouseType, CGPoint mouseCursorPosition, CGMouseButton mouseButton)"
+                # CGEvent.h: "CG_EXTERN CGEventRef __nullable CGEventCreateMouseEvent(
+                # CGEventSourceRef __nullable source, CGEventType mouseType, CGPoint mouseCursorPosition,
+                # CGMouseButton mouseButton)"
                 (CG, "CGEventCreateMouseEvent", P, [P, c_uint32, CGPoint, c_uint32]),
-                # CGEvent.h: "CG_EXTERN void CGEventSetIntegerValueField(CGEventRef __nullable event, CGEventField field,
-                # int64_t value)"; CGEventTypes.h: "typedef CF_ENUM(uint32_t, CGEventField) {"
+                # CGEvent.h: "CG_EXTERN void CGEventSetIntegerValueField(CGEventRef __nullable event,
+                # CGEventField field, int64_t value)"; CGEventTypes.h: "typedef CF_ENUM(uint32_t, CGEventField) {"
                 (CG, "CGEventSetIntegerValueField", None, [P, c_uint32, c_int64]),
                 # CGEvent.h: "CG_EXTERN void CGEventPost(CGEventTapLocation tap, CGEventRef __nullable event)"
                 (CG, "CGEventPost", None, [c_uint32, P]),
@@ -220,19 +222,22 @@ def _verify(app, window, element, locked, hit, shown):
                 break
     except ax.AXFailure as e:  # the element under the point vanished or its app is busy
         raise KakaoError("click_blocked", f"the element at the control's centre did not answer ({e})") from None
-    raise KakaoError("click_blocked", "something else is at the control's centre (a menu, another row); no click was made")
+    raise KakaoError("click_blocked",
+                     "something else is at the control's centre (a menu, another row); no click was made")
 
 
 def click_element(app, window, element, *, count=1, locked, hit=element_at, post=post_click, cursor_now=cursor,
                   restore=move_cursor, shown=on_display):
-    """One left click (count=1) or double click (count=2) at the centre of element, an ax.Element inside window of the app element app. The caller brings
-    KakaoTalk to the front first; this never activates anything. Refuses with KakaoError before any input unless: the
-    screen is unlocked (screen_locked); app is frontmost with window focused (focus_failed); element and window have
-    finite non-empty frames, element lies inside window and its centre on a display (control_not_found); and the system-wide hit-test at the
-    centre returns element or a descendant of it in app's process (click_blocked). Every check runs again right before
-    posting; a double click is one guarded target, with no hit-test between its two clicks (the first may change what
-    is under the pointer). After the post nothing raises: the pointer goes back where it was and the click point is
-    returned. No retries, nothing beyond count clicks. A count other than 1 or 2 raises ValueError before anything. locked, hit, post, cursor_now, restore and shown are the system effects, for tests."""
+    """One left click (count=1) or double click (count=2) at the centre of element, an ax.Element inside window of
+    the app element app. The caller brings KakaoTalk to the front first; this never activates anything. Refuses with
+    KakaoError before any input unless: the screen is unlocked (screen_locked); app is frontmost with window focused
+    (focus_failed); element and window have finite non-empty frames, element lies inside window and its centre on a
+    display (control_not_found); and the system-wide hit-test at the centre returns element or a descendant of it in
+    app's process (click_blocked). Every check runs again right before posting; a double click is one guarded
+    target, with no hit-test between its two clicks (the first may change what is under the pointer). After the post
+    nothing raises: the pointer goes back where it was and the click point is returned. No retries, nothing beyond
+    count clicks. A count other than 1 or 2 raises ValueError before anything. locked, hit, post, cursor_now, restore
+    and shown are the system effects, for tests."""
     count = _count(count)
     try:
         _verify(app, window, element, locked, hit, shown)
