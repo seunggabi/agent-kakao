@@ -1259,6 +1259,9 @@ class MacOS:
         app = self._app()
         try:
             self._activate(app, hwnd, "clicked")
+            # Coming to the front takes a moment: a message that arrived meanwhile makes this element an older one.
+            if not element_of(self._last_block(hwnd, wanted)[1]) == element:
+                raise KakaoError("bubble_not_found", "the chat changed before the click; nothing clicked")
             before = self._windows(app)  # in front, AXWindows lists every window
             numbers = {n for n, _ in self.windows_of(self.pid)}
             self.click(app, hwnd.element, element, count=count, where=where, locked=self.screen_locked)
@@ -1393,7 +1396,7 @@ class MacOS:
 
         Before the press every failure leaves the pasteboard text and the front app restored, the sheet cancelled
         with its 취소 and the input as it was found. Only the plain-text flavour of the pasteboard is kept; when it
-        holds something else and no text (an image, a copied file) this stops with clipboard_has_non_text before
+        holds any flavour that is not text (an image, a copied file), even next to text, this stops with clipboard_has_non_text before
         touching it. A surface that is not the send sheet (an alert about the file, say) is never clicked: it stays
         open for the person and the call raises file_rejected."""
         self._encodable(str(path))
@@ -1420,8 +1423,7 @@ class MacOS:
             if restored:
                 return
             restored.append(True)
-            if saved or found:  # an empty pasteboard stays empty rather than turning into empty text
-                _quiet(board.put_text, saved)
+            _quiet(board.put_text, saved)  # also when it was empty: the file reference must not stay on it
             self._give_front(front, app)
 
         sheet, button, done = None, None, False
@@ -1446,7 +1448,12 @@ class MacOS:
             if not _same_name(board.file(), want):
                 raise KakaoError("picker_unexpected", "the pasteboard changed before the paste; nothing sent")
             _quiet(paste.perform, "AXPress")
-            sheet = self._wait(lambda: self._file_sheet(hwnd, name), limit=FILE_SHEET_WAIT_S)
+            seen = []
+
+            def ready():  # the sheet may appear before its text and rows do: only the last look is judged
+                seen[:] = [self._file_sheet(hwnd, name)]
+                return seen[0] if seen[0] and seen[0]["kind"] == "send" else None
+            sheet = self._wait(ready, limit=FILE_SHEET_WAIT_S) or seen[0]
             if sheet is None:
                 # The input was empty before the paste, so anything in it now came from this paste.
                 try:
@@ -1465,8 +1472,10 @@ class MacOS:
             done = True
         finally:
             if not done:
-                if sheet is None:
-                    sheet = _quiet(self._file_sheet, hwnd, name)
+                try:  # the sheet that is there now, which may not be the one read earlier
+                    sheet = self._file_sheet(hwnd, name)
+                except (KakaoError, AXFailure):
+                    pass
                 if sheet and sheet["kind"] in ("send", "wrong") and sheet["cancel"] is not None:
                     _quiet(sheet["cancel"].perform, "AXPress")
                 restore()

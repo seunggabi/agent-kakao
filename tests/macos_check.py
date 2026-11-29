@@ -1157,13 +1157,13 @@ with tempfile.TemporaryDirectory() as tmp:
     d = FileDesk("elsewhere")
     assert code(lambda: d.backend.send_file(d.h, path)) == "file_dialog_not_found"
     assert d.cancel.done == ["AXPress"] and d.send.done == [] and d.untouched()
-    # A relative path is refused; an empty pasteboard stays empty (no empty text is put back).
+    # A relative path is refused; an empty pasteboard is emptied again, so the file reference does not stay on it.
     d = FileDesk()
     assert code(lambda: d.backend.send_file(d.h, "보고서.pdf")) == "invalid_args" and d.board.log == []
     d = FileDesk("none")
     d.board.txt, d.board.k = b"", []
     assert code(lambda: d.backend.send_file(d.h, path)) == "file_dialog_not_found"
-    assert ("text", b"") not in d.board.log, d.board.log
+    assert d.board.log[-1] == ("text", b""), d.board.log
     # The front goes back only while KakaoTalk is still in front.
     d = FileDesk()
     d.backend._give_front(777, El("AXApplication", AXFrontmost=False))
