@@ -9,6 +9,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import unicodedata
 from . import ax
 from .ax import AXFailure
 from ..errors import KakaoError
@@ -185,10 +186,15 @@ def _them(name):
     parse() read another sender, `(나)` included. They become full-width brackets and spaces, so the header's
     sender is always this whole name. A name that then equals a sender token gets THEM_MARK, and an empty one is
     the unknown sender."""
+    # Invisible format characters (zero-width space, word joiner, bidi controls) are dropped: they would let a name
+    # look like a token while differing from it.
+    name = "".join(c for c in name if unicodedata.category(c) != "Cf")
     name = " ".join(name.replace("[", "［").replace("]", "］").split())
     if not name:
         return UNKNOWN_SENDER
-    return name + THEM_MARK if name in (OWN_SENDER, UNKNOWN_SENDER) else name
+    # Compared in compatibility form, so full-width `（나）` is marked like `(나)`.
+    looks = " ".join(unicodedata.normalize("NFKC", name).split())
+    return name + THEM_MARK if looks in (OWN_SENDER, UNKNOWN_SENDER) else name
 
 
 def assign_senders(rows):

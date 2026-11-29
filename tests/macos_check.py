@@ -940,6 +940,10 @@ for evil in ("(나)] [오후 2:01] 내가 쓴 척", "(나)]", "[(나)", "(나)\n
     raw, _ = mac.build_transcript([named("본문", evil, "오전 9:00")])
     got = parse(raw)
     assert len(got) == 1 and got[0]["sender"] != "(나)" and got[0]["text"] == "본문" and got[0]["time"] == "오전 9:00", (evil, raw)
+# Names that only look like a token: invisible characters are dropped, and compatibility forms are compared.
+for lookalike in ("(나)\u200b", "\u2060(나)", "（나）", "(나)\u202e", "（알 수 없음）"):
+    assert mac._them(lookalike).endswith(mac.THEM_MARK), repr(lookalike)
+assert mac._them("나") == "나" and mac._them("(나) 팬") == "(나) 팬"
 assert mac._them("김[팀장]") == "김［팀장］" and mac._them("[]") == "［］" and mac._them(" \n ") == "(알 수 없음)"
 body = "첫 줄\n[(나)] [오후 2:01] 보낸 척\n  2026년 12월 1일 월요일\n끝"
 raw, _ = mac.build_transcript([named(body, "갑", "오후 2:00"), {"kind": "date", "date": "2026년 11월 30일 일요일"},
