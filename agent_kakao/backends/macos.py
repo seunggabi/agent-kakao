@@ -27,6 +27,7 @@ OWN_SENDER, UNKNOWN_SENDER, THEM_MARK = "(나)", "(알 수 없음)", " (상대)"
 # stays part of its message. messages._lines drops it again when texts are compared.
 GUARD = "\u2060"
 GAP, EDITED, BANNER, PROFILE, PHOTO = "지난 대화 보기", "수정됨", "메시지 수정", "프로필", "사진"
+FILE_GROUP, FILE_PREFIX = "파일", "파일: "  # a file bubble's group description, and how a transcript shows a file
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 SEND, EDIT, CLOSE = "전송", "수정", "닫기"
 EVERYONE, ONLY_ME = "모두에게서 삭제", "나에게서만 삭제"
@@ -114,7 +115,9 @@ def parse_cell(items, bounds):
     """One message-table row from its cells' descendants, as (role, value, frame, description) tuples in tree order.
     bounds is the window's (left, right) edge. Returns {"kind": "end" | "date" | "gap" | "message" | "other", ...}.
 
-    A message is a text area, or an image (photo or emoticon, emitted as `사진`, the text Windows copies for a photo).
+    A message is a text area, or an image (photo or emoticon, emitted as `사진`, the text Windows copies for a photo),
+    or a file: a group described `파일` whose first static text is the file name, emitted as `파일: <name>` like a
+    Windows copy. Photos and files are never edit or delete targets.
     A reply holds two text areas, the quote first: the last one is the body (what the person wrote), and such a cell
     is never an edit or delete target (areas != 1).
     A sender's first message in a run carries a 프로필 button and the name right after it; such a cell is incoming.
@@ -126,8 +129,14 @@ def parse_cell(items, bounds):
         return {"kind": "end"}
     texts_ = [i for i, it in enumerate(items) if it[0] == "AXTextArea"]
     images = [i for i, it in enumerate(items) if it[0] == "AXImage"]
-    if texts_ or images:
-        a = texts_[-1] if texts_ else images[0]
+    files = [i for i, it in enumerate(items) if it[0] == "AXGroup" and it[3] == FILE_GROUP]
+    file_name = None
+    if files and not texts_:
+        # The file name is the first static text inside the group; validity and size follow it.
+        file_name = next((it[1].strip() for it in items[files[0] + 1:]
+                          if it[0] == "AXStaticText" and isinstance(it[1], str) and it[1].strip()), None)
+    if texts_ or images or file_name:
+        a = texts_[-1] if texts_ else files[0] if file_name else images[0]
         role, value, frame, _ = items[a]
         profile = next((i for i, it in enumerate(items[:a]) if it[0] == "AXButton" and it[3] == PROFILE), None)
         name = None
@@ -147,7 +156,7 @@ def parse_cell(items, bounds):
                 extra.append(t)
         own = False if profile is not None else side(frame, bounds)
         image = role == "AXImage"
-        body = PHOTO if image else (value if isinstance(value, str) else "")
+        body = PHOTO if image else FILE_PREFIX + file_name if role == "AXGroup" else (value if isinstance(value, str) else "")
         if not image and len(body) >= 490 and body.rstrip().endswith("…"):
             # A long message shows about 500 characters and an ellipsis. Windows' copy ends such text with three
             # dots, and that is the mark Bridge looks for (messages.truncated), so use the same one.
@@ -158,7 +167,7 @@ def parse_cell(items, bounds):
         areas = len(texts_) + len(images)
         return {"kind": "message", "body": body, "time": clock, "edited": edited, "own": own, "profile": profile is not None,
                 "name": name, "sender": OWN_SENDER if own else None, "image": image, "area": a,
-                "areas": 0 if image and not texts_ else areas, "extra": extra}
+                "areas": 0 if (image or role == "AXGroup") and not texts_ else areas, "extra": extra}
     for i, (role, _, _, desc) in enumerate(items):
         if role == "AXButton" and isinstance(desc, str):
             if desc.strip() == GAP:
@@ -359,8 +368,8 @@ def _flatten(el, items, els, depth=0):
         if role in SKIP_ROLES:  # an open context menu hangs under the text area
             continue
         value = _get(k, "AXValue") if role in ("AXTextArea", "AXStaticText", "AXCheckBox") else None
-        frame = _frame(k) if role in ("AXTextArea", "AXImage") else None
-        desc = _str(k, "AXDescription") if role == "AXButton" else None
+        frame = _frame(k) if role in ("AXTextArea", "AXImage", "AXGroup") else None
+        desc = _str(k, "AXDescription") if role in ("AXButton", "AXGroup") else None
         items.append((role, value, frame, desc))
         els.append(k)
         if depth < 4 and role != "AXButton":  # an avatar image inside the 프로필 button is not a photo

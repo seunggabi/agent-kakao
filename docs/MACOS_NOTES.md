@@ -141,7 +141,13 @@ Everything below works while KakaoTalk is in the background or on another Space,
   smaller than its left gap. The bubble's midpoint is a weaker test, and the time text can sit on either side.
 - **Sender.** The first message of a sender's run is `프로필` button, static text with the name, text area. The
   messages that follow have no name and belong to the same sender. Own messages never have the button.
-- A photo or an emoticon is an `AXImage` where the text area would be.
+- A photo is an `AXImage` described `사진` where the text area would be. It has no AX action.
+- A file is an `AXGroup` described `파일`. Inside it: a static text with the file name, then `유효기간:  ~2026. 12. 13.`
+  and `용량:  120.5KB`, then buttons titled `저장` and `다른 이름으로 저장` (no AX action). The backend reads it as
+  `파일: <name>`, the line a Windows copy gives, which is what `send-file` looks for when it verifies.
+- The cell menu of a photo or a file has `저장하기`. On a photo past its validity it opened a sheet on the chat
+  window, `파일 저장하기 실패`, with the buttons `확인` and `더 알아보기`; `확인` closes it. What it does with a photo
+  that can still be saved (straight to Downloads, or a save panel) is not seen yet.
 - The table holds the loaded rows, including those scrolled out of view, not only the visible ones.
 - The text area's `AXDescription` and `AXIdentifier` often fail with `kAXErrorFailure` (-25200), and retrying does
   not help. Read `AXValue` and treat that error as "no value" on optional attributes.
@@ -287,7 +293,7 @@ With `--menus` it also prints menu-bar titles as they are; read that output befo
 - [ ] A gap that can still be loaded: do rows appear in place after the press?
 - [ ] The row menu items listed above as not pressed.
 - [ ] The filter chips above the chat list.
-- [ ] The photo viewer, and what a received file looks like in a row.
+- [ ] `저장하기` on a photo or file that can still be saved, and the photo viewer.
 - [ ] Whether KakaoTalk posts macOS notifications.
 - [ ] `CGSSessionScreenIsLocked` while locked, and AX while locked.
 - [ ] Keyboard shortcuts (search, close window).

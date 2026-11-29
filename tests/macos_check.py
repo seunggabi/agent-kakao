@@ -333,6 +333,17 @@ assert mac.parse_cell([], C) == {"kind": "end"}
 assert mac.parse_cell([("AXButton", None, None, "2026년 6월 19일 금요일")], C) == {"kind": "date", "date": "2026년 6월 19일 금요일"}
 assert mac.parse_cell([("AXButton", None, None, "지난 대화 보기")], C)["kind"] == "gap"
 assert mac.parse_cell([("AXGroup", None, None, None)], C)["kind"] == "other"
+# A file bubble: a group described 파일, its first static text the file name; read like a Windows copy shows a file.
+FILE = [("AXGroup", None, (700, 0, 282, 80), "파일"), ("AXStaticText", "보고서 (최종).pdf", None, None),
+        ("AXStaticText", "유효기간:  ~2026. 12. 13.", None, None), ("AXStaticText", "용량:  120.5KB", None, None),
+        ("AXButton", None, None, "저장"), ("AXButton", None, None, "다른 이름으로 저장")]
+m = mac.parse_cell(FILE + [("AXStaticText", "오전 8:14", None, None)], C)
+assert (m["body"], m["own"], m["time"], m["areas"], m["image"]) == ("파일: 보고서 (최종).pdf", True, "오전 8:14", 0, False), m
+m = mac.parse_cell([("AXButton", None, None, "프로필"), ("AXStaticText", "갑", None, None)] + FILE, C)
+assert (m["body"], m["own"], m["name"], m["areas"]) == ("파일: 보고서 (최종).pdf", False, "갑", 0), m
+raw, _ = mac.build_transcript([mac.parse_cell(FILE + [("AXStaticText", "오전 8:14", None, None)], C)])
+assert [(x["sender"], x["text"]) for x in parse(raw)] == [("(나)", "파일: 보고서 (최종).pdf")], raw
+assert mac.parse_cell([("AXGroup", None, (700, 0, 282, 80), "파일")], C)["kind"] == "other", "a file group with no name is not a message"
 # A long message is cut at about 500 characters with an ellipsis; it reads back with the mark Bridge knows.
 cut = mac.parse_cell([("AXTextArea", "가" * 498 + " …", (600, 0, 100, 20), None), ("AXButton", None, None, None)], C)
 assert cut["body"] == "가" * 498 + "..." and messages.truncated(cut["body"]), cut["body"][-8:]
