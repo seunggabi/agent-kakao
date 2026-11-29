@@ -1,0 +1,1314 @@
+"""KakaoTalk for macOS automation through the Accessibility API (docs/MACOS_NOTES.md). Reading, sending, editing
+and deleting use AX attributes and actions only: no clipboard, no keys, no mouse. Knows nothing of allowlists or
+limits."""
+import functools
+import pathlib
+import plistlib
+import re
+import struct
+import subprocess
+import tempfile
+import time
+import unicodedata
+from . import ax
+from .ax import AXFailure
+from ..errors import KakaoError
+from ..messages import DATE_RE, MSG_RE, same_text, truncated
+
+BUNDLE = "com.kakao.KakaoTalkMac"
+TEAM_ID = "L75WVXX68A"
+APP_PATH = "/Applications/KakaoTalk.app"
+MAIN_ID, SIGNED_OUT_TITLE = "Main Window", "로그인"
+# Sender tokens. Own messages always read as OWN_SENDER; MacOS.own_sender tells Bridge so it never has to learn it.
+# An incoming message with no profile row before it in the loaded rows, or whose side cannot be told, has an unknown
+# sender. A contact whose name is one of these tokens is shown with THEM_MARK after it, so it can never pass as us.
+OWN_SENDER, UNKNOWN_SENDER, THEM_MARK = "(나)", "(알 수 없음)", " (상대)"
+# A body line after the first that parse() would read as a header or a date line gets this invisible prefix, so it
+# stays part of its message. messages._lines drops it again when texts are compared.
+GUARD = "\u2060"
+GAP, EDITED, BANNER, PROFILE, PHOTO = "지난 대화 보기", "수정됨", "메시지 수정", "프로필", "사진"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SEND, EDIT, CLOSE = "전송", "수정", "닫기"
+EVERYONE, ONLY_ME = "모두에게서 삭제", "나에게서만 삭제"
+OWN_CHAT_PREFIX = "나와의 채팅, "
+TIME_RE = re.compile(r"((?:오전|오후|AM|PM)\s*\d{1,2}:\d{2})(?:,.*)?", re.S)  # "오전 9:03, 안읽음 1" -> "오전 9:03"
+FAILURE = -25200  # kAXErrorFailure: on optional attributes this means "no value"
+SKIP_ROLES = frozenset({"AXMenu", "AXMenuBar", "AXPopover"})
+OPEN_ITEM = "채팅방 열기"
+# Delete for me: selection mode, one ticked checkbox, 확인, then a sheet hung under the chat window itself.
+SELECT_PROMPT, OK, CANCEL, DELETE = "삭제할 메시지를 선택하세요.", "확인", "취소", "삭제"
+SHEET_TEXTS = ["나에게서만 삭제", "현재 사용중인 기기에서만 삭제됩니다."]
+NO_HISTORY = "대화를 불러올 수 없습니다."
+# Chat-list row menu items, by Bridge action. Only the direction verified from the row's flags is pressed.
+LIST_ITEMS = {"read": "읽음 처리", "pin": "채팅방 상단 고정", "mute": "알림", "hide": "조용한 채팅방으로 보관",
+              "leave": "채팅방 나가기"}
+MUTED_FLAG, PINNED_FLAG = "알림 끄기", "핀 설정됨"
+UNREAD_RE = re.compile(r"안읽음\s*(\d+)(?:,.*)?", re.S)
+MAX_DEPTH, MAX_NODES = 12, 3000
+# Measured on a 380 px window: an own body's right gap is always 18 px, an incoming body's left gap always 60 px.
+OWN_RIGHT_MAX, OWN_LEFT_MIN, IN_LEFT = 30, 70, (50, 70)
+MODAL_SUBROLES = frozenset({"AXDialog", "AXSystemDialog"})
+LIST_MENU_WAIT_S = 2.0
+MENU_WAIT_S, MODE_WAIT_S, OPEN_WAIT_S, GAP_WAIT_S = 1.5, 2.0, 3.0, 5.0
+HISTORY_MAX_ROUNDS, HISTORY_BUDGET_S = 400, 180.0
+UNSUPPORTED = "not available on macOS yet"
+
+
+# --- tolerant reads: kAXErrorFailure on an optional attribute is "no value"; a stale element still raises ---
+
+def _get(el, name, default=None):
+    try:
+        return el.attr(name, default)
+    except AXFailure as e:
+        if e.code == FAILURE:
+            return default
+        raise
+
+
+def _str(el, name):
+    value = _get(el, name)
+    return value if isinstance(value, str) else None
+
+
+def _kids(el):
+    try:
+        return el.children()
+    except AXFailure as e:
+        if e.code == FAILURE:
+            return []
+        raise
+
+
+def _frame(el):
+    try:
+        frame = el.frame
+    except AXFailure as e:
+        if e.code == FAILURE:
+            return None
+        raise
+    return frame if isinstance(frame, tuple) and len(frame) == 4 else None
+
+
+def _walk(el, depth=0, limit=6):
+    yield el
+    if depth < limit:
+        for k in _kids(el):
+            yield from _walk(k, depth + 1, limit)
+
+
+def _quiet(fn, *args):
+    """Run an action whose AX answer says nothing (AXPress returns kAXErrorFailure and still acts). Never raises."""
+    try:
+        return fn(*args)
+    except Exception:
+        return None
+
+
+def _norm(text):
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+# --- pure row parsing, so it can be tested and extended without AX ---
+
+def parse_cell(items, bounds):
+    """One message-table row from its cells' descendants, as (role, value, frame, description) tuples in tree order.
+    bounds is the window's (left, right) edge. Returns {"kind": "end" | "date" | "gap" | "message" | "other", ...}.
+
+    A message is a text area, or an image (photo or emoticon, emitted as `사진`, the text Windows copies for a photo).
+    A reply holds two text areas, the quote first: the last one is the body (what the person wrote), and such a cell
+    is never an edit or delete target (areas != 1).
+    A sender's first message in a run carries a 프로필 button and the name right after it; such a cell is incoming.
+    Otherwise the side comes from the body's gaps to the window's edges, both sides checked (measured: own right gap
+    18 px, incoming left gap 60 px): own when the right gap is at most 30 and the left gap over 70, incoming when the
+    left gap is 50-70; anything else, or no frame or bounds, is unknown (None) and never own. name is None on a
+    nameless message: build_transcript carries the sender over."""
+    if not items:
+        return {"kind": "end"}
+    texts_ = [i for i, it in enumerate(items) if it[0] == "AXTextArea"]
+    images = [i for i, it in enumerate(items) if it[0] == "AXImage"]
+    if texts_ or images:
+        a = texts_[-1] if texts_ else images[0]
+        role, value, frame, _ = items[a]
+        profile = next((i for i, it in enumerate(items[:a]) if it[0] == "AXButton" and it[3] == PROFILE), None)
+        name = None
+        if profile is not None and profile + 1 < a and items[profile + 1][0] == "AXStaticText":
+            name = items[profile + 1][1] if isinstance(items[profile + 1][1], str) and items[profile + 1][1].strip() else None
+        clock, edited, extra = None, False, []
+        for r, v, _, _ in items[a + 1:]:
+            if r != "AXStaticText" or not isinstance(v, str):
+                continue
+            t = v.strip()
+            m = TIME_RE.fullmatch(t)
+            if t == EDITED:
+                edited = True
+            elif m and clock is None:
+                clock = m[1]
+            else:
+                extra.append(t)
+        own = False if profile is not None else side(frame, bounds)
+        image = role == "AXImage"
+        body = PHOTO if image else (value if isinstance(value, str) else "")
+        if not image and len(body) >= 490 and body.rstrip().endswith("…"):
+            # A long message shows about 500 characters and an ellipsis. Windows' copy ends such text with three
+            # dots, and that is the mark Bridge looks for (messages.truncated), so use the same one.
+            body = body.rstrip()[:-1].rstrip() + "..."
+        # `areas` is what edit and delete look at: exactly 1 means one plain text bubble. An image counts too, so a
+        # reply made with an emoticon or a photo (a quote's text area plus an image) can never pass for the quoted
+        # message and be edited or deleted in its place.
+        areas = len(texts_) + len(images)
+        return {"kind": "message", "body": body, "time": clock, "edited": edited, "own": own, "profile": profile is not None,
+                "name": name, "sender": OWN_SENDER if own else None, "image": image, "area": a,
+                "areas": 0 if image and not texts_ else areas, "extra": extra}
+    for i, (role, _, _, desc) in enumerate(items):
+        if role == "AXButton" and isinstance(desc, str):
+            if desc.strip() == GAP:
+                return {"kind": "gap", "button": i}
+            if DATE_RE.match(desc.strip()):
+                return {"kind": "date", "date": desc.strip()}
+    return {"kind": "other"}
+
+
+def side(frame, bounds):
+    """True (own), False (incoming) or None (cannot tell) from a body's frame and the window's (left, right)."""
+    if not frame or not bounds:
+        return None
+    left, right = frame[0] - bounds[0], bounds[1] - (frame[0] + frame[2])
+    if right <= OWN_RIGHT_MAX and left > OWN_LEFT_MIN:
+        return True
+    if IN_LEFT[0] <= left <= IN_LEFT[1]:
+        return False
+    return None
+
+
+def _them(name):
+    """An incoming name, made safe to sit inside a `[name] [time] text` header. A display name is the contact's
+    to choose, so it is untrusted: square brackets and line breaks in it could close the header early and make
+    parse() read another sender, `(나)` included. They become full-width brackets and spaces, so the header's
+    sender is always this whole name. A name that then equals a sender token gets THEM_MARK, and an empty one is
+    the unknown sender."""
+    # Characters that draw nothing are dropped: they would let a name look like a token while differing from it.
+    name = "".join(c for c in name if not _invisible(c))
+    name = " ".join(name.replace("[", "［").replace("]", "］").split())
+    if not name:
+        return UNKNOWN_SENDER
+    # Any name that contains a sender token once it is reduced to what a reader sees (compatibility form, so
+    # full-width `（나）` counts; no spaces or marks) gets THEM_MARK. Marking too often costs nothing.
+    looks = _skeleton(name)
+    return name + THEM_MARK if any(_skeleton(token) in looks for token in (OWN_SENDER, UNKNOWN_SENDER)) else name
+
+
+_BLANK = {0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800}  # grapheme joiner, Hangul fillers, braille blank
+
+
+def _invisible(c):
+    """Format controls, the fillers and joiners that render as nothing, and variation selectors."""
+    o = ord(c)
+    return (unicodedata.category(c) in ("Cf", "Cc", "Cn", "Co", "Cs") or o in _BLANK
+            or 0xFE00 <= o <= 0xFE0F or 0xE0100 <= o <= 0xE01EF)
+
+
+def _skeleton(text):
+    """What is left of a name for comparing: compatibility form, then letters, digits and punctuation only."""
+    text = unicodedata.normalize("NFKC", text)
+    return "".join(c for c in text if not _invisible(c) and unicodedata.category(c)[0] in "LNP")
+
+
+def assign_senders(rows):
+    """Fill in the sender of incoming messages: the name of the latest profile row, carried over own messages; a
+    date line, a gap or a message whose side cannot be told ends it, and with no profile row before, the sender is
+    unknown. Own messages are OWN_SENDER."""
+    current = None
+    for row in rows:
+        if row["kind"] in ("date", "gap"):
+            current = None
+        elif row["kind"] == "message":
+            if row["own"] is None:
+                row["sender"], current = UNKNOWN_SENDER, None
+            elif row["own"]:
+                row["sender"] = OWN_SENDER
+            else:
+                if row.get("profile"):
+                    current = _them(row["name"]) if row.get("name") else UNKNOWN_SENDER
+                row["sender"] = current or UNKNOWN_SENDER
+    return rows
+
+
+def _guard_line(line):
+    stripped = line.strip()
+    return GUARD + line if MSG_RE.match(stripped) or DATE_RE.match(stripped) else line
+
+
+def build_transcript(rows):
+    """(text, skipped) in the line format messages.parse reads. Only the last message of a minute carries the time,
+    so a time-less message takes the time of the next timed message of the same sender, side and day. One with no
+    such message (a deleted placeholder, say) takes the latest time before it that day; with none it is skipped,
+    because a line without a header would be glued onto the previous message. Gaps and unknown cells emit nothing
+    and end a run; `수정됨` is not part of the body."""
+    lines, pending, last, skipped = [], [], None, 0
+    assign_senders(rows)
+
+    def emit(m, clock):
+        body = _norm(m["body"]).strip().split("\n")
+        header = f"[{m['sender']}] [{clock}] {body[0]}".rstrip()
+        parsed = MSG_RE.match(header)
+        if not parsed or parsed[1] != m["sender"]:  # never emit a header that reads back as someone else
+            header = f"[{UNKNOWN_SENDER}] [{clock}] {body[0]}".rstrip()
+        lines.append(header)
+        lines.extend(_guard_line(line) for line in body[1:])
+
+    def flush():
+        nonlocal skipped
+        for m in pending:
+            if last:
+                emit(m, last)
+            else:
+                skipped += 1
+        pending.clear()
+
+    for row in rows:
+        kind = row["kind"]
+        if kind == "message":
+            if pending and (pending[-1]["own"], pending[-1]["sender"]) != (row["own"], row["sender"]):
+                flush()
+            pending.append(row)
+            if row["time"]:
+                for m in pending:
+                    emit(m, row["time"])
+                pending.clear()
+                last = row["time"]
+        elif kind != "end":
+            flush()
+            if kind == "date":
+                lines.append(row["date"])
+                last = None
+    flush()
+    return "\n".join(lines), skipped
+
+
+# --- the window handle ---
+
+class ChatWindow:
+    """A chat window handle: the window element and its title when handed out. Bridge only passes it back."""
+    __slots__ = ("element", "title")
+
+    def __init__(self, element, title):
+        self.element, self.title = element, title
+
+    def __eq__(self, other):
+        return isinstance(other, ChatWindow) and self.element == other.element
+
+    def __hash__(self):
+        return hash(self.element)
+
+    def __repr__(self):
+        return "<ChatWindow>"  # no title: handles end up in tracebacks
+
+
+def _scan(window):
+    """Everything outside the message table: tables, input text areas, buttons by name (window close button
+    excluded), static text values, sheets. Menus, popovers and the table's rows are not walked.
+
+    A text area counts as an input only inside a scroll area: edit mode adds a second, read-only text area straight
+    under the window that previews the original message. A button's name is its title, or its description when it
+    has no title, which is how the edit banner's 닫기 is labelled."""
+    found = {"tables": [], "areas": [], "buttons": {}, "described": {}, "texts": [], "checkboxes": []}
+    stack, seen = [(0, window, None)], 0
+    while stack and seen < MAX_NODES:
+        depth, el, parent_role = stack.pop()
+        seen += 1
+        role = _str(el, "AXRole")
+        if role in SKIP_ROLES:
+            continue
+        if depth:
+            if role == "AXTable":
+                found["tables"].append(el)
+                continue
+            if role == "AXTextArea":
+                if parent_role == "AXScrollArea":
+                    found["areas"].append(el)
+            elif role == "AXButton" and _str(el, "AXSubrole") != "AXCloseButton":
+                title = _str(el, "AXTitle")
+                name = title or _str(el, "AXDescription")
+                found["buttons"].setdefault(name, []).append(el)
+                if not title:
+                    found["described"].setdefault(name, []).append(el)
+            elif role == "AXStaticText":
+                found["texts"].append(_get(el, "AXValue"))
+        if depth < MAX_DEPTH:
+            stack.extend((depth + 1, k, role) for k in reversed(_kids(el)))
+    return found
+
+
+def _parts(window):
+    """The pieces of a chat window, or None when it is not one. A chat window has exactly one table (messages),
+    exactly one input text area and a button titled 전송 or 수정."""
+    found = _scan(window)
+    buttons = found["buttons"]
+    if len(found["tables"]) != 1 or len(found["areas"]) != 1 or not (buttons.get(SEND) or buttons.get(EDIT)):
+        return None
+    # The edit banner is structural: its text with the 수정 button and the description-named 닫기 that come with
+    # it, so a room titled 메시지 수정 in the header is not taken for it.
+    banner = BANNER in found["texts"] and bool(buttons.get(EDIT)) and bool(found["described"].get(CLOSE))
+    return {"table": found["tables"][0], "input": found["areas"][0], "buttons": buttons, "banner": banner,
+            "close": found["described"].get(CLOSE, [])}
+
+
+def _flatten(el, items, els, depth=0):
+    for k in _kids(el):
+        role = _str(k, "AXRole")
+        if role in SKIP_ROLES:  # an open context menu hangs under the text area
+            continue
+        value = _get(k, "AXValue") if role in ("AXTextArea", "AXStaticText", "AXCheckBox") else None
+        frame = _frame(k) if role in ("AXTextArea", "AXImage") else None
+        desc = _str(k, "AXDescription") if role == "AXButton" else None
+        items.append((role, value, frame, desc))
+        els.append(k)
+        if depth < 4 and role != "AXButton":  # an avatar image inside the 프로필 button is not a photo
+            _flatten(k, items, els, depth + 1)
+
+
+def _ax_errors(fn):
+    """An AX failure before any action becomes control_not_found: the window went away or stopped answering."""
+    @functools.wraps(fn)
+    def wrapped(*args, **kw):
+        try:
+            return fn(*args, **kw)
+        except AXFailure as e:
+            raise KakaoError("control_not_found", f"the KakaoTalk window did not answer ({e}); nothing was done") from e
+    return wrapped
+
+
+class MacOS:
+    """Construction finds KakaoTalk by bundle id and raises kakao_not_running (not running, or signed out) or
+    no_accessibility. Every call checks again, so a relaunch or a sign-out later is noticed.
+
+    Spaces: while KakaoTalk sits on another Space, AXWindows is empty and only the focused and the main window can be
+    found. chat_windows() then misses a chat window that is neither; Bridge's auto_open reaches it through open_room.
+    """
+    backup = None
+    full_backup = False
+    own_sender = OWN_SENDER  # Bridge uses this as "me" instead of learning it from the first send
+
+    def __init__(self, pid_of=None, trusted=None, app=None, screen_locked=None, run=None,
+                 sleep=None, clock=None, windows_of=None, capture_allowed=None):
+        self.pid_of = pid_of or ax.pid_of
+        self.trusted = trusted or ax.trusted
+        self.make_app = app or ax.Element.app
+        self.screen_locked = screen_locked or ax.screen_locked
+        self.run = run or subprocess.run
+        self.windows_of = windows_of or ax.windows_of
+        self.capture_allowed = capture_allowed or ax.capture_allowed
+        self.sleep = sleep or time.sleep
+        self.clock = clock or time.monotonic
+        self.pid, self._el = None, None
+        self._resolve()
+
+    # --- app and windows ---
+
+    def _resolve(self):
+        pid = self.pid_of(BUNDLE)
+        if not pid:
+            raise KakaoError("kakao_not_running", "start KakaoTalk and log in")
+        if not self.trusted():
+            raise KakaoError("no_accessibility", ax.NO_ACCESS)
+        el = self.make_app(pid)
+        for w in self._windows(el):
+            if _str(w, "AXIdentifier") == MAIN_ID and _str(w, "AXTitle") == SIGNED_OUT_TITLE:
+                raise KakaoError("kakao_not_running", "KakaoTalk is signed out; log in")
+        self.pid, self._el = pid, el
+
+    def _app(self):
+        try:
+            self._el.attr("AXRole")
+            return self._el
+        except AXFailure as e:
+            if not e.stale:
+                return self._el
+        self._resolve()
+        return self._el
+
+    @staticmethod
+    def _windows(app):
+        """AXWindows, AXFocusedWindow and AXMainWindow, without duplicates (equal elements, not identical ones)."""
+        found = []
+        listed = _get(app, "AXWindows", []) or []
+        for w in list(listed) + [_get(app, "AXFocusedWindow"), _get(app, "AXMainWindow")]:
+            if w is not None and hasattr(w, "attr") and not any(w == x for x in found):
+                found.append(w)
+        return found
+
+    def kakao_exe(self):
+        """The running KakaoTalk executable's path, or None."""
+        pid = self.pid or self.pid_of(BUNDLE)
+        if not pid:
+            return None
+        try:
+            out = self.run(["/bin/ps", "-o", "comm=", "-p", str(int(pid))], capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        path = out.stdout.decode("utf-8", "replace").strip()
+        return path or None
+
+    def kakao_version(self):
+        """CFBundleShortVersionString of the running app's bundle (or /Applications/KakaoTalk.app), or None."""
+        return _version(_bundle(self.kakao_exe()))
+
+    def locked(self):
+        return self.screen_locked()
+
+    @_ax_errors
+    def chat_windows(self):
+        """{title: [handle]} for open chat windows, told apart by structure, not by title. The main window is left
+        out. A chat window that is neither focused nor main cannot be found while KakaoTalk is on another Space."""
+        app = self._app()
+        out = {}
+        for w in self._windows(app):
+            try:
+                ident, title = _str(w, "AXIdentifier"), _str(w, "AXTitle")
+                if ident == MAIN_ID:
+                    if title == SIGNED_OUT_TITLE:
+                        raise KakaoError("kakao_not_running", "KakaoTalk is signed out; log in")
+                    continue
+                if title and _parts(w):
+                    out.setdefault(title, []).append(ChatWindow(w, title))
+            except AXFailure as e:
+                if not e.stale:
+                    raise
+        return out
+
+    def _chat(self, h, act=True):
+        """The parts of the handle's window, after checking it still is the same chat window. With act (anything
+        that will press or type), a sheet on the window or a modal window in the app stops it: something is in the
+        way. Reading does not interact, so it goes ahead."""
+        try:
+            if _str(h.element, "AXTitle") != h.title:
+                raise KakaoError("control_not_found", "the chat window closed or changed its title; nothing was done")
+            parts = _parts(h.element)
+            blocked = self._blocked(h) if act and parts else None
+        except AXFailure as e:
+            raise KakaoError("control_not_found", f"the chat window is gone ({e}); nothing was done") from e
+        if not parts:
+            raise KakaoError("control_not_found", "the window no longer looks like a chat window; nothing was done")
+        if blocked:
+            raise KakaoError("control_not_found", f"{blocked} is in the way; close it in KakaoTalk. Nothing was done")
+        return parts
+
+    def _blocked(self, h):
+        """What stands in the way of acting on the window: a sheet on it, or a modal window of the app; else None."""
+        if any(_str(k, "AXRole") == "AXSheet" for k in _kids(h.element)):
+            return "a sheet on the chat window"
+        for w in self._windows(self._app()):
+            try:
+                if _get(w, "AXModal") is True or _str(w, "AXSubrole") in MODAL_SUBROLES:
+                    return "a KakaoTalk dialog"
+            except AXFailure:
+                continue  # a window closing meanwhile is not in the way
+        return None
+
+    @_ax_errors
+    def close_window(self, hwnd, wait=0.0):
+        try:
+            button = _get(hwnd.element, "AXCloseButton")
+        except AXFailure:
+            return
+        if hasattr(button, "perform"):
+            _quiet(button.perform, "AXPress")
+        deadline = self.clock() + wait
+        while wait and self.clock() < deadline:
+            try:
+                hwnd.element.attr("AXRole")
+            except AXFailure:
+                return
+            self.sleep(0.1)
+
+    @_ax_errors
+    def open_room(self, title):
+        """Open the room through the chat list: 창 > 채팅 brings the main window back, then the row menu's 채팅방 열기
+        on the one row whose title equals `title`. Opening marks the room read; for an open window it focuses it,
+        which is how a window lost on another Space is reached again. Your own chat's row reads
+        `나와의 채팅, <name>`; either that whole text or the name matches it. Only rows the list has loaded count.
+        After the press it raises only room_not_found (never a retry-safe code). A chat window with another title
+        that this press opened is closed again, as on Windows; one that was open before is left alone."""
+        self._encodable(title)
+        app = self._app()
+        listed = _get(app, "AXWindows", []) or []
+        before = self._windows(app)
+        _, row, menu = self._row_menu(app, title)
+        self._press_row_item(row, menu, OPEN_ITEM)
+        deadline, other = self.clock() + OPEN_WAIT_S, None
+        while True:
+            try:
+                w = _get(app, "AXFocusedWindow")
+                if w is not None and hasattr(w, "attr"):
+                    shown = _str(w, "AXTitle")
+                    if shown == title and _parts(w):
+                        return ChatWindow(w, title)
+                    if shown and shown != title and _parts(w):
+                        other = w
+            except (KakaoError, AXFailure):
+                pass
+            if self.clock() >= deadline:
+                break
+            self.sleep(0.1)
+        note = ""
+        try:
+            # Only a window provably new is closed: with AXWindows empty (another Space) nothing can be proven.
+            if other is not None and listed and not any(other == b for b in before):
+                button = _get(other, "AXCloseButton")
+                if hasattr(button, "perform"):
+                    _quiet(button.perform, "AXPress")
+                    note = " A room with another title opened and was closed again."
+        except (KakaoError, AXFailure):
+            pass
+        raise KakaoError("room_not_found", f"채팅방 열기 was pressed but no chat window with this title came up.{note}")
+
+    @staticmethod
+    def _list_rows(table):
+        """Chat-list rows: the title (first static text in the cell) and the texts after it (time, flags, unread).
+        The preview is a text field and never read."""
+        return [MacOS._list_row(i, row) for i, row in enumerate(r for r in _kids(table) if _str(r, "AXRole") == "AXRow")]
+
+    @staticmethod
+    def _list_row(index, row):
+        cells = [c for c in _kids(row) if _str(c, "AXRole") == "AXCell"]
+        texts = [_str(k, "AXValue") for k in _kids(cells[0]) if _str(k, "AXRole") == "AXStaticText"] if cells else []
+        texts = [t for t in texts if t is not None]
+        flags = " ".join(texts[1:])
+        unread = next((int(m[1]) for t in texts[1:] if (m := UNREAD_RE.fullmatch(t.strip()))), 0)
+        return {"index": index, "row": row, "cell": cells[0] if cells else None,
+                "title": texts[0] if texts else None, "muted": MUTED_FLAG in flags,
+                "pinned": PINNED_FLAG in flags, "unread": unread}
+
+    def _row_again(self, table, known):
+        """The row found a moment ago, read afresh at the same place. Reading every row of a long list takes
+        seconds, so after the one full scan that proved the title unique, only that place is read again. None when
+        another room sits there now (the list moved): the caller then scans again."""
+        rows = [r for r in _kids(table) if _str(r, "AXRole") == "AXRow"]
+        if known["index"] >= len(rows):
+            return None
+        row = self._list_row(known["index"], rows[known["index"]])
+        if row["cell"] is None or not self._matches(row["title"], known["want"]):
+            return None
+        return {**row, "want": known["want"]}
+
+    @staticmethod
+    def _matches(shown, title):
+        return shown is not None and (shown == title or (
+            shown.startswith(OWN_CHAT_PREFIX) and shown[len(OWN_CHAT_PREFIX):] == title))
+
+    @staticmethod
+    def _cell_title(cell):
+        texts = [k for k in _kids(cell) if _str(k, "AXRole") == "AXStaticText"]
+        return _str(texts[0], "AXValue") if texts else None
+
+    def _find_row(self, table, title, required=True):
+        rows = [{**r, "want": title} for r in self._list_rows(table)
+                if r["cell"] is not None and self._matches(r["title"], title)]
+        if len(rows) > 1:
+            raise KakaoError("room_ambiguous", "several chat-list rows have this title; nothing was done")
+        if not rows and required:
+            raise KakaoError("room_not_found", "no chat-list row with exactly this title among the loaded rows")
+        return rows[0] if rows else None
+
+    def _main_window(self, app):
+        items = [m for m in _kids(_get(app, "AXMenuBar")) if _str(m, "AXTitle") == "창"] if _get(app, "AXMenuBar") else []
+        menus = [k for m in items for k in _kids(m) if _str(k, "AXRole") == "AXMenu"]
+        chat = [i for m in menus for i in _kids(m) if _str(i, "AXTitle") == "채팅"]
+        if len(chat) != 1:
+            raise KakaoError("chat_tab_unavailable", "the 창 > 채팅 menu item was not found")
+        _quiet(chat[0].perform, "AXPress")
+        deadline = self.clock() + MODE_WAIT_S
+        while True:
+            main = [w for w in self._windows(app) if _str(w, "AXIdentifier") == MAIN_ID]
+            if main:
+                return main[0]
+            if self.clock() >= deadline:
+                raise KakaoError("chat_tab_unavailable", "the main window did not come back")
+            self.sleep(0.1)
+
+    @staticmethod
+    def _list_table(main):
+        tables, stack = [], [(0, main)]
+        while stack:
+            depth, el = stack.pop()
+            role = _str(el, "AXRole")
+            if role == "AXTable":
+                tables.append(el)
+                continue
+            if depth < MAX_DEPTH and role not in SKIP_ROLES:
+                stack.extend((depth + 1, k) for k in _kids(el))
+        if len(tables) != 1:
+            raise KakaoError("chat_tab_unavailable", f"expected one chat list, found {len(tables)}")
+        return tables[0]
+
+    # --- reading ---
+
+    def _rows(self, window, table):
+        frame = _frame(window)
+        bounds = (frame[0], frame[0] + frame[2]) if frame else None
+        out = []
+        for row in _kids(table):
+            if _str(row, "AXRole") != "AXRow":
+                continue
+            items, els = [], []
+            for cell in _kids(row):
+                _flatten(cell, items, els)
+            parsed = parse_cell(items, bounds)
+            index = parsed.get("area", parsed.get("button"))
+            parsed["el"] = els[index] if index is not None else None
+            parsed["checks"] = [(el, bool(it[1])) for it, el in zip(items, els) if it[0] == "AXCheckBox"]
+            out.append(parsed)
+        return out
+
+    @_ax_errors
+    def read_raw(self, hwnd):
+        parts = self._chat(hwnd, act=False)
+        text, _ = build_transcript(self._rows(hwnd.element, parts["table"]))
+        if not text:
+            raise KakaoError("empty_transcript", "the chat window shows no messages")
+        return text
+
+    @staticmethod
+    def _popover(table):
+        """(popover, first static text) of a popover open in a message row, or (None, None)."""
+        stack = [(0, k) for k in _kids(table)]
+        while stack:
+            depth, el = stack.pop()
+            if _str(el, "AXRole") == "AXPopover":
+                first = next((_str(e, "AXValue") for e in _walk(el) if _str(e, "AXRole") == "AXStaticText"), None)
+                return el, first
+            if depth < 5:
+                stack.extend((depth + 1, k) for k in _kids(el))
+        return None, None
+
+    @_ax_errors
+    def read_all(self, hwnd):
+        """Press 지난 대화 보기 while each press adds rows, then read_raw. A press that adds nothing ends it, as does
+        the time budget or anything in the way (no press then). When the server keeps no older history a popover
+        says 대화를 불러올 수 없습니다.; any popover that appears is closed with AXCancel on the popover itself (its
+        톡클라우드 button is never pressed) and pressing stops. Growth is the table's row count, read cheaply."""
+        start = self.clock()
+        for _ in range(HISTORY_MAX_ROUNDS):
+            if self.clock() - start > HISTORY_BUDGET_S:
+                break
+            try:
+                parts = self._chat(hwnd)
+            except KakaoError:
+                break  # something is in the way: read what is loaded, press nothing
+            table = parts["table"]
+            gaps = [r for r in self._rows(hwnd.element, table) if r["kind"] == "gap"]
+            if not gaps:
+                break
+            before = len(_kids(table))
+            _quiet(gaps[0]["el"].perform, "AXPress")
+            deadline, grew = min(self.clock() + GAP_WAIT_S, start + HISTORY_BUDGET_S), False
+            while self.clock() < deadline:
+                self.sleep(0.2)
+                table = self._chat(hwnd, act=False)["table"]
+                popover, _ = self._popover(table)
+                if popover is not None:
+                    _quiet(popover.perform, "AXCancel")
+                    break
+                if len(_kids(table)) != before:
+                    grew = True
+                    break
+            if not grew:
+                break
+        return self.read_raw(hwnd)
+
+    # --- sending and changing messages ---
+
+    @staticmethod
+    def _value(el):
+        value = el.attr("AXValue")  # not tolerant: an unreadable input box is never taken for an empty one
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise KakaoError("control_not_found", "the input box value is not text; nothing was done")
+        return _norm(value)
+
+    def _guard_input(self, parts):
+        buttons = parts["buttons"]
+        if parts["banner"] or (buttons.get(EDIT) and not buttons.get(SEND)):
+            raise KakaoError("input_not_empty", "the window is editing a message; it is never typed over")
+        if self._value(parts["input"]):
+            raise KakaoError("input_not_empty", "the input box holds a draft; it is never overwritten")
+
+    @_ax_errors
+    def check_input(self, hwnd):
+        parts = self._chat(hwnd)
+        self._guard_input(parts)
+        return parts["input"]
+
+    @staticmethod
+    def _clear(el, ours):
+        """Empty the box only when it holds exactly what this call put there (the text, or what setting it produced,
+        read back right after); a person's typing is never removed."""
+        try:
+            if MacOS._value(el) in ours:
+                _quiet(el.set, "AXValue", "")
+        except (KakaoError, AXFailure):
+            pass
+
+    @staticmethod
+    def _one_enabled(buttons, title):
+        found = buttons.get(title, [])
+        return found[0] if len(found) == 1 and _get(found[0], "AXEnabled") is True else None
+
+    @staticmethod
+    def _encodable(text):
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError as e:
+            raise KakaoError("invalid_args", "the text holds a lone surrogate, which cannot be sent or matched") from e
+
+    def _still_ours(self, box, text, what):
+        """Right before an irreversible press: the box still holds exactly our text. Otherwise raise without
+        touching it: an empty box means it was lost (paste_mismatch), anything else is someone typing."""
+        now = self._value(box)
+        if now == text:
+            return
+        if not now:
+            raise KakaoError("paste_mismatch", f"the input box emptied before the press; nothing {what}")
+        raise KakaoError("input_not_empty", f"the input box changed before the press; it was left as it is, nothing "
+                         f"{what}. Someone is typing: their draft may now start with the text this call put there")
+
+    @_ax_errors
+    def send_text(self, hwnd, text):
+        """Set the input box, read it back, wait for 전송 to turn enabled while the box still holds exactly the
+        text, check once more, press. Before the press every failure raises, and the box is emptied only when it
+        still holds exactly this text; after the press nothing raises, because AXPress reports kAXErrorFailure even
+        when the message went out."""
+        self._encodable(text)
+        parts = self._chat(hwnd)
+        self._guard_input(parts)
+        box = parts["input"]
+        placed = (text,)
+        try:
+            try:
+                box.set("AXValue", text)
+            except AXFailure:
+                pass  # judged by the read-back
+            placed = (text, self._value(box))
+            if placed[1] != text:
+                raise KakaoError("paste_mismatch", "the input box did not match the text; nothing was sent")
+
+            def ready():
+                now = self._chat(hwnd)
+                if now["banner"] or self._value(box) != text:
+                    raise KakaoError("input_not_empty", "the input box changed while waiting; nothing was sent")
+                return self._one_enabled(now["buttons"], SEND)
+            # The button turns enabled a moment after the value is set, so wait for it rather than look once.
+            button = self._wait(ready, stop=(KakaoError,))
+            if button is None:
+                raise KakaoError("control_not_found", "the 전송 button is missing or disabled; nothing was sent")
+            self._chat(hwnd)
+            self._still_ours(box, text, "was sent")
+        except (KakaoError, AXFailure) as e:
+            self._clear(box, placed)
+            if isinstance(e, AXFailure):
+                raise KakaoError("control_not_found", f"the chat window did not answer ({e}); nothing was sent") from e
+            raise
+        _quiet(button.perform, "AXPress")
+
+    def _target(self, rows):
+        """The last row, which must be an own message with a known layout."""
+        content = [r for r in rows if r["kind"] != "end"]
+        if not any(r["kind"] == "message" and r["own"] for r in content):
+            raise KakaoError("bubble_not_found", "no own message in the chat window")
+        last = content[-1]
+        if last["kind"] != "message" or not last["own"] or last["areas"] != 1:
+            raise KakaoError("bubble_not_last", "something is below your last message; nothing was changed")
+        return last
+
+    def _menu(self, area, wait=MENU_WAIT_S, required=True):
+        """The AXMenu that AXShowMenu adds under this very element, or menu_not_found (None when not required). A
+        menu already open under the element, or one that turns up only after the wait, is cancelled: it hangs under
+        the very element this code targets, so cancelling it touches nothing else."""
+        def menus():
+            return [k for k in _kids(area) if _str(k, "AXRole") == "AXMenu"]
+        if menus():
+            for m in menus():
+                self._cancel(m)
+            self.sleep(0.2)
+            if menus():
+                raise KakaoError("menu_unexpected", "a menu stays open there; nothing was clicked")
+        try:
+            area.perform("AXShowMenu")
+        except AXFailure:
+            pass  # judged by whether the menu appears
+        deadline = self.clock() + wait
+        while True:
+            found = menus()
+            if found:
+                return found[0]
+            if self.clock() >= deadline:
+                for m in menus():  # a late one: closed, so a retry starts clean
+                    self._cancel(m)
+                if not required:
+                    return None
+                raise KakaoError("menu_not_found", "the menu did not appear; nothing was clicked")
+            self.sleep(0.1)
+
+    def _scroll_into_view(self, table, row):
+        """Set the list's scroll bar so the row sits mid-viewport. AXShowMenu on a row outside the viewport opens
+        nothing. Without frames or a scroll bar it does nothing."""
+        area = _get(table, "AXParent")
+        if area is None or not hasattr(area, "attr"):
+            return
+        bars = [k for k in _kids(area) if _str(k, "AXRole") == "AXScrollBar"]
+        vertical = [b for b in bars if _str(b, "AXOrientation") == "AXVerticalOrientation"]
+        bars = vertical or bars
+        tf, vf, rf = _frame(table), _frame(area), _frame(row)
+        if len(bars) != 1 or not (tf and vf and rf) or tf[3] <= vf[3]:
+            return
+        value = (rf[1] - tf[1] - vf[3] / 2 + rf[3] / 2) / (tf[3] - vf[3])
+        _quiet(bars[0].set, "AXValue", float(min(1.0, max(0.0, value))))
+        self.sleep(0.2)
+
+    def _row_menu(self, app, title):
+        """(table, row, menu) for the one chat-list row titled `title`. Before each try 창 > 채팅 is pressed. The
+        first try scans the whole list, scrolls the row into view and scans again: rows the list has not built yet
+        read no title, and scrolling builds the ones around the target, so a namesake hidden before the scroll still
+        gives room_ambiguous. A namesake far from the target among rows that stay unbuilt cannot be seen. The retry
+        reads only that row again (cells are reused, so its title is checked), falling back to the full scans. The
+        menu is always a child of the re-checked cell. One retry, then menu_not_found."""
+        row = None
+        for _ in range(2):
+            table = self._list_table(self._main_window(app))
+            again = self._row_again(table, row) if row else None
+            if again is None:
+                row = self._find_row(table, title)
+                self._scroll_into_view(table, row["row"])
+                row = self._find_row(table, title)
+            else:
+                self._scroll_into_view(table, again["row"])
+                row = self._row_again(table, again) or self._find_row(table, title)
+            menu = self._menu(row["cell"], wait=LIST_MENU_WAIT_S, required=False)
+            if menu is not None:
+                return table, row, menu
+        raise KakaoError("menu_not_found", "the chat-list row menu did not appear; nothing was clicked")
+
+    def _press_row_item(self, row, menu, title, unavailable="menu_not_found"):
+        item = self._item(menu, title, unavailable)
+        if not self._matches(self._cell_title(row["cell"]), row["want"]):
+            self._cancel(menu)
+            raise KakaoError("menu_unexpected", "the row changed while its menu was open; nothing was clicked")
+        _quiet(item.perform, "AXPress")
+
+    @staticmethod
+    def _cancel(menu):
+        _quiet(menu.perform, "AXCancel")
+
+    def _item(self, menu, title, unavailable="menu_unexpected"):
+        """The one enabled item titled exactly `title` among the menu's own items, else the menu is cancelled."""
+        found = [k for k in _kids(menu) if _str(k, "AXRole") == "AXMenuItem" and _str(k, "AXTitle") == title]
+        if len(found) == 1 and _get(found[0], "AXEnabled") is True:
+            return found[0]
+        self._cancel(menu)
+        if len(found) > 1:
+            raise KakaoError("menu_unexpected", f"the menu has {len(found)} items titled {title}; nothing was clicked")
+        raise KakaoError(unavailable, f"the menu offers no enabled {title}; nothing was clicked")
+
+    def _still_last(self, hwnd, target, menu):
+        """Right before the press: the same text area is still the last row and says the same."""
+        try:
+            parts = self._chat(hwnd)
+            now = self._target(self._rows(hwnd.element, parts["table"]))
+            same = now["el"] == target["el"] and _norm(now["body"]) == _norm(target["body"])
+        except (KakaoError, AXFailure):
+            same = False
+        if not same:
+            self._cancel(menu)
+            raise KakaoError("bubble_not_last", "the chat changed while the menu was open; nothing was changed")
+
+    def _locate(self, hwnd, expected, what):
+        parts = self._chat(hwnd)
+        self._guard_input(parts)
+        rows = self._rows(hwnd.element, parts["table"])
+        target = dict(self._target(rows), messages=sum(r["kind"] == "message" for r in rows))
+        if not same_text(expected, target["body"]):
+            raise KakaoError("bubble_mismatch", f"your last message is not the one to change; nothing {what}")
+        return target
+
+    def _back_out(self, hwnd, ours):
+        """Leave edit mode with 닫기, only while the edit banner shows and exactly one 닫기 is there, then empty the
+        box when it still holds text this call put there."""
+        try:
+            parts = self._chat(hwnd)
+            if parts["banner"] and len(parts["close"]) == 1:
+                _quiet(parts["close"][0].perform, "AXPress")
+                self.sleep(0.2)
+                parts = self._chat(hwnd)
+            if self._value(parts["input"]) in ours:
+                _quiet(parts["input"].set, "AXValue", "")
+        except (KakaoError, AXFailure):
+            pass
+
+    def _edit_mode(self, hwnd, body):
+        deadline = self.clock() + MODE_WAIT_S
+        while True:
+            try:
+                parts = self._chat(hwnd)
+                shown = self._value(parts["input"])
+                # A cut message fills the input with its full text, which starts with what the row shows.
+                same = shown == body or (truncated(body) and isinstance(shown, str)
+                                         and _norm(shown).startswith(body[:-3].rstrip()))
+                if parts["banner"] and len(parts["buttons"].get(EDIT, [])) == 1 and same:
+                    return parts
+            except (KakaoError, AXFailure):
+                pass
+            if self.clock() >= deadline:
+                return None
+            self.sleep(0.1)
+
+    @_ax_errors
+    def edit_last(self, hwnd, original, text):
+        """Edit your last message. Pressing the menu's 수정 is undone with 닫기; the irreversible step is the 수정
+        button, after which nothing raises and Bridge confirms by reading the chat."""
+        self._encodable(text)
+        target = self._locate(hwnd, original, "changed")
+        body = _norm(target["body"])
+        menu = self._menu(target["el"])
+        item = self._item(menu, EDIT)
+        self._still_last(hwnd, target, menu)
+        _quiet(item.perform, "AXPress")
+        parts = self._edit_mode(hwnd, body)
+        if parts is None:
+            self._back_out(hwnd, (body,))
+            raise KakaoError("edit_unverified", "edit mode did not show the original message; nothing changed")
+        box = parts["input"]
+        try:
+            try:
+                box.set("AXValue", text)
+            except AXFailure:
+                pass
+            if self._value(box) != text:
+                raise KakaoError("paste_mismatch", "the input box did not match the new text; nothing changed")
+            def ready():
+                now = self._chat(hwnd)
+                if not now["banner"] or self._value(box) != text:
+                    raise KakaoError("input_not_empty", "the input box changed while waiting; nothing changed")
+                return self._one_enabled(now["buttons"], EDIT)
+            # The button turns enabled a moment after the value is set, so wait for it rather than look once.
+            button = self._wait(ready, stop=(KakaoError,))
+            if button is None:
+                raise KakaoError("control_not_found", "the 수정 button is missing or disabled; nothing changed")
+            self._chat(hwnd)
+            self._still_ours(box, text, "changed")
+        except (KakaoError, AXFailure) as e:
+            self._back_out(hwnd, (body, text))
+            if isinstance(e, AXFailure):
+                raise KakaoError("control_not_found", f"the chat window did not answer ({e}); nothing changed") from e
+            raise
+        _quiet(button.perform, "AXPress")
+
+    @_ax_errors
+    def unsend_last(self, hwnd, everyone, expected):
+        """Delete your last message. 모두에게서 삭제 acts at once with no confirmation, so every check comes before
+        the press and nothing is touched after it. 나에게서만 삭제 goes through selection mode: tick only this
+        message, 확인, then a sheet whose texts must read exactly as expected before 삭제. Any surprise backs out with
+        취소 (the sheet, then the mode) and raises; after 삭제 nothing raises."""
+        target = self._locate(hwnd, expected, "deleted")
+        menu = self._menu(target["el"])
+        item = self._item(menu, EVERYONE if everyone else ONLY_ME,
+                          "unsend_unavailable" if everyone else "menu_unexpected")
+        self._still_last(hwnd, target, menu)
+        _quiet(item.perform, "AXPress")
+        if not everyone:
+            self._delete_for_me(hwnd, target)
+
+    def _selection(self, hwnd):
+        """The window's selection-mode parts, or None."""
+        if _str(hwnd.element, "AXTitle") != hwnd.title:
+            return None
+        found = _scan(hwnd.element)
+        buttons = found["buttons"]
+        if (SELECT_PROMPT in found["texts"] and len(found["tables"]) == 1 and len(buttons.get(OK, [])) == 1
+                and len(buttons.get(CANCEL, [])) == 1):
+            return {"table": found["tables"][0], "ok": buttons[OK][0], "cancel": buttons[CANCEL][0]}
+        return None
+
+    def _wait(self, probe, stop=()):
+        """Poll probe until it returns something true or MODE_WAIT_S pass. An exception of a type in stop ends the
+        wait and propagates; other KakaoError and AXFailure count as "not yet"."""
+        deadline = self.clock() + MODE_WAIT_S
+        while True:
+            try:
+                got = probe()
+            except stop:
+                raise
+            except (KakaoError, AXFailure):
+                got = None
+            if got or self.clock() >= deadline:
+                return got
+            self.sleep(0.1)
+
+    def _leave_selection(self, hwnd, sheet=None):
+        if sheet is not None:
+            for button in ((_quiet(_scan, sheet) or {}).get("buttons") or {}).get(CANCEL, [])[:1]:
+                _quiet(button.perform, "AXPress")  # a sheet that is already gone must not stop the mode's 취소
+            self.sleep(0.2)
+        mode = _quiet(self._selection, hwnd)
+        if mode:
+            _quiet(mode["cancel"].perform, "AXPress")
+
+    def _delete_for_me(self, hwnd, target):
+        mode = self._wait(lambda: self._selection(hwnd))
+        if not mode:
+            late = self._wait(lambda: self._selection(hwnd))  # once more: if it shows late, back out of it
+            if late:
+                _quiet(late["cancel"].perform, "AXPress")
+            raise KakaoError("menu_unexpected", "selection mode did not appear in time; nothing deleted")
+
+        def target_row():
+            rows = self._rows(hwnd.element, mode["table"])
+            last = self._target(rows)
+            # Selection mode rebuilds the rows, so the element is a new one: the target is known by being the last
+            # row, ours, with the same text, in a table that still has as many messages as before.
+            if (_norm(last["body"]) != _norm(target["body"]) or len(last["checks"]) != 1
+                    or sum(r["kind"] == "message" for r in rows) != target["messages"]):
+                raise KakaoError("bubble_not_last", "the chat changed in selection mode; nothing deleted")
+            return rows, last
+
+        try:
+            rows, last = target_row()
+            if any(ticked for r in rows for _, ticked in r["checks"]):
+                raise KakaoError("menu_unexpected", "a message was already ticked; nothing deleted")
+            _quiet(last["checks"][0][0].perform, "AXPress")
+
+            def one_ticked():
+                rows_, last_ = target_row()
+                ticked = [el for r in rows_ for el, on in r["checks"] if on]
+                return len(ticked) == 1 and ticked[0] == last_["checks"][0][0] and _get(mode["ok"], "AXEnabled") is True
+            if not self._wait(one_ticked):
+                raise KakaoError("menu_unexpected", "could not tick exactly this message; nothing deleted")
+        except (KakaoError, AXFailure) as e:
+            self._leave_selection(hwnd)
+            if isinstance(e, AXFailure):
+                raise KakaoError("control_not_found", f"the chat window did not answer ({e}); nothing deleted") from e
+            raise
+        _quiet(mode["ok"].perform, "AXPress")
+        sheet = None
+        try:
+            def sheets():
+                # The confirmation is an AXSheet child of this very chat window. While it is up it is also what
+                # AXFocusedWindow returns, so it must be looked for here and not among other windows.
+                found = [k for k in _kids(hwnd.element) if _str(k, "AXRole") == "AXSheet"]
+                return found if len(found) == 1 else None
+            found = self._wait(sheets)
+            sheet = found[0] if found else None
+            parts = _scan(sheet) if sheet is not None else None
+            texts = [t for t in parts["texts"] if t is not None] if parts else None
+            deletes = parts["buttons"].get(DELETE, []) if parts else []
+            if texts != SHEET_TEXTS or len(deletes) != 1 or len(parts["buttons"].get(CANCEL, [])) != 1:
+                raise KakaoError("menu_unexpected", "the delete confirmation did not read as expected; nothing deleted")
+        except Exception as e:
+            if sheet is None:  # a sheet that turns up late is backed out of too
+                late = _quiet(self._wait, lambda: [k for k in _kids(hwnd.element) if _str(k, "AXRole") == "AXSheet"])
+                sheet = late[0] if late else None
+            self._leave_selection(hwnd, sheet)
+            if isinstance(e, KakaoError):
+                raise
+            raise KakaoError("control_not_found", f"the chat window did not answer ({e}); nothing deleted") from e
+        _quiet(deletes[0].perform, "AXPress")
+
+    # --- not available on macOS yet ---
+
+    def _unsupported(self, what):
+        raise KakaoError("unsupported_on_macos", f"{what}: {UNSUPPORTED}")
+
+    def open_full(self, hwnd):
+        self._unsupported("the full-text viewer")
+
+    def newest_photo(self, hwnd):
+        self._unsupported("the photo viewer")
+
+    @_ax_errors
+    def window_capture(self, hwnd):
+        """(width, height, PNG bytes) of the chat window. The window server captures it by number, so it works while
+        the window is covered or on another Space. The number comes from matching the window's frame against the
+        app's windows, which needs no title. Needs the Screen Recording grant; the file lives in a private temporary
+        folder only for the moment of the capture."""
+        self._chat(hwnd, act=False)
+        frame = _frame(hwnd.element)
+        if frame is None:
+            raise KakaoError("control_not_found", "the chat window has no frame; no screenshot was taken")
+        if not self.capture_allowed():
+            raise KakaoError("no_screen_recording", "allow Screen Recording for the app that runs agent-kakao "
+                             "(System Settings > Privacy & Security), then try again")
+        # The window server's bounds sit a pixel inside the frame AX reports.
+        hits = [number for number, bounds in self.windows_of(self.pid)
+                if all(abs(a - b) <= 2 for a, b in zip(bounds, frame))]
+        if len(hits) != 1:
+            raise KakaoError("control_not_found", "could not tell which window to capture; no screenshot was taken")
+        with tempfile.TemporaryDirectory(prefix="agent-kakao-") as tmp:
+            path = pathlib.Path(tmp) / "window.png"
+            try:
+                self.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(int(hits[0])), str(path)],
+                         capture_output=True, timeout=20)
+                data = path.read_bytes()
+            except (OSError, subprocess.SubprocessError) as e:
+                raise KakaoError("capture_failed", "the screenshot could not be taken") from e
+        if data[:8] != PNG_SIGNATURE or len(data) < 24:
+            raise KakaoError("capture_failed", "the screenshot was not a PNG")
+        width, height = struct.unpack(">II", data[16:24])
+        return width, height, data
+
+    def send_file(self, hwnd, path):
+        self._unsupported("sending files")
+
+    @_ax_errors
+    def unread_rooms(self, limit=8):
+        """Rooms whose chat-list row shows `안읽음 N`, from the rows the list has loaded under whatever filter is
+        showing. Nothing is opened or marked read and no filter is touched. Channel rooms cannot be told apart yet,
+        so they are listed like any room and `channels` stays 0."""
+        rows = self._list_rows(self._list_table(self._main_window(self._app())))
+        rooms = [{"title": r["title"], "row": r["index"], "unread": r["unread"]}
+                 for r in rows if r["title"] and r["unread"]][:limit]
+        return {"rooms": rooms, "channels": 0, "other_rows": sum(1 for r in rows if not r["title"]), "unnamed": 0,
+                "filter_reset": None}
+
+    def channel_rooms(self, limit=5):
+        self._unsupported("the channel filter")
+
+    def _popups(self, app):
+        """Every window and sheet the app shows now."""
+        out = []
+        for w in self._windows(app):
+            out.append(w)
+            out.extend(k for k in _kids(w) if _str(k, "AXRole") == "AXSheet")
+        return out
+
+    @_ax_errors
+    def list_action(self, title, action, confirm=None, auto=False):
+        """A chat-list row menu action (read, mute, pin, hide) on the one row with exactly this title. The result is
+        the state read back from the row, never the press result, and nothing after the press raises: a mute retried
+        on an error would toggle back. When the state cannot be read back the result carries a note instead.
+
+        mute toggles, as on Windows: 알림 is one item for both directions. pin only turns the pin on: on a pinned
+        room 채팅방 상단 고정 gains a submenu (move up, move down) and pressing it through AX no longer toggles, so
+        unpinning is refused and left to the person. Pinning moves the row to the top, so the row is looked up again
+        by title after the press. leave is not available: what 채팅방 나가기 asks is unverified, and this app acts at
+        once elsewhere (모두에게서 삭제), so leaving is done in KakaoTalk.
+
+        Pressed on the real app: pin, mute. Tested on fake trees only: read, hide."""
+        if action not in LIST_ITEMS:
+            raise KakaoError("not_supported", f"{action} is not a chat-list action")
+        if action == "leave":
+            raise KakaoError("unsupported_on_macos", f"leaving a room: {UNSUPPORTED}; leave it in KakaoTalk. "
+                             "Nothing was done")
+        self._encodable(title)
+        if confirm and not confirm("room"):
+            raise KakaoError("not_approved")
+        app = self._app()
+        table, row, menu = self._row_menu(app, title)
+        if action == "pin" and row["pinned"]:
+            self._cancel(menu)
+            raise KakaoError("not_supported", "the room is pinned, and unpinning is not available on macOS: "
+                             "do it in KakaoTalk; nothing was clicked")
+        before = self._popups(app)
+        self._press_row_item(row, menu, LIST_ITEMS[action])
+        out = {"room": title, "action": action, "kind": "chat"}
+        try:
+            self.sleep(0.5)
+            new = [p for p in self._popups(app) if not any(p == b for b in before)]
+            try:
+                still = [k for k in _kids(row["cell"]) if _str(k, "AXRole") == "AXMenu"]
+            except AXFailure:
+                still = []  # the row moved or was redrawn (a pinned room jumps to the top): its old cell is gone
+            if new or still:
+                for el in still + new:
+                    _quiet(el.perform, "AXCancel")
+                out["note"] = (f"pressed; {LIST_ITEMS[action]} opened something else, which was cancelled; "
+                               "the state was not read back")
+                return out
+            after = self._row_again(table, row) or self._find_row(table, title, required=False)
+            if action == "hide":
+                out["hidden"] = after is None
+            elif after is None:
+                out["note"] = "pressed; the row moved out of the loaded list, so the state was not read back"
+            else:
+                key = {"read": "unread", "mute": "muted", "pin": "pinned"}[action]
+                out[key] = after[key]
+        except Exception:
+            out = {"room": title, "action": action, "kind": "chat", "note": "pressed; the state was not read back"}
+        return out
+
+    def leave_channel(self, title, confirm, limit=10, auto=False):
+        self._unsupported("leaving rooms")
+
+    def leave_channels(self, wanted=None, keep=(), limit=30):
+        self._unsupported("leaving rooms")
+
+    def leave_old_channels(self, cutoff, keep=(), limit=40, unknown="stop", preview=False):
+        self._unsupported("leaving rooms")
+
+
+# --- doctor: works whether or not the backend can be constructed ---
+
+def _bundle(exe):
+    """The running app's bundle; /Applications/KakaoTalk.app only when it is not running. A running executable
+    outside an .app bundle gives None, so doctor reports the check as failed instead of vouching for another copy."""
+    if exe:
+        return pathlib.Path(exe.split(".app/Contents/MacOS/")[0] + ".app") if ".app/Contents/MacOS/" in exe else None
+    path = pathlib.Path(APP_PATH)
+    return path if path.is_dir() else None
+
+
+def _version(bundle):
+    try:
+        with open(bundle / "Contents" / "Info.plist", "rb") as f:
+            version = plistlib.load(f).get("CFBundleShortVersionString")
+    except (OSError, TypeError, ValueError, plistlib.InvalidFileException):
+        return None
+    return version if isinstance(version, str) else None
+
+
+def health(tested=(), pid_of=None, trusted=None, run=None, app=None):
+    """(check, ok, detail) for doctor: running, version, signature (bundle id, team id, spctl), Accessibility,
+    signed in. No room titles, names or paths."""
+    pid_of, trusted, run = pid_of or ax.pid_of, trusted or ax.trusted, run or subprocess.run
+    checks = []
+    pid = pid_of(BUNDLE)
+    checks.append(("kakaotalk_running", bool(pid), "" if pid else "start KakaoTalk and log in"))
+    exe = None
+    if pid:
+        try:
+            exe = run(["/bin/ps", "-o", "comm=", "-p", str(int(pid))], capture_output=True,
+                      timeout=5).stdout.decode("utf-8", "replace").strip() or None
+        except (OSError, subprocess.SubprocessError):
+            exe = None
+    bundle = _bundle(exe)
+    if not bundle:
+        checks.append(("kakaotalk_installed", False, "KakaoTalk.app not found"))
+    else:
+        version = _version(bundle) or "?"
+        checks.append(("kakaotalk_version_tested", version.startswith(tuple(tested)) if tested else False, version))
+        try:
+            sign = run(["/usr/bin/codesign", "-dv", "--verbose=4", str(bundle)], capture_output=True, timeout=30)
+            info = sign.stderr.decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
+            info = ""
+        ident = re.search(r"(?m)^Identifier=(\S+)$", info)
+        team = re.search(r"(?m)^TeamIdentifier=(\S+)$", info)
+        ok = bool(ident and ident[1] == BUNDLE and team and team[1] == TEAM_ID)
+        checks.append(("kakaotalk_signature", ok, f"team={team[1] if team else '?'}"))
+        try:
+            gate = run(["/usr/sbin/spctl", "-a", "-vv", str(bundle)], capture_output=True, timeout=30)
+            source = re.search(r"(?m)^source=(.+)$", (gate.stdout + gate.stderr).decode("utf-8", "replace"))
+            accepted = gate.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            source, accepted = None, False
+        checks.append(("kakaotalk_gatekeeper", accepted, source[1].strip() if source else "rejected or unknown"))
+    granted = bool(trusted())
+    checks.append(("accessibility", granted, "" if granted else ax.NO_ACCESS))
+    if pid and granted:
+        try:
+            MacOS(pid_of=lambda _: pid, trusted=lambda: True, app=app, run=run)
+            checks.append(("kakaotalk_signed_in", True, ""))
+        except KakaoError as e:
+            checks.append(("kakaotalk_signed_in", False, str(e)))
+        except AXFailure as e:
+            checks.append(("kakaotalk_signed_in", False, f"KakaoTalk did not answer ({e})"))
+    return checks

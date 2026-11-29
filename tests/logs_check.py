@@ -7,7 +7,26 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from agent_kakao import logs  # noqa: E402
-from agent_kakao.core import Bridge, when  # noqa: E402
+from agent_kakao.core import Bridge, KakaoError, when  # noqa: E402
+
+
+class NoBackend:
+    """Stands in for the platform backend, so no test here can reach KakaoTalk (win=None would make Bridge create
+    the real backend on first use). Every call raises the error a backend gives when KakaoTalk is not running, which
+    is what these checks rely on, and is recorded so the test can see which calls were made."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+
+        def call(*args, **kwargs):
+            self.calls.append(name)
+            raise KakaoError("kakao_not_running", "stand-in backend")
+        return call
+
 
 M = lambda s, t, d="2026년 11월 27일", c="오후 2:00": {"date": d, "time": c, "sender": s, "text": t}  # noqa: E731
 
@@ -47,7 +66,8 @@ with tempfile.TemporaryDirectory() as tmp:
     (data / "a.jsonl").write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in
                                           [M("나", "보냄"), M("갑", "답장 1"), M("갑", "답장 2", d="2026년 11월 28일")]), "utf-8")
     (data / "state.json").write_text(json.dumps({"sends": [], "rooms": {"a": {"me": "나"}}}), "utf-8")
-    b = Bridge(win=None, data=data, config=data / "config.json")
+    stand_in = NoBackend()
+    b = Bridge(win=stand_in, data=data, config=data / "config.json")
     b._aliases = lambda aliases=None, open_only=True: []
     r = b.missed()
     assert [m["text"] for m in r["rooms"]["a"]["messages"]] == ["답장 1", "답장 2"]
@@ -61,6 +81,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert out["messages"] == 1 and pathlib.Path(out["path"]).read_text("utf-8").count("답장 2") == 1
     assert b.search("답장", rank=True)["hits"][0]["room"] == "a"
     assert b.stats()["rooms"]["a"]["messages"] == 3
+    assert set(stand_in.calls) <= {"chat_windows", "open_room", "read_raw"}, stand_in.calls
 print("agent-kakao logs check ok")
 
 ics = logs.to_ics([{"room": "방", "kinds": ["deadline"], "due": "2026-11-28T15:00", "message": M("갑", "내일 3시, 보고서; 제출")},

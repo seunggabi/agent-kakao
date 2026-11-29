@@ -5,17 +5,17 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agent-kakao"
 version = "0.8.1"
-description = "KakaoTalk for Windows as a CLI and MCP server for AI agents, with allowlisted rooms and send limits"
+description = "KakaoTalk for Windows and macOS as a CLI and MCP server for AI agents, with allowlisted rooms and send limits"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
-keywords = ["kakaotalk", "mcp", "ai-agent", "windows", "automation"]
+keywords = ["kakaotalk", "mcp", "ai-agent", "windows", "macos", "automation"]
 
 [project.scripts]
 agent-kakao = "agent_kakao.cli:main"
 
 [tool.setuptools]
-packages = ["agent_kakao", "agent_kakao.skills"]
+packages = ["agent_kakao", "agent_kakao.backends", "agent_kakao.skills"]
 
 [tool.setuptools.package-data]
 "agent_kakao.skills" = ["*.md"]
