@@ -133,6 +133,9 @@ Everything below works while KakaoTalk is in the background or on another Space,
     time; only the last carries it. The cell and the text area offer `AXShowMenu`
   - **deleted message**: a text area with the placeholder body and no time
   - an empty cell closes the table
+- A gap older than what the server keeps cannot be loaded. Pressing its button opens an `AXPopover` in that cell
+  whose first text is `대화를 불러올 수 없습니다.`, with a button `톡클라우드 알아보기` that must not be pressed. `AXCancel`
+  on the popover closes it. `read_all` presses a gap, and stops at the first one that answers this way.
 - Own messages sit right of the window's centre line. The sender of an incoming message is not confirmed yet.
 - The text area's `AXDescription` and `AXIdentifier` often fail with `kAXErrorFailure` (-25200), and retrying does
   not help. Read `AXValue` and treat that error as "no value" on optional attributes.
@@ -156,20 +159,38 @@ Everything below works while KakaoTalk is in the background or on another Space,
 - **Edit**: pressing `수정` fills the input with the original text, shows a static text `메시지 수정`, and swaps `전송`
   for buttons titled `수정` and `닫기`. Setting the new value and pressing `수정` changes the message; the row gains
   `수정됨`. Check that the input holds the expected original before typing, and press `닫기` to back out.
-- **Delete**: `모두에게서 삭제` deleted the message **at once, with no confirmation**, for both sides. So every check
-  (the target is the last message, it is ours, its text matches) must pass before the item is pressed. Nothing can
-  stop it afterwards.
+- **Delete for everyone**: `모두에게서 삭제` deleted the message **at once, with no confirmation**, for both sides. So
+  every check (the target is the last message, it is ours, its text matches) must pass before the item is pressed.
+  Nothing can stop it afterwards. The row stays, as a placeholder with no time.
+- **Delete for me**: `나에게서만 삭제` starts a selection mode instead:
+  1. The window shows `삭제할 메시지를 선택하세요.`, every message cell gains an `AXCheckBox` (value 0 or 1, press to
+     tick), the input and `전송` go away, and buttons `확인` (disabled) and `취소` appear. Nothing is ticked.
+  2. Ticking one box changes the text to `선택된 메시지 1개` and enables `확인`.
+  3. `확인` opens an `AXSheet` in a small separate window, with the texts `나에게서만 삭제` and
+     `현재 사용중인 기기에서만 삭제됩니다.` and the buttons `취소` and `삭제`.
+  4. `삭제` removes the row and the window returns to normal. Its press also returned `kAXErrorFailure`.
 
-### Opening a room
+  Check after step 2 that exactly one box is ticked and that it is the target's. Check both sheet texts before
+  step 4. `취소` backs out at either point.
 
-- Bring the main window back with `창` → `채팅`, find the row whose title text equals the room title, set its
-  `AXSelected`, and check that the table reports exactly that one row selected and that the app's focused element
-  is the table. Then one Return key event posted to the KakaoTalk process opens the room, also in the background.
-  The new window becomes `AXFocusedWindow`. Because focus is on the table, the key cannot reach an input box.
-- This is the one step that needs a key event. Everything else found so far is AX only.
-- Open questions: pressing `지난 대화 보기` did not add rows within 5 s and a popover appeared in that row; and a room
-  window that loses focus while the app is on another Space is no longer reachable and was gone from the `창` menu
-  on the next look. Both need a session where the windows can be watched.
+### Chat list row menu, and opening a room
+
+`AXShowMenu` on a row's cell adds an `AXMenu` under that cell. Items, by title: `채팅방 열기`, `보이스톡`, `페이스톡`,
+`채팅방 이름 설정`, `채팅방 상단 고정`, `즐겨찾기`, `알림`, `읽음 처리` (disabled when nothing is unread), `새폴더 만들기`,
+`조용한 채팅방으로 보관`, `채팅방 나가기`.
+
+- **Opening a room needs no key event**: press `채팅방 열기`. The room window becomes `AXFocusedWindow`, also in the
+  background. When the room is already open, the same item focuses it, which is how a window that lost focus on
+  another Space is reached again.
+- Return on a selected row opens the room too (one key event posted to the process, with focus on the table).
+  The menu item is preferred: it needs no event and cannot land anywhere else.
+- A room window stays reachable for as long as nothing else in KakaoTalk takes focus (watched for 7 s).
+- Not pressed yet: `채팅방 상단 고정`, `알림`, `읽음 처리`, `조용한 채팅방으로 보관`, `채팅방 나가기`. Whether `알림` toggles at
+  once or opens a submenu, what the pin item is called on a pinned room, and what `채팅방 나가기` asks are unverified.
+  The row's flag text (`알림 끄기`, `핀 설정됨`) gives the state before and after.
+
+Row texts, beyond the title: the member count (`22명`) for groups, the time or date with flags, and after the
+preview an unread text of the form `안읽음 23` (sometimes with a further flag after a comma).
 
 ### Menu bar
 
@@ -189,12 +210,10 @@ In 나와의 채팅 only. Ask before sending anything.
 shapes (`[text len=12 lines=1]`), so its output can be shared. It never clicks, types or touches the clipboard.
 With `--menus` it also prints menu-bar titles as they are; read that output before sharing it.
 
-- [ ] How a chat window appears in the AX tree, its title, and how a row opens one (Return on the selected row,
-      or a double click).
 - [ ] An incoming message: where the sender's name sits, and its context-menu items.
-- [ ] `나에게서만 삭제`: does it ask first?
-- [ ] Pressing `지난 대화 보기` until none is left, for `read_all`.
-- [ ] Chat list rows: where the unread count sits, the row context menu and its item titles, the filter chips.
+- [ ] A gap that can still be loaded: do rows appear in place after the press?
+- [ ] The row menu items listed above as not pressed.
+- [ ] The filter chips above the chat list.
 - [ ] Long messages, the photo viewer, file attach, and what the transcript shows for photos and files.
 - [ ] Whether KakaoTalk posts macOS notifications.
 - [ ] `CGSSessionScreenIsLocked` while locked, and AX while locked.
