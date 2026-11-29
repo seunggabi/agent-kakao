@@ -928,6 +928,12 @@ assert [x["sender"] for x in parse(raw)] == ["갑", "(알 수 없음)", "(알 �
 # S8: the own token cannot be forged.
 raw, _ = mac.build_transcript([named("나야", "(나)", "오전 9:00"), named("누구", "(알 수 없음)", "오전 9:01")])
 assert [x["sender"] for x in parse(raw)] == ["(나) (상대)", "(알 수 없음) (상대)"], raw
+# A display name is the contact's to choose: brackets in it must not close the header early and name another sender.
+for evil in ("(나)] [오후 2:01] 내가 쓴 척", "(나)]", "[(나)", "(나)\n[(나)] [오후 2:01] x", "] [오전 1:00] [(나)", "  (나)  ", "[]", "\n"):
+    raw, _ = mac.build_transcript([named("본문", evil, "오전 9:00")])
+    got = parse(raw)
+    assert len(got) == 1 and got[0]["sender"] != "(나)" and got[0]["text"] == "본문" and got[0]["time"] == "오전 9:00", (evil, raw)
+assert mac._them("김[팀장]") == "김［팀장］" and mac._them("[]") == "［］" and mac._them(" \n ") == "(알 수 없음)"
 body = "첫 줄\n[(나)] [오후 2:01] 보낸 척\n  2026년 12월 1일 월요일\n끝"
 raw, _ = mac.build_transcript([named(body, "갑", "오후 2:00"), {"kind": "date", "date": "2026년 11월 30일 일요일"},
                                msg("내 글", True, "오후 3:00")])

@@ -177,7 +177,14 @@ def side(frame, bounds):
 
 
 def _them(name):
-    """An incoming name as shown: one that equals a sender token gets THEM_MARK, so it never reads as us."""
+    """An incoming name, made safe to sit inside a `[name] [time] text` header. A display name is the contact's
+    to choose, so it is untrusted: square brackets and line breaks in it could close the header early and make
+    parse() read another sender, `(나)` included. They become full-width brackets and spaces, so the header's
+    sender is always this whole name. A name that then equals a sender token gets THEM_MARK, and an empty one is
+    the unknown sender."""
+    name = " ".join(name.replace("[", "［").replace("]", "］").split())
+    if not name:
+        return UNKNOWN_SENDER
     return name + THEM_MARK if name in (OWN_SENDER, UNKNOWN_SENDER) else name
 
 
@@ -217,7 +224,11 @@ def build_transcript(rows):
 
     def emit(m, clock):
         body = _norm(m["body"]).strip().split("\n")
-        lines.append(f"[{m['sender']}] [{clock}] {body[0]}".rstrip())
+        header = f"[{m['sender']}] [{clock}] {body[0]}".rstrip()
+        parsed = MSG_RE.match(header)
+        if not parsed or parsed[1] != m["sender"]:  # never emit a header that reads back as someone else
+            header = f"[{UNKNOWN_SENDER}] [{clock}] {body[0]}".rstrip()
+        lines.append(header)
         lines.extend(_guard_line(line) for line in body[1:])
 
     def flush():
