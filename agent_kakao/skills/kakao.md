@@ -137,7 +137,8 @@ If you have a shell, still never run `leave` or `leave-channels` unless the user
 | `unsend_unavailable` | | delete for everyone is no longer offered (too old, or your own chat) | tell the user; deleting only on this PC is still possible |
 | **Platform** | | | |
 | `kakao_not_running` / `unsupported_platform` | | no KakaoTalk for Windows or Mac, not logged in, or a UI it does not know | tell the user |
-| `unsupported_on_macos` | | macOS only: this command is not available there (`send-file`, `full` on someone else's long message, `photo`, `leave`, `channels`, `leave --channel`) | tell the user; do not retry or look for a workaround |
+| `unsupported_on_macos` | | macOS only: this command is not available there (`leave`, `channels`, `leave --channel`) | tell the user; do not retry or look for a workaround |
+| `click_blocked` | | macOS `full` / `photo`: the target was covered or not in front; nothing was clicked | tell the user; retry once only if they ask |
 | `no_accessibility` | | macOS only: the app running agent-kakao has no Accessibility permission | tell the user to grant it in System Settings, Privacy & Security, Accessibility |
 | `no_screen_recording` | | macOS only: `screenshot` needs the Screen Recording permission | tell the user to grant it in System Settings, Privacy & Security, Screen Recording |
 | `update_failed` | | `self-update`: pip failed | tell the user |
@@ -153,7 +154,7 @@ When the user asks to read and summarize unread or missed messages, read **every
 
 ## Side effects to know
 
-On macOS, your own messages read with the sender `(나)`, and the side effects below about the clipboard, keys, focus and the real mouse do not apply: it uses the Accessibility API only.
+On macOS, your own messages read with the sender `(나)`, and the side effects below about the clipboard, keys, focus and the real mouse do not apply, except for `send-file`, `full` and `photo`: every other command uses the Accessibility API only. `full` and `photo` on macOS bring KakaoTalk to the front briefly and click once with the real mouse (no keys); they stop with `click_blocked` when the target is covered. `send-file` on macOS brings KakaoTalk to the front briefly and uses the clipboard (plain text is restored, other clipboard content is lost), so do not run these three while the person is typing elsewhere unless they asked for it. A file message reads as `파일: <name>`, a photo as `사진`.
 
 - Reading and sending pass through the clipboard and restore its plain text afterwards.
 - Sending presses real keys and takes focus for about half a second; `send-file` takes focus for a few seconds.

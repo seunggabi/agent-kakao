@@ -15,7 +15,8 @@ This file records structure and roles only. No room names, senders or message te
 | Main window, chat list rows, menu bar | checked, below |
 | Chat window: messages, input box, send, edit, delete | checked on a real room, and through the CLI, below |
 | Opening a room, incoming messages, the chat-list row menu, screenshots | checked on real rooms, below |
-| Attachments, the photo viewer, the full-text viewer, leaving a room, channels, notifications | **not built**: see "Still to inspect" |
+| Attachments (`send-file`), the photo viewer (`photo`), the full-text window (`full`) | built, below |
+| Leaving a room, channels, notifications | **not built**: see "Still to inspect" |
 
 Inspecting the app shows real room names and previews, so it needs the account owner's go-ahead.
 
@@ -141,7 +142,13 @@ Everything below works while KakaoTalk is in the background or on another Space,
   smaller than its left gap. The bubble's midpoint is a weaker test, and the time text can sit on either side.
 - **Sender.** The first message of a sender's run is `프로필` button, static text with the name, text area. The
   messages that follow have no name and belong to the same sender. Own messages never have the button.
-- A photo or an emoticon is an `AXImage` where the text area would be.
+- A photo is an `AXImage` described `사진` where the text area would be. It has no AX action.
+- A file is an `AXGroup` described `파일`. Inside it: a static text with the file name, then `유효기간:  ~2026. 12. 13.`
+  and `용량:  120.5KB`, then buttons titled `저장` and `다른 이름으로 저장` (no AX action). The backend reads it as
+  `파일: <name>`, the line a Windows copy gives, which is what `send-file` looks for when it verifies.
+- The cell menu of a photo or a file has `저장하기`. On a photo past its validity it opened a sheet on the chat
+  window, `파일 저장하기 실패`, with the buttons `확인` and `더 알아보기`; `확인` closes it. What it does with a photo
+  that can still be saved (straight to Downloads, or a save panel) is not seen yet.
 - The table holds the loaded rows, including those scrolled out of view, not only the visible ones.
 - The text area's `AXDescription` and `AXIdentifier` often fail with `kAXErrorFailure` (-25200), and retrying does
   not help. Read `AXValue` and treat that error as "no value" on optional attributes.
@@ -152,9 +159,12 @@ Everything below works while KakaoTalk is in the background or on another Space,
 - A message over about 500 characters shows 500 of them and ends with ` …` (U+2026). The cell then also holds a
   button with no title, no description and **no AX action**: the "view all" strip. The backend turns the ellipsis
   into the three dots Windows' copy leaves, so `Bridge` treats both alike.
-- The full text of someone else's long message is therefore out of reach through AX: the strip only takes a click.
-  `full` raises `unsupported_on_macos` when the last message is cut. For an own message, edit mode fills the input
-  with the full text.
+- The full text of a long message is therefore out of reach through AX alone: the strip only takes a click. `full`
+  posts one guarded click on it (`backends/macinput.py`), trying the middle of the strip, then near its top and
+  bottom edge, since part of it may be covered.
+- The click opens a window of subrole `AXDialog`: a scroll area with one text area holding the whole text (948
+  characters read back for a 948-character message), a static text `<name>님의 메시지`, and a close button. `full`
+  reads the text area and closes the window with that button.
 - Sending up to the 1000-character limit, then editing and deleting that message, works and verifies.
 
 ### Screenshots
@@ -167,10 +177,29 @@ is covered or on another Space (a 380×640 window gave 760×1280 pixels). `scree
 ### Attachments
 
 The three buttons under the input have no AX actions. Their help texts are `추가 기능`, `이모티콘 ⌘E` and
-`파일전송 ⌘O`. So attaching a file needs a key event (⌘O) and then the system open panel, or the pasteboard and a
-paste. One try: with a file on the pasteboard and the room's input focused, a ⌘V key event posted to the process
-while KakaoTalk was in the background pasted nothing. Pressing `편집` → `붙여넣기` through AX instead is untried.
-Nothing is built: `send-file` raises `unsupported_on_macos`.
+`파일전송 ⌘O`. A file goes in through the pasteboard and the Edit menu instead, with no key or mouse event:
+
+- While KakaoTalk is in the background, `편집` → `붙여넣기` is disabled, also with the room's input focused. Setting
+  the app element's `AXFrontmost` (it is settable) and raising the window brings it to the front; the item is then
+  enabled.
+- With one file on the pasteboard, pressing `붙여넣기` opens an `AXSheet` on the chat window and sends nothing yet.
+  The sheet holds the text `파일 전송`, a table with one row per file (an image, the file name, the size, a button),
+  and the buttons `취소` and `1개 전송`, plus one described `전송 메뉴`.
+- The sheet stays reachable after KakaoTalk goes back to the background. `1개 전송` sends; its press returns
+  `kAXErrorFailure` like the others.
+- An image arrives as a photo (`사진`), anything else as `파일: <name>`.
+- macOS hands a path back from the pasteboard with Korean decomposed into jamo, so names are compared in composed
+  form. Without that, a Korean file name was refused before anything was pasted.
+- Only the plain text that was on the pasteboard is put back. An image, rich text or a file that was there is lost,
+  so `send-file` refuses when the pasteboard holds something that is not text.
+
+The cell menu of a file or photo you sent has `열기` (a file) or `폴더열기` (a photo), and no item that opens the photo
+viewer. Photo cells also do not open their menu reliably through `AXShowMenu`: of several tried, some did and some
+did not. So the photo viewer takes a real double click, posted by `photo` through the same guarded click.
+
+The viewer is a standard window holding an `AXImage`, buttons described `이전` and `더보기`, and a close button.
+`photo` captures that window by its number (`screencapture -l`, as `screenshot` does) and closes it with its close
+button. A window that does not have this shape is not closed.
 
 ### Sending
 
@@ -258,10 +287,14 @@ Items are pressable by title:
 Run against a real room with `agent-kakao` itself, KakaoTalk in the background on another Space: `doctor`, `status`,
 `add`, `rooms`, `read` (which opens the room from the list by itself), `history`, `unread`, `send`, `send --stdin`
 with three lines and an emoji, a message near the length limit, the duplicate block, `edit`, `unsend --everyone`,
-`unsend` and `screenshot`. Each send, edit and delete came back `verified: true` from the re-read. `agent-kakao mcp` lists the same
+`unsend`, `screenshot`, and `send-file` with an image and with a text file whose name is Korean. Each send, edit and delete came back `verified: true` from the re-read. `agent-kakao mcp` lists the same
 31 tools as on Windows.
 
 Also run: `room <alias> mute` twice (on, then off again) and `room <alias> pin`.
+
+Also run, in your own chat: `full` on a 903-character message (the whole text came back), `send-file` with an
+image, and `photo` on it (the capture shows the viewer window with the image). All three brought KakaoTalk to the
+front and gave it back; the viewer and the full-text window were closed again.
 
 `read` on a group room with other people's messages: of 40 messages, 20 read as own and 20 under two contact names,
 none as the unknown sender, five as `사진`. And on your own chat: its window is titled with your own name, not
@@ -287,7 +320,7 @@ With `--menus` it also prints menu-bar titles as they are; read that output befo
 - [ ] A gap that can still be loaded: do rows appear in place after the press?
 - [ ] The row menu items listed above as not pressed.
 - [ ] The filter chips above the chat list.
-- [ ] The photo viewer, and what a received file looks like in a row.
+- [ ] `저장하기` on a photo or file that can still be saved.
 - [ ] Whether KakaoTalk posts macOS notifications.
 - [ ] `CGSSessionScreenIsLocked` while locked, and AX while locked.
 - [ ] Keyboard shortcuts (search, close window).

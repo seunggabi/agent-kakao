@@ -290,6 +290,21 @@ def pid_of(bundle_id):
     return None
 
 
+def front_pid(run=None):
+    """The pid of the frontmost app, or None, from LaunchServices: `lsappinfo front` names its ASN and
+    `lsappinfo info -only pid <ASN>` prints the pid. No Apple events, so no Automation permission is needed."""
+    run = run or subprocess.run
+    try:
+        asn = run(["/usr/bin/lsappinfo", "front"], capture_output=True, timeout=5).stdout.decode("utf-8", "replace").strip()
+        if not re.fullmatch(r"ASN:0x[0-9A-Fa-f]+-0x[0-9A-Fa-f]+:?", asn):
+            return None
+        out = run(["/usr/bin/lsappinfo", "info", "-only", "pid", asn], capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pid = re.search(r'\bpid"?\s*=\s*(\d+)', out.stdout.decode("utf-8", "replace"))
+    return int(pid[1]) if pid and int(pid[1]) > 0 else None
+
+
 def session_locked(info):
     """The decision behind screen_locked() over a CGSessionCopyCurrentDictionary result (None when there is none).
     Locked when: no dictionary; the screen lock flag is set; the session is not on the console (fast user switching
