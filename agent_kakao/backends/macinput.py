@@ -39,6 +39,9 @@ HID_TAP = 0  # CGEventTypes.h: "typedef CF_ENUM(uint32_t, CGEventTapLocation) {"
 # state of 2 represents a double-click."
 CLICK_STATE = 1
 PARENT_DEPTH = 8  # how far up AXParent a hit element may sit below the target
+EDGE = 2.0  # a click point stays at least this many points inside the element's edges
+MAX_POINTS = 5  # candidate click points per call
+CENTRE = (0.5, 0.5)
 
 _I = None
 _I_LOCK = threading.Lock()
@@ -183,9 +186,48 @@ def _rect(frame):
     return (x, y, w, h) if w > 0 and h > 0 else None
 
 
-def _verify(app, window, element, locked, hit, shown):
-    """The click point, after every check holds; raises KakaoError otherwise. Runs twice: once up front and again
-    right before the click, so the two passes cannot drift apart."""
+def _where(where):
+    """where as a list of (fx, fy) fractions of the element's frame, each in [0, 1]: one pair, or a short list or
+    tuple of candidate pairs tried in order. Anything else is a programming error."""
+    def pair(p):
+        return (isinstance(p, (tuple, list)) and len(p) == 2
+                and all(type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 1 for v in p))
+    if pair(where):
+        return [(float(where[0]), float(where[1]))]
+    if isinstance(where, (tuple, list)) and 1 <= len(where) <= MAX_POINTS and all(pair(p) for p in where):
+        return [(float(fx), float(fy)) for fx, fy in where]
+    raise ValueError(f"where must be (fx, fy) with each in [0, 1], or up to {MAX_POINTS} such pairs, not {where!r}")
+
+
+def _inside(origin, size, fraction):
+    """origin + fraction * size, kept EDGE points inside each edge (the middle when the size is smaller)."""
+    margin = min(EDGE, size / 2)
+    return min(max(origin + fraction * size, origin + margin), origin + size - margin)
+
+
+def _hits(app_pid, element, found):
+    """None when found (a hit-test result) is element or a descendant of it in app_pid's process, else why not."""
+    if found is None:
+        return "nothing answers at the click point"
+    try:
+        if found.pid != app_pid:
+            return "another app's window covers the control"
+        node = found
+        for _ in range(PARENT_DEPTH + 1):  # the hit element itself, then up to PARENT_DEPTH ancestors
+            if node == element:
+                return None
+            node = node.attr("AXParent")
+            if node is None:
+                break
+    except ax.AXFailure as e:  # the element under the point vanished or its app is busy
+        return f"the element at the click point did not answer ({e})"
+    return "something else is at the click point (a menu, another row)"
+
+
+def _verify(app, window, element, locked, hit, shown, points):
+    """(fraction, x, y) of the first of points (fractions of the element's frame) where every check holds; raises
+    KakaoError otherwise. Runs twice: once over all candidates up front, then again right before the click over the
+    one chosen, so the two passes cannot drift apart and the second never falls back to another point."""
     if locked():
         raise KakaoError("screen_locked", "the screen is locked; no click was made")
     if app.attr("AXFrontmost") is not True:
@@ -203,49 +245,45 @@ def _verify(app, window, element, locked, hit, shown):
     ex, ey, ew, eh = box
     if ex < wx or ey < wy or ex + ew > wx + ww or ey + eh > wy + wh:
         raise KakaoError("control_not_found", "the control is not inside the chat window; scroll it into view")
-    x, y = ex + ew / 2, ey + eh / 2
-    if not shown(x, y):  # the point is inside the window, so this also puts the window on a display
-        raise KakaoError("control_not_found", "the control is not on any display; no click was made")
-    found = hit(x, y)
-    if found is None:
-        raise KakaoError("click_blocked", "nothing answers at the control's centre; no click was made")
     pid = app.pid
-    try:
-        if found.pid != pid:
-            raise KakaoError("click_blocked", "another app's window covers the control; no click was made")
-        node = found
-        for _ in range(PARENT_DEPTH + 1):  # the hit element itself, then up to PARENT_DEPTH ancestors
-            if node == element:
-                return x, y
-            node = node.attr("AXParent")
-            if node is None:
-                break
-    except ax.AXFailure as e:  # the element under the point vanished or its app is busy
-        raise KakaoError("click_blocked", f"the element at the control's centre did not answer ({e})") from None
-    raise KakaoError("click_blocked",
-                     "something else is at the control's centre (a menu, another row); no click was made")
+    why = []
+    for fx, fy in points:
+        x, y = _inside(ex, ew, fx), _inside(ey, eh, fy)
+        if not shown(x, y):  # the point is inside the window, so this also puts the window on a display
+            why.append(("control_not_found", f"({fx}, {fy}) is not on any display"))
+            continue
+        reason = _hits(pid, element, hit(x, y))
+        if reason is None:
+            return (fx, fy), x, y
+        why.append(("click_blocked", f"({fx}, {fy}): {reason}"))
+    code = "click_blocked" if any(c == "click_blocked" for c, _ in why) else "control_not_found"
+    raise KakaoError(code, "; ".join(d for _, d in why) + "; no click was made")
 
 
-def click_element(app, window, element, *, count=1, locked, hit=element_at, post=post_click, cursor_now=cursor,
-                  restore=move_cursor, shown=on_display):
-    """One left click (count=1) or double click (count=2) at the centre of element, an ax.Element inside window of
-    the app element app. The caller brings KakaoTalk to the front first; this never activates anything. Refuses with
-    KakaoError before any input unless: the screen is unlocked (screen_locked); app is frontmost with window focused
-    (focus_failed); element and window have finite non-empty frames, element lies inside window and its centre on a
-    display (control_not_found); and the system-wide hit-test at the centre returns element or a descendant of it in
-    app's process (click_blocked). Every check runs again right before posting; a double click is one guarded
-    target, with no hit-test between its two clicks (the first may change what is under the pointer). After the post
-    nothing raises: the pointer goes back where it was and the click point is returned. No retries, nothing beyond
-    count clicks. A count other than 1 or 2 raises ValueError before anything. locked, hit, post, cursor_now, restore
-    and shown are the system effects, for tests."""
-    count = _count(count)
+def click_element(app, window, element, *, count=1, where=CENTRE, locked, hit=element_at, post=post_click,
+                  cursor_now=cursor, restore=move_cursor, shown=on_display):
+    """One left click (count=1) or double click (count=2) on element, an ax.Element inside window of the app element
+    app. The caller brings KakaoTalk to the front first; this never activates anything. Refuses with KakaoError before
+    any input unless: the screen is unlocked (screen_locked); app is frontmost with window focused (focus_failed);
+    element and window have finite non-empty frames and element lies inside window (control_not_found); the click
+    point is on a display (control_not_found) and the system-wide hit-test there returns element or a descendant of it
+    in app's process (click_blocked).
+    The click point: where is (fx, fy), fractions of element's frame (default the centre), kept at least EDGE points
+    inside its edges; or up to MAX_POINTS such pairs, of which the first that passes the checks is used. That choice is
+    made in the first pass; the second pass checks the chosen point only and never falls back to another candidate.
+    Every check runs again right before posting; a double click is one guarded target, with no hit-test between its
+    two clicks (the first may change what is under the pointer). After the post nothing raises: the pointer goes back
+    where it was and the click point is returned. No retries, nothing beyond count clicks. A count other than 1 or 2,
+    or a bad where, raises ValueError before anything. locked, hit, post, cursor_now, restore and shown are the system
+    effects, for tests."""
+    count, points = _count(count), _where(where)
     try:
-        _verify(app, window, element, locked, hit, shown)
+        chosen, _, _ = _verify(app, window, element, locked, hit, shown, points)
         try:
             before = cursor_now()
         except Exception as e:
             raise KakaoError("click_blocked", f"could not read the pointer position ({e}); no click was made") from None
-        x, y = _verify(app, window, element, locked, hit, shown)
+        _, x, y = _verify(app, window, element, locked, hit, shown, [chosen])
     except ax.AXFailure as e:
         raise KakaoError("control_not_found", f"KakaoTalk did not answer ({e}); no click was made") from None
     try:

@@ -122,14 +122,15 @@ class Run:
     def shown(self, x, y):
         return self.displayed
 
-    def click(self, app, win, element, count=1):
-        return mi.click_element(app, win, element, count=count, locked=lambda: self.is_locked, hit=self.hit,
-                                post=self.post, cursor_now=self.cursor, restore=self.restore, shown=self.shown)
+    def click(self, app, win, element, count=1, where=mi.CENTRE):
+        return mi.click_element(app, win, element, count=count, where=where, locked=lambda: self.is_locked,
+                                hit=self.hit, post=self.post, cursor_now=self.cursor, restore=self.restore,
+                                shown=self.shown)
 
 
-def refused(code, app, win, element, run):
+def refused(code, app, win, element, run, **kw):
     try:
-        run.click(app, win, element)
+        run.click(app, win, element, **kw)
     except KakaoError as e:
         assert e.code == code, (code, e.code, str(e))
     else:
@@ -156,6 +157,67 @@ try:
     raise AssertionError("a double click refuses like a click")
 except KakaoError as e:
     assert e.code == "click_blocked" and run.posts == [] and run.restores == [], e.code
+
+# A point other than the centre, as fractions of the frame (120, 550, 360, 20); every guard applies to that point.
+run = Run([strip.copy()])
+assert run.click(app, win, strip, where=(0.25, 0.5)) == (210.0, 560.0)
+assert run.calls == [(210.0, 560.0)] * 2 and run.posts == [(210.0, 560.0)], (run.calls, run.posts)
+# Clamped at least 2 points inside each edge; a frame narrower than 4 points gets its middle on that axis.
+for where, point in (((0, 0), (122.0, 552.0)), ((1, 1), (478.0, 568.0)), ((0.001, 0.999), (122.0, 568.0))):
+    run = Run([strip.copy()])
+    assert run.click(app, win, strip, where=where) == point and run.posts == [point], (where, run.posts)
+thin = Fake("thin", frame=(120.0, 550.0, 3.0, 20.0), parent=cell)
+run = Run([thin.copy()])
+assert run.click(app, win, thin, where=(0, 1)) == (121.5, 568.0), run.posts
+
+
+class PointRun(Run):
+    """The hit-test answers by point: answers[(x, y)] is a list of results for successive tests at that point."""
+
+    def __init__(self, answers):
+        super().__init__([None])
+        self.answers = {k: list(v) for k, v in answers.items()}
+
+    def hit(self, x, y):
+        self.calls.append((x, y))
+        got = self.answers.get((x, y), [None])
+        return got.pop(0) if len(got) > 1 else got[0]
+
+
+# The live "view all" strip: its centre answers nothing, 15% down answers the strip. Pass one picks that point, pass
+# two re-checks it alone, the click lands there.
+tall = Fake("tall", frame=(120.0, 550.0, 360.0, 35.0), parent=cell)
+CANDIDATES = [(0.5, 0.5), (0.5, 0.15), (0.5, 0.85)]
+centre, upper, lower = (300.0, 567.5), (300.0, 555.25), (300.0, 579.75)
+run = PointRun({centre: [None], upper: [tall.copy()], lower: [tall.copy()]})
+assert run.click(app, win, tall, where=CANDIDATES) == upper
+assert run.calls == [centre, upper, upper] and run.posts == [upper] and run.restores == [(5.0, 6.0)], run.calls
+run = PointRun({centre: [tall.copy()], upper: [tall.copy()]})  # the first candidate wins when it answers
+assert run.click(app, win, tall, where=CANDIDATES) == centre and run.calls == [centre, centre], run.calls
+# No candidate answers the element: click_blocked, nothing posted.
+run = PointRun({centre: [None], upper: [sibling.copy()], lower: [Fake("menu", pid=77)]})
+refused("click_blocked", app, win, tall, run, where=CANDIDATES)
+assert run.calls == [centre, upper, lower], run.calls
+# The point chosen in pass one fails in pass two: no click, and no switch to the candidate that still answers.
+run = PointRun({centre: [None], upper: [tall.copy(), None], lower: [tall.copy()]})
+refused("click_blocked", app, win, tall, run, where=CANDIDATES)
+assert run.calls == [centre, upper, upper], run.calls
+run = PointRun({centre: [None], upper: [tall.copy(), sibling.copy()], lower: [tall.copy()]})
+refused("click_blocked", app, win, tall, run, where=CANDIDATES)
+assert run.calls == [centre, upper, upper], run.calls
+# A double click on a chosen candidate posts once, with count 2, at that point.
+run = PointRun({centre: [None], upper: [tall.copy()]})
+assert run.click(app, win, tall, count=2, where=CANDIDATES) == upper and run.counts == [2], run.counts
+# Bad where values are programming errors, raised before any check or input.
+for bad in ((1.5, 0.5), (-0.1, 0.5), (math.nan, 0.5), (0.5, math.inf), (True, 0.5), ("0.5", 0.5), (0.5,),
+            (0.5, 0.5, 0.5), "c", None, [], [(0.5, 0.5)] * (mi.MAX_POINTS + 1), [(0.5, 0.5), (2, 0)], [0.5]):
+    run = Run([strip.copy()])
+    try:
+        run.click(app, win, strip, where=bad)
+        raise AssertionError(f"where={bad!r} must be refused")
+    except ValueError:
+        pass
+    assert run.calls == [] and run.posts == [] and run.restores == [], bad
 
 # Only 1 or 2: anything else is a programming error, caught before any check or input.
 for bad in (0, 3, -1, True, False, 1.0, 2.0, "2", None):
