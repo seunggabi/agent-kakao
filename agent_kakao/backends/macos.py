@@ -5,7 +5,9 @@ import functools
 import pathlib
 import plistlib
 import re
+import struct
 import subprocess
+import tempfile
 import time
 from . import ax
 from .ax import AXFailure
@@ -20,6 +22,7 @@ MAIN_ID, SIGNED_OUT_TITLE = "Main Window", "로그인"
 # incoming message with no profile row before it in the loaded rows has an unknown sender.
 OWN_SENDER, UNKNOWN_SENDER = "(나)", "(알 수 없음)"
 GAP, EDITED, BANNER, PROFILE, PHOTO = "지난 대화 보기", "수정됨", "메시지 수정", "프로필", "사진"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 SEND, EDIT, CLOSE = "전송", "수정", "닫기"
 EVERYONE, ONLY_ME = "모두에게서 삭제", "나에게서만 삭제"
 OWN_CHAT_PREFIX = "나와의 채팅, "
@@ -309,12 +312,14 @@ class MacOS:
     full_backup = False
 
     def __init__(self, pid_of=None, trusted=None, app=None, screen_locked=None, run=None,
-                 sleep=None, clock=None):
+                 sleep=None, clock=None, windows_of=None, capture_allowed=None):
         self.pid_of = pid_of or ax.pid_of
         self.trusted = trusted or ax.trusted
         self.make_app = app or ax.Element.app
         self.screen_locked = screen_locked or ax.screen_locked
         self.run = run or subprocess.run
+        self.windows_of = windows_of or ax.windows_of
+        self.capture_allowed = capture_allowed or ax.capture_allowed
         self.sleep = sleep or time.sleep
         self.clock = clock or time.monotonic
         self.pid, self._el = None, None
@@ -920,8 +925,36 @@ class MacOS:
     def newest_photo(self, hwnd):
         self._unsupported("the photo viewer")
 
+    @_ax_errors
     def window_capture(self, hwnd):
-        self._unsupported("window screenshots")
+        """(width, height, PNG bytes) of the chat window. The window server captures it by number, so it works while
+        the window is covered or on another Space. The number comes from matching the window's frame against the
+        app's windows, which needs no title. Needs the Screen Recording grant; the file lives in a private temporary
+        folder only for the moment of the capture."""
+        self._chat(hwnd)
+        frame = _frame(hwnd.element)
+        if frame is None:
+            raise KakaoError("control_not_found", "the chat window has no frame; no screenshot was taken")
+        if not self.capture_allowed():
+            raise KakaoError("no_screen_recording", "allow Screen Recording for the app that runs agent-kakao "
+                             "(System Settings > Privacy & Security), then try again")
+        # The window server's bounds sit a pixel inside the frame AX reports.
+        hits = [number for number, bounds in self.windows_of(self.pid)
+                if all(abs(a - b) <= 2 for a, b in zip(bounds, frame))]
+        if len(hits) != 1:
+            raise KakaoError("control_not_found", "could not tell which window to capture; no screenshot was taken")
+        with tempfile.TemporaryDirectory(prefix="agent-kakao-") as tmp:
+            path = pathlib.Path(tmp) / "window.png"
+            try:
+                self.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(int(hits[0])), str(path)],
+                         capture_output=True, timeout=20)
+                data = path.read_bytes()
+            except (OSError, subprocess.SubprocessError) as e:
+                raise KakaoError("capture_failed", "the screenshot could not be taken") from e
+        if data[:8] != PNG_SIGNATURE or len(data) < 24:
+            raise KakaoError("capture_failed", "the screenshot was not a PNG")
+        width, height = struct.unpack(">II", data[16:24])
+        return width, height, data
 
     def send_file(self, hwnd, path):
         self._unsupported("sending files")

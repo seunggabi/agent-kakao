@@ -105,7 +105,9 @@ class _Libs:
                 (AS, "AXUIElementPerformAction", c_int32, [P, P]),
                 (AS, "AXValueGetTypeID", c_ulong, []), (AS, "AXValueGetType", c_uint32, [P]),
                 (AS, "AXValueGetValue", c_ubyte, [P, c_uint32, P]), (AS, "AXValueCreate", P, [c_uint32, P]),
-                (CG, "CGSessionCopyCurrentDictionary", P, [])):
+                (CG, "CGSessionCopyCurrentDictionary", P, []),
+                (CG, "CGWindowListCopyWindowInfo", P, [c_uint32, c_uint32]),
+                (CG, "CGPreflightScreenCaptureAccess", c_ubyte, [])):
             fn = getattr(lib, name)
             fn.restype, fn.argtypes = res, args
         self.true = P.in_dll(CF, "kCFBooleanTrue").value
@@ -310,6 +312,32 @@ def screen_locked():
     finally:
         _release(ref)
     return session_locked(info)
+
+
+def capture_allowed():
+    """Whether this process holds the Screen Recording grant, without asking for it."""
+    return bool(_lib().CG.CGPreflightScreenCaptureAccess())
+
+
+def windows_of(pid):
+    """[(window number, (x, y, width, height))] of an app's ordinary windows on every Space, from the window server.
+    Titles are not read: the window server gives them only with the Screen Recording grant."""
+    L = _lib()
+    ref = L.CG.CGWindowListCopyWindowInfo(0, 0)  # kCGWindowListOptionAll, no relative window
+    if not ref:
+        return []
+    try:
+        info = _py(ref)
+    finally:
+        _release(ref)
+    out = []
+    for d in info if isinstance(info, list) else []:
+        if not isinstance(d, dict) or d.get("kCGWindowOwnerPID") != pid or d.get("kCGWindowLayer") != 0:
+            continue
+        b, number = d.get("kCGWindowBounds"), d.get("kCGWindowNumber")
+        if isinstance(b, dict) and isinstance(number, int) and all(isinstance(b.get(k), (int, float)) for k in ("X", "Y", "Width", "Height")):
+            out.append((number, (b["X"], b["Y"], b["Width"], b["Height"])))
+    return out
 
 
 class Element:

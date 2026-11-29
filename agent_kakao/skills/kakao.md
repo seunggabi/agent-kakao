@@ -137,8 +137,9 @@ If you have a shell, still never run `leave` or `leave-channels` unless the user
 | `unsend_unavailable` | | delete for everyone is no longer offered (too old, or your own chat) | tell the user; deleting only on this PC is still possible |
 | **Platform** | | | |
 | `kakao_not_running` / `unsupported_platform` | | no KakaoTalk for Windows or Mac, not logged in, or a UI it does not know | tell the user |
-| `unsupported_on_macos` | | macOS only: this command is not available there (`send-file`, `full` on someone else's long message, `screenshot`, `photo`, `channels`, `leave --channel`) | tell the user; do not retry or look for a workaround |
+| `unsupported_on_macos` | | macOS only: this command is not available there (`send-file`, `full` on someone else's long message, `photo`, `channels`, `leave --channel`) | tell the user; do not retry or look for a workaround |
 | `no_accessibility` | | macOS only: the app running agent-kakao has no Accessibility permission | tell the user to grant it in System Settings, Privacy & Security, Accessibility |
+| `no_screen_recording` | | macOS only: `screenshot` needs the Screen Recording permission | tell the user to grant it in System Settings, Privacy & Security, Screen Recording |
 | `update_failed` | | `self-update`: pip failed | tell the user |
 | `internal` | | a bug or a broken config file | stop and tell the user |
 

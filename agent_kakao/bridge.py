@@ -716,7 +716,8 @@ class Bridge:
         folder = self.data / "screens"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
-        path.write_bytes(ui.png_bytes(width, height, px))
+        # A backend hands back raw BGRA pixels (Windows) or a finished PNG (macOS).
+        path.write_bytes(px if bytes(px[:8]) == b"\x89PNG\r\n\x1a\n" else ui.png_bytes(width, height, px))
         return {"path": str(path), "width": width, "height": height, "untrusted": True}
 
     def send_file(self, alias, path):

@@ -157,6 +157,13 @@ Everything below works while KakaoTalk is in the background or on another Space,
   with the full text.
 - Sending up to the 1000-character limit, then editing and deleting that message, works and verifies.
 
+### Screenshots
+
+`CGWindowListCopyWindowInfo` lists the app's windows on every Space with their numbers and bounds. Titles come only
+with the Screen Recording grant, so the chat window is picked by its frame: the window server's bounds sit one
+pixel inside the frame AX reports. `screencapture -x -o -l <number>` then writes the window as a PNG, also while it
+is covered or on another Space (a 380×640 window gave 760×1280 pixels). `screenshot` is built on this.
+
 ### Attachments
 
 The three buttons under the input have no AX actions. Their help texts are `추가 기능`, `이모티콘 ⌘E` and
@@ -248,8 +255,8 @@ Items are pressable by title:
 
 Run against a real room with `agent-kakao` itself, KakaoTalk in the background on another Space: `doctor`, `status`,
 `add`, `rooms`, `read` (which opens the room from the list by itself), `history`, `unread`, `send`, `send --stdin`
-with three lines and an emoji, a message near the length limit, the duplicate block, `edit`, `unsend --everyone` and
-`unsend`. Each send, edit and delete came back `verified: true` from the re-read. `agent-kakao mcp` lists the same
+with three lines and an emoji, a message near the length limit, the duplicate block, `edit`, `unsend --everyone`,
+`unsend` and `screenshot`. Each send, edit and delete came back `verified: true` from the re-read. `agent-kakao mcp` lists the same
 31 tools as on Windows.
 
 Also run: `room <alias> mute` twice (on, then off again) and `room <alias> pin`.

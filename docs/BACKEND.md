@@ -98,6 +98,6 @@ Two attributes, set by `Bridge` before a leave:
 - `unsend_last(everyone=False)` goes through selection mode: ticks only that message, presses `확인`, and presses `삭제` only when the sheet reads exactly as expected; otherwise it backs out with `취소`.
 - Transcripts are built from the message table. Own messages read as sender `(나)`. An incoming sender is the name after the 프로필 button on the first message of their run, carried over to the following nameless messages (and over own messages) until a date line, a gap or another profile row; with none loaded it is `(알 수 없음)`. Photos and emoticons read as `사진`. `수정됨` is not part of the text.
 - `edit_last` and `unsend_last` also raise `bubble_mismatch` when your last message's text is not the expected one; `unsend_last` raises `unsend_unavailable` when `모두에게서 삭제` is missing or disabled.
-- An optional `window_capture(hwnd)` is used by `screenshot` when a backend has it; on macOS it raises `unsupported_on_macos`.
+- An optional `window_capture(hwnd)` is used by `screenshot` when a backend has it. It returns `(width, height, pixels)`, where pixels are raw BGRA or a finished PNG. On macOS the window server captures the window by number (`screencapture -l`), which also works on another Space; without the Screen Recording grant it raises `no_screen_recording`.
 
 Findings about KakaoTalk for Mac that the macOS backend builds on are in [MACOS_NOTES.md](MACOS_NOTES.md).

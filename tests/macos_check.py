@@ -744,8 +744,34 @@ assert chat.pressed == [] and w.unread_rooms(limit=1)["rooms"] == [{"title": "ìƒ
 # --- unsupported, honestly ---
 for call in (lambda: win.open_full(h), lambda: win.send_file(h, "/x"), lambda: win.channel_rooms(),
              lambda: win.leave_channel("ë°©", None), lambda: win.leave_channels(), lambda: win.leave_old_channels(None),
-             lambda: win.newest_photo(h), lambda: win.window_capture(h)):
+             lambda: win.newest_photo(h)):
     assert code(call) == "unsupported_on_macos"
+# A screenshot: the window is picked by its frame among the app's windows, captured by number, and read back as PNG.
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + (760).to_bytes(4, "big") + (1280).to_bytes(4, "big") + b"\x08\x06\x00\x00\x00"
+h.element.pos = (674, 264, 380, 640)
+shots = []
+
+
+def shoot(cmd, **kw):
+    assert cmd[:4] == ["/usr/sbin/screencapture", "-x", "-o", "-l"], cmd
+    shots.append(cmd[4])
+    pathlib.Path(cmd[5]).write_bytes(PNG)
+    return Done()
+
+
+class Done:
+    def __init__(self, out="", err="", rc=0):
+        self.stdout, self.stderr, self.returncode = out.encode(), err.encode(), rc
+
+
+win.run, win.capture_allowed = shoot, lambda: True
+win.windows_of = lambda pid: [(11, (0, 0, 1728, 33)), (42, (675, 265, 378, 638)), (7, (386, 33, 400, 993))]
+assert win.window_capture(h) == (760, 1280, PNG) and shots == ["42"], "the one window whose bounds match the frame"
+win.windows_of = lambda pid: [(42, (675, 265, 378, 638)), (43, (674, 264, 380, 640))]
+assert code(lambda: win.window_capture(h)) == "control_not_found" and shots == ["42"], "two candidates: no capture"
+win.capture_allowed = lambda: False
+assert code(lambda: win.window_capture(h)) == "no_screen_recording" and shots == ["42"]
+win.run, win.capture_allowed, win.windows_of = forbidden, forbidden, forbidden
 assert win.backup is None and win.full_backup is False and win.locked() is False
 # No key, mouse or clipboard code anywhere in the backend.
 SRC = (ROOT / "agent_kakao/backends/macos.py").read_text("utf-8")
