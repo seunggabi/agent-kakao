@@ -5,7 +5,7 @@ A backend drives one KakaoTalk app on one OS. `Bridge` (policy) and `cli.py` rea
 | Platform | Backend | State |
 |---|---|---|
 | `win32` | `backends/windows.py`, class `Win32` | done |
-| `darwin` | `backends/macos.py`, class `MacOS` | in progress ([#5](https://github.com/seunggabi/agent-kakao/issues/5)): reading, sending, editing, deleting, opening a room, chat-list actions and unread rooms; the rest raises `unsupported_on_macos` |
+| `darwin` | `backends/macos.py`, class `MacOS` | reading, sending, editing, deleting, opening and closing a room, chat-list actions, unread rooms and screenshots; the rest raises `unsupported_on_macos` (see "macOS differences" below and [#5](https://github.com/seunggabi/agent-kakao/issues/5)) |
 | anything else | none | `unsupported_platform` |
 
 The backend knows nothing of allowlists, limits, approvals or logs. `tests/modules_check.py` fails when `bridge` or `cli` uses a private member (`win._x`) or a backend imports `bridge` or `cli`.

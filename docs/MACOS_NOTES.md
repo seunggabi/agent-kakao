@@ -14,10 +14,10 @@ This file records structure and roles only. No room names, senders or message te
 | Lock, approval dialog, screen-lock detection | checked, below |
 | Main window, chat list rows, menu bar | checked, below |
 | Chat window: messages, input box, send, edit, delete | checked on a real room, and through the CLI, below |
-| Opening a room, incoming messages, row context menu, media, notifications | **not inspected yet** |
+| Opening a room, incoming messages, the chat-list row menu, screenshots | checked on real rooms, below |
+| Attachments, the photo viewer, the full-text viewer, leaving a room, channels, notifications | **not built**: see "Still to inspect" |
 
-The accessibility items need a person's go-ahead, because reading the chat list shows real room names and previews.
-They are listed under "Still to inspect".
+Inspecting the app shows real room names and previews, so it needs the account owner's go-ahead.
 
 ## App identity
 
@@ -107,14 +107,14 @@ Read with the Accessibility API, no clicks. Names below are what AX reports (`AX
   for open chats. So mute and pin state are readable as text, with no pixels. About one row in fifteen had no
   description at all; read the cell's children instead of trusting the row.
 - A row has no actions. Its `AXSelected` is settable, and so is the table's `AXSelectedRows`. The cell offers only
-  `AXShowMenu`; `AXPress` on it fails with `kAXErrorAttributeUnsupported`. So AX can select a room but not open it:
-  opening takes Return on the selected row or a double click. Whether Return opens it is unverified.
+  `AXShowMenu`; `AXPress` on it fails with `kAXErrorAttributeUnsupported`. A room is opened from the row's menu: see
+  "Chat list row menu, and opening a room".
 - Most main-window buttons (`friends`, `chatrooms`, `more`, `알림`, `설정`, `채팅방 추가`, `검색`) expose **no** AX
   actions. They are custom views that only take mouse clicks. Use the `창` menu items instead where one exists.
 - A second scroll area holds an `AXList`. It is probably the filter chips; unconfirmed.
-- Calling show-menu on a cell did not return within 5 s, and the app answered no AX calls for a few seconds after.
-  Whether a menu opened is unverified. Expect `AXShowMenu` to block while a menu is open: call it with a short
-  messaging timeout and read the menu from a second call.
+- `AXShowMenu` on a cell returns at once when it is called from another process's AX client in the background. One
+  early try, with KakaoTalk in front, did not return within 5 s and the app answered nothing for a few seconds:
+  a menu that is being tracked on screen blocks. Keep a messaging timeout on every call.
 - On screen the list has filter chips (`전체`, `안읽음 N`, the person's own folders, an add button). Their AX roles
   are not confirmed yet.
 
