@@ -1,0 +1,290 @@
+# macOS notes
+
+Findings for the macOS backend (issue #5), so later work does not redo them. Checked on KakaoTalk for Mac 26.10.0,
+macOS 27.2 (Apple silicon), Python 3.15.
+
+This file records structure and roles only. No room names, senders or message text belong here.
+
+## Status
+
+| area | state |
+|---|---|
+| App identity, signature, sandbox | checked, below |
+| Dependency choice | decided: `ctypes`, below |
+| Lock, approval dialog, screen-lock detection | checked, below |
+| Main window, chat list rows, menu bar | checked, below |
+| Chat window: messages, input box, send, edit, delete | checked on a real room, and through the CLI, below |
+| Opening a room, incoming messages, the chat-list row menu, screenshots | checked on real rooms, below |
+| Attachments, the photo viewer, the full-text viewer, leaving a room, channels, notifications | **not built**: see "Still to inspect" |
+
+Inspecting the app shows real room names and previews, so it needs the account owner's go-ahead.
+
+## App identity
+
+- Bundle id: `com.kakao.KakaoTalkMac`. Path: `/Applications/KakaoTalk.app`. Universal binary (x86_64, arm64).
+- Version: `CFBundleShortVersionString` in `Contents/Info.plist` (`26.10.0`).
+- Distributed through the Mac App Store. `Contents/_MASReceipt` exists and `spctl -a -vv` reports
+  `source=Mac App Store`.
+- Signature (`codesign -dv --verbose=4`):
+  - `Identifier=com.kakao.KakaoTalkMac`
+  - `TeamIdentifier=L75WVXX68A`
+  - `Authority=Apple Mac OS Application Signing`, then Apple Worldwide Developer Relations, then Apple Root CA.
+
+  The issue expected the authority to name Kakao Corp. It does not: App Store builds are re-signed by Apple, so the
+  authority chain is Apple's. `doctor` should check the bundle identifier, the team identifier `L75WVXX68A` and that
+  `spctl` accepts the app, not an authority string. A build downloaded outside the App Store, if one exists, would
+  carry a `Developer ID Application: ...` authority; that case is unverified.
+
+## Sandbox
+
+The app is sandboxed (`com.apple.security.app-sandbox`), with a container at
+`~/Library/Containers/com.kakao.KakaoTalkMac`. Relevant entitlements:
+
+- `files.downloads.read-write`: the app can write to `~/Downloads` without asking. Received files most likely land
+  there. Confirm with one real download before `files` and `photo` rely on it.
+- `files.user-selected.read-write` and `files.bookmarks.app-scope`: any other save folder goes through a picker.
+- `application-groups`: a shared group container exists. Do not read it or the app container. They hold the local
+  database, which is out of scope (see [Responsible use](../README.md#responsible-use)).
+
+## Dependency choice: ctypes, no new dependency
+
+Both options work. The backend starts on `ctypes` so the package stays stdlib-only.
+
+- `ctypes` against `ApplicationServices` and `CoreFoundation` was proven on Finder: `AXIsProcessTrusted`,
+  `AXUIElementCreateApplication`, `AXUIElementCopyAttributeValue`, CFString create and read, CFArray iteration and
+  `CFRelease` all work.
+  - Set `argtypes` and `restype` on every function. The default `int` return truncates pointers on arm64.
+  - `kAXErrorNoValue` (-25212) is a normal answer for a missing attribute, not a failure.
+  - Every `Copy` or `Create` result must be released.
+- AXValue structs (point, size, rect, range) convert in `ctypes` too. The wrapper is `agent_kakao/backends/ax.py`,
+  tested by `tests/ax_check.py` without needing the Accessibility grant.
+- `pyobjc-framework-ApplicationServices` and `pyobjc-framework-Quartz` 13.1 install from universal2 wheels on Python
+  3.11, 3.14 and 3.15, with no source build. They add four packages and about 9 MB. Keep this as a fallback
+  (`agent-kakao[macos]`) if AXValue structs or CoreGraphics events become painful in `ctypes`.
+
+## Platform helpers
+
+- **Lock**: `fcntl.flock(LOCK_EX | LOCK_NB)` on `ui.lock`. Checked across two processes: the second gets `busy` while
+  the first holds it and acquires it after release.
+- **Approval dialog**: `osascript` with `display dialog`, default button No, `giving up after 120`. The text goes in
+  as an `argv` item, never into the script source, because it comes from chats. Giving up, an error or a timeout all
+  mean not approved.
+- **Screen lock**: `CGSessionCopyCurrentDictionary()` from CoreGraphics returns the session dictionary through
+  `ctypes`. The key `CGSSessionScreenIsLocked` is absent while unlocked. Its presence while locked, and whether AX
+  still answers then, are unverified.
+- **Permissions**: `AXIsProcessTrusted()` reports the Accessibility grant of the process that hosts Python (the
+  terminal, or the MCP client). Screen Recording is a separate grant, needed only for `screenshot` and `photo`.
+
+## Accessibility tree
+
+Read with the Accessibility API, no clicks. Names below are what AX reports (`AXIdentifier`, `AXDescription`,
+`AXValue`); identifiers of the form `_NS:123` are generated by AppKit and change between builds, so never match on them.
+
+### App and windows
+
+- The app's localized name is `카카오톡`; the process is `KakaoTalk`. Find it by bundle id, not by name.
+- The main window has `AXIdentifier = "Main Window"`. Its title is `로그인` when signed out and `카카오톡` when
+  signed in, so a signed-out app can be told apart without reading anything else.
+- **Spaces.** While KakaoTalk sits on another Space (for example, the person works in a full-screen app), the app
+  element's `AXWindows` and `AXChildren` list no windows at all. `AXMainWindow` and `AXFocusedWindow` still return
+  the window, and everything inside it reads normally. So a window that is neither main nor focused cannot be found
+  from another Space through public AX calls. The `창` menu has one item per open window; pressing one makes that
+  window the focused one, which is the way to reach it.
+- Closing the main window leaves the app running with no window. `창` → `채팅` (AXPress on the menu item) brings the
+  main window back on the chat tab without activating the app.
+
+### Main window, signed in
+
+- Sidebar buttons carry stable identifiers: `friends`, `chatrooms`, `more`. The total unread count is a static text
+  next to `chatrooms`. Further buttons are named `알림`, `설정`, `채팅방 추가`, `검색`.
+- The chat list is `AXScrollArea` → `AXTable` → `AXRow` → one `AXCell`. A cell holds, in order:
+  1. a button named `프로필`
+  2. a static text with the room title (your own chat reads `나와의 채팅, <your name>`)
+  3. a static text with the time or date, then flags: `, 핀 설정됨`
+  4. a scroll area with one read-only text field: the last-message preview (a file shows as `파일: <name>`,
+     the same wording as on Windows)
+- The row's description joins these: `<title> [<N>명] <time>[, 알림 끄기][, 핀 설정됨]`, with `오픈채팅, ` in front
+  for open chats. So mute and pin state are readable as text, with no pixels. About one row in fifteen had no
+  description at all; read the cell's children instead of trusting the row.
+- A row has no actions. Its `AXSelected` is settable, and so is the table's `AXSelectedRows`. The cell offers only
+  `AXShowMenu`; `AXPress` on it fails with `kAXErrorAttributeUnsupported`. A room is opened from the row's menu: see
+  "Chat list row menu, and opening a room".
+- Most main-window buttons (`friends`, `chatrooms`, `more`, `알림`, `설정`, `채팅방 추가`, `검색`) expose **no** AX
+  actions. They are custom views that only take mouse clicks. Use the `창` menu items instead where one exists.
+- A second scroll area holds an `AXList`. It is probably the filter chips; unconfirmed.
+- `AXShowMenu` on a cell returns at once when it is called from another process's AX client in the background. One
+  early try, with KakaoTalk in front, did not return within 5 s and the app answered nothing for a few seconds:
+  a menu that is being tracked on screen blocks. Keep a messaging timeout on every call.
+- On screen the list has filter chips (`전체`, `안읽음 N`, the person's own folders, an add button). Their AX roles
+  are not confirmed yet.
+
+### Chat window
+
+Everything below works while KakaoTalk is in the background or on another Space, with no clipboard, key or mouse.
+
+- The window title is the room title. Its close button is the standard `AXCloseButton` (press).
+- Header: buttons described `프로필`, `검색`, `보이스톡`, `페이스톡`, `메뉴` (none has an AX action), a static text with the
+  title, and a button whose description is the member count.
+- Messages: `AXScrollArea` → `AXTable` → `AXRow` → `AXCell`. A cell is one of:
+  - **date line**: one button whose description is `2026년 6월 19일 금요일`, the format `parse()` already reads
+  - **gap**: one button described `지난 대화 보기` with a press action. It marks history that is not loaded
+  - **message**: an `AXTextArea` whose value is the full body (line breaks kept), then optional static texts:
+    `수정됨` after an edit, and the time, `오전 9:03` or `오전 9:03, 안읽음 1`. Messages in the same minute share one
+    time; only the last carries it. The cell and the text area offer `AXShowMenu`
+  - **deleted message**: a text area with the placeholder body and no time
+  - an empty cell closes the table
+- A gap older than what the server keeps cannot be loaded. Pressing its button opens an `AXPopover` in that cell
+  whose first text is `대화를 불러올 수 없습니다.`, with a button `톡클라우드 알아보기` that must not be pressed. `AXCancel`
+  on the popover closes it. `read_all` presses a gap, and stops at the first one that answers this way.
+- **Whose message.** Measured in a 380 px wide window: an incoming text area always starts 60 px from the window's
+  left edge, and an own text area always ends 18 px from its right edge. So a message is own when its right gap is
+  smaller than its left gap. The bubble's midpoint is a weaker test, and the time text can sit on either side.
+- **Sender.** The first message of a sender's run is `프로필` button, static text with the name, text area. The
+  messages that follow have no name and belong to the same sender. Own messages never have the button.
+- A photo or an emoticon is an `AXImage` where the text area would be.
+- The table holds the loaded rows, including those scrolled out of view, not only the visible ones.
+- The text area's `AXDescription` and `AXIdentifier` often fail with `kAXErrorFailure` (-25200), and retrying does
+  not help. Read `AXValue` and treat that error as "no value" on optional attributes.
+- So `read_raw` needs no clipboard on macOS: walk the rows and build the lines `parse()` expects.
+
+### Long messages
+
+- A message over about 500 characters shows 500 of them and ends with ` …` (U+2026). The cell then also holds a
+  button with no title, no description and **no AX action**: the "view all" strip. The backend turns the ellipsis
+  into the three dots Windows' copy leaves, so `Bridge` treats both alike.
+- The full text of someone else's long message is therefore out of reach through AX: the strip only takes a click.
+  `full` raises `unsupported_on_macos` when the last message is cut. For an own message, edit mode fills the input
+  with the full text.
+- Sending up to the 1000-character limit, then editing and deleting that message, works and verifies.
+
+### Screenshots
+
+`CGWindowListCopyWindowInfo` lists the app's windows on every Space with their numbers and bounds. Titles come only
+with the Screen Recording grant, so the chat window is picked by its frame: the window server's bounds sit one
+pixel inside the frame AX reports. `screencapture -x -o -l <number>` then writes the window as a PNG, also while it
+is covered or on another Space (a 380×640 window gave 760×1280 pixels). `screenshot` is built on this.
+
+### Attachments
+
+The three buttons under the input have no AX actions. Their help texts are `추가 기능`, `이모티콘 ⌘E` and
+`파일전송 ⌘O`. So attaching a file needs a key event (⌘O) and then the system open panel, or the pasteboard and a
+paste. One try: with a file on the pasteboard and the room's input focused, a ⌘V key event posted to the process
+while KakaoTalk was in the background pasted nothing. Pressing `편집` → `붙여넣기` through AX instead is untried.
+Nothing is built: `send-file` raises `unsupported_on_macos`.
+
+### Sending
+
+- The input is an `AXTextArea` inside its own scroll area, with a settable `AXValue`. An empty value means no draft.
+- Setting `AXValue` enables the button titled `전송`, a moment later and not at once: wait for it to turn enabled
+  instead of looking once. Pressing it sends. Line breaks and emoji in the value arrive as they are.
+- **`AXPress` on `전송` returned `kAXErrorFailure` and the message was sent anyway.** The same happened on the `수정`
+  button. An error after the press says nothing about delivery: never retry on it, and decide by re-reading the
+  table. Checked: the new row appeared within 0.25 s and the input was empty again.
+
+### Message context menu
+
+- `AXShowMenu` on a message's text area returns at once and adds an `AXMenu` as a child of that text area.
+  `AXCancel` on that menu closes it. A menu search must skip the menu bar, whose menus are always in the tree.
+- Items on your own message, by title: `찾아보기: …`, `… 번역`, `오려두기`, `복사하기`, `붙여넣기`, `공유…`, `대화 캡처`,
+  `모두에게서 삭제`, `나에게서만 삭제`, `수정`, `답장`, `리액션`, `공유`, `공지`, plus the person's own shortcuts. Match the
+  exact title; two items are both called `공유`-something.
+- **Edit**: pressing `수정` fills the input with the original text, shows a static text `메시지 수정`, and swaps `전송`
+  for a button titled `수정`. Two more things appear, and both matter when telling what is what: a button with an
+  empty title whose **description** is `닫기`, and a second, read-only text area straight under the window that
+  previews the original. The input is the text area inside a scroll area. Setting the new value and pressing `수정`
+  changes the message; the row gains `수정됨`. Check that the input holds the expected original before typing.
+  `닫기` backs out and empties the input.
+- **Delete for everyone**: `모두에게서 삭제` deleted the message **at once, with no confirmation**, for both sides. So
+  every check (the target is the last message, it is ours, its text matches) must pass before the item is pressed.
+  Nothing can stop it afterwards. The row stays, as a placeholder with no time.
+- **Delete for me**: `나에게서만 삭제` starts a selection mode instead:
+  1. The window shows `삭제할 메시지를 선택하세요.`, every message cell gains an `AXCheckBox` (value 0 or 1, press to
+     tick), the input and `전송` go away, and buttons `확인` (disabled) and `취소` appear. Nothing is ticked.
+  2. Ticking one box changes the text to `선택된 메시지 1개` and enables `확인`.
+  3. `확인` opens an `AXSheet` that is a child of the chat window itself, with the texts `나에게서만 삭제` and
+     `현재 사용중인 기기에서만 삭제됩니다.` and the buttons `취소` and `삭제`. While it is up, `AXFocusedWindow` returns
+     the sheet and `AXMainWindow` the chat window.
+  4. `삭제` removes the row and the window returns to normal. Its press also returned `kAXErrorFailure`.
+
+  Check after step 2 that exactly one box is ticked and that it is the target's. Check both sheet texts before
+  step 4. `취소` backs out at either point. Selection mode rebuilds the rows, so the target's element is a new one:
+  find it again as the last row with the same text.
+
+### Chat list row menu, and opening a room
+
+`AXShowMenu` on a row's cell adds an `AXMenu` under that cell. Items, by title: `채팅방 열기`, `보이스톡`, `페이스톡`,
+`채팅방 이름 설정`, `채팅방 상단 고정`, `즐겨찾기`, `알림`, `읽음 처리` (disabled when nothing is unread), `새폴더 만들기`,
+`조용한 채팅방으로 보관`, `채팅방 나가기`.
+
+- **The menu only opens under two conditions.** The row must be inside the list's viewport: scroll by setting the
+  `AXValue` of the list's `AXScrollBar`, then fetch the row again, because cells are reused. And `창` → `채팅` must
+  have been pressed just before: without it `AXShowMenu` returned success and opened nothing, most often after an
+  attempt on an off-screen row. Opening a menu changes nothing, so one retry after pressing `창` → `채팅` again is
+  safe.
+- **Opening a room needs no key event**: press `채팅방 열기`. The room window becomes `AXFocusedWindow`, also in the
+  background. When the room is already open, the same item focuses it, which is how a window that lost focus on
+  another Space is reached again.
+- Return on a selected row opens the room too (one key event posted to the process, with focus on the table).
+  The menu item is preferred: it needs no event and cannot land anywhere else.
+- A room window stays reachable for as long as nothing else in KakaoTalk takes focus (watched for 7 s).
+- **State is a check mark.** `채팅방 상단 고정` and `알림` carry `AXMenuItemMarkChar = ✓` when the room is pinned or its
+  notifications are on. The titles are the same in both directions. The row's flag text (`알림 끄기`, `핀 설정됨`)
+  says the same and needs no menu.
+- **`알림` toggles** at once, both ways. Pressed twice, the room ends where it started.
+- **`채팅방 상단 고정` pins, and cannot unpin through AX.** Pressing it on an unpinned room pins the room and moves its
+  row to the top of the list, so the row's old element goes stale: look the row up again by title before reading
+  the result. On a pinned room the item gains a submenu (`최상단으로`, `한 칸 위로`, `한 칸 아래로`), and then neither
+  `AXPress` nor `AXPick` on it unpins; the menu just stays open. Unpinning is refused and left to the person.
+- `읽음 처리` is disabled when nothing is unread. Not pressed yet: `읽음 처리` on an unread room, `조용한 채팅방으로 보관`
+  and `채팅방 나가기`.
+- **Reading the whole list is slow**: about 40 ms a row, 6 s for 157 rows, because off-screen cells are built on
+  demand. Scan once to prove a title unique, then read only that row again.
+
+Row texts, beyond the title: the member count (`22명`) for groups, the time or date with flags, and after the
+preview an unread text of the form `안읽음 23` (sometimes with a further flag after a comma).
+
+### Menu bar
+
+Items are pressable by title:
+
+- `카카오톡`: `환경설정...`, `잠금모드`, `로그아웃`, `KakaoTalk 종료`
+- `편집`: the standard items, plus `찾기`
+- `창`: `창 닫기`, `모든 채팅창 닫기`, `친구`, `채팅`, `더보기`, then one item per open window
+
+`창 닫기` gives `close_window` a way that needs no key event, and `채팅` switches the main window to the chat list.
+
+## Checked through the CLI
+
+Run against a real room with `agent-kakao` itself, KakaoTalk in the background on another Space: `doctor`, `status`,
+`add`, `rooms`, `read` (which opens the room from the list by itself), `history`, `unread`, `send`, `send --stdin`
+with three lines and an emoji, a message near the length limit, the duplicate block, `edit`, `unsend --everyone`,
+`unsend` and `screenshot`. Each send, edit and delete came back `verified: true` from the re-read. `agent-kakao mcp` lists the same
+31 tools as on Windows.
+
+Also run: `room <alias> mute` twice (on, then off again) and `room <alias> pin`.
+
+`read` on a group room with other people's messages: of 40 messages, 20 read as own and 20 under two contact names,
+none as the unknown sender, five as `사진`. And on your own chat: its window is titled with your own name, not
+`나와의 채팅`, so add it under your name; the row in the list reads `나와의 채팅, <name>` and matches either way.
+
+Not run on a real room: `room` with read or hide, `ask`, `wait` and `watch` (they need someone to answer), the queue
+while the screen is locked, and `schedule`. `leave` raises `unsupported_on_macos`: `채팅방 나가기` has never been pressed,
+and this app's `모두에게서 삭제` acts with no confirmation, so nothing may assume that leaving asks first.
+
+## Still to inspect
+
+In 나와의 채팅 only. Ask before sending anything.
+
+`python -m agent_kakao.backends.macos_probe` prints the tree of every KakaoTalk window with all text replaced by
+shapes (`[text len=12 lines=1]`), so its output can be shared. It never clicks, types or touches the clipboard.
+With `--menus` it also prints menu-bar titles as they are; read that output before sharing it.
+
+- [ ] The context-menu items of an incoming message.
+- [ ] A gap that can still be loaded: do rows appear in place after the press?
+- [ ] The row menu items listed above as not pressed.
+- [ ] The filter chips above the chat list.
+- [ ] The photo viewer, and what a received file looks like in a row.
+- [ ] Whether KakaoTalk posts macOS notifications.
+- [ ] `CGSSessionScreenIsLocked` while locked, and AX while locked.
+- [ ] Keyboard shortcuts (search, close window).
+- [ ] Where a received file is saved.

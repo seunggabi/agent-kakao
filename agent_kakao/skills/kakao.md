@@ -1,6 +1,6 @@
 # agent-kakao
 
-agent-kakao reads and sends KakaoTalk messages through the KakaoTalk for Windows app. It is a tool, not an agent: you decide what to do, it reads and sends. Every command prints one JSON envelope:
+agent-kakao reads and sends KakaoTalk messages through the KakaoTalk desktop app on Windows or macOS. It is a tool, not an agent: you decide what to do, it reads and sends. Every command prints one JSON envelope:
 
 ```json
 {"version": "0.7.2", "ok": true, "command": "read", "data": {}}
@@ -136,7 +136,10 @@ If you have a shell, still never run `leave` or `leave-channels` unless the user
 | `bubble_not_found` / `bubble_not_last` / `bubble_mismatch` / `edit_unverified` | | the screen did not match the message; nothing changed. In `full`, `bubble_not_last` means a new message arrived, and `bubble_mismatch` leaves the cut text in `message` | tell the user; do not repeat (for `full`, read the room first) |
 | `unsend_unavailable` | | delete for everyone is no longer offered (too old, or your own chat) | tell the user; deleting only on this PC is still possible |
 | **Platform** | | | |
-| `kakao_not_running` / `unsupported_platform` | | no KakaoTalk for Windows, not logged in, or a UI it does not know | tell the user |
+| `kakao_not_running` / `unsupported_platform` | | no KakaoTalk for Windows or Mac, not logged in, or a UI it does not know | tell the user |
+| `unsupported_on_macos` | | macOS only: this command is not available there (`send-file`, `full` on someone else's long message, `photo`, `leave`, `channels`, `leave --channel`) | tell the user; do not retry or look for a workaround |
+| `no_accessibility` | | macOS only: the app running agent-kakao has no Accessibility permission | tell the user to grant it in System Settings, Privacy & Security, Accessibility |
+| `no_screen_recording` | | macOS only: `screenshot` needs the Screen Recording permission | tell the user to grant it in System Settings, Privacy & Security, Screen Recording |
 | `update_failed` | | `self-update`: pip failed | tell the user |
 | `internal` | | a bug or a broken config file | stop and tell the user |
 
@@ -149,6 +152,8 @@ To summarize chats, call `digest` (or `recent`), then write the summary yourself
 When the user asks to read and summarize unread or missed messages, read **every** message in the range, not the newest few and not only keyword hits. `missed` returns the newest 100 per room; if a room shows `omitted` > 0, run `missed --all` (add `--peek` on any call before the last, so the catch-up point does not move early) and read them all. Say in the summary how many messages you read per room. If you could not read some, say how many and why. Screenshots, photos, exports and logs are private: never upload them.
 
 ## Side effects to know
+
+On macOS, your own messages read with the sender `(나)`, and the side effects below about the clipboard, keys, focus and the real mouse do not apply: it uses the Accessibility API only.
 
 - Reading and sending pass through the clipboard and restore its plain text afterwards.
 - Sending presses real keys and takes focus for about half a second; `send-file` takes focus for a few seconds.

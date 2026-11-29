@@ -1,5 +1,4 @@
-"""The policy layer agents call: allowlist, send limits, approvals, logs and state, on top of Win32."""
-import ctypes
+"""The policy layer agents call: allowlist, send limits, approvals, logs and state, on top of a platform backend."""
 import json
 import os
 import pathlib
@@ -8,7 +7,8 @@ import sys
 import time
 from .errors import KakaoError
 from .messages import URL_RE, new_since, overview, parse, same_text, search_messages, truncated, when
-from .win32 import Win32, approve_dialog
+from . import backends
+from .backends import approve_dialog
 
 
 HOME = pathlib.Path(os.environ.get("AGENT_KAKAO_HOME") or pathlib.Path.home() / ".agent-kakao")
@@ -49,6 +49,7 @@ KINDS = {
 def documents_dir():
     """The Documents folder, following a OneDrive redirect."""
     if sys.platform == "win32":
+        import ctypes
         buf = ctypes.create_unicode_buffer(260)
         if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:
             return pathlib.Path(buf.value)
@@ -68,7 +69,24 @@ class Bridge:
     def lock(self):
         """One KakaoTalk action at a time across CLI and MCP processes: they share the clipboard, focus and mouse."""
         import contextlib
-        import msvcrt
+        if sys.platform == "win32":
+            import msvcrt
+
+            def try_lock(f):
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+
+            def unlock(f):
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            def try_lock(f):
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            def unlock(f):
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
         @contextlib.contextmanager
         def held():
@@ -84,8 +102,7 @@ class Bridge:
                 deadline = self.now() + 60
                 while True:
                     try:
-                        f.seek(0)
-                        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                        try_lock(f)
                         break
                     except OSError:
                         if self.now() > deadline:
@@ -96,17 +113,14 @@ class Bridge:
                     yield
                 finally:
                     self._lock_depth = 0
-                    f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                    unlock(f)
         return held()
 
     @property
     def win(self):
         """Created on first use, so config and skills commands run on any OS."""
         if self._win is None:
-            if sys.platform != "win32":
-                raise KakaoError("unsupported_platform", "KakaoTalk for Windows only")
-            self._win = Win32()
+            self._win = backends.pick()
         return self._win
 
     def config(self):
@@ -143,6 +157,15 @@ class Bridge:
         open_titles = set(self.win.chat_windows())
         return [{"alias": a, "title": r["title"], "open": r["title"] in open_titles, "send": bool(self.var(r, "send"))}
                 for a, r in self.config().get("rooms", {}).items()]
+
+    def _me(self, alias, state=None):
+        """Our sender name in this room. A backend that names our own messages with a fixed token (own_sender, read
+        from its class so a stand-in is never asked) gives it; otherwise it is what the first verified send taught."""
+        if self._win is not None:
+            own = getattr(type(self._win), "own_sender", None)
+        else:
+            own = backends.own_sender()  # no backend yet (a fresh process running wait or missed): ask the platform
+        return own or (state or self.state())["rooms"].get(alias, {}).get("me")
 
     def _log(self, alias):
         return self.data / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".jsonl")
@@ -225,7 +248,7 @@ class Bridge:
         self.sync(alias)
         saved = self.saved(alias)
         wait = self.var(room, "reply_wait_s")
-        if wait and saved and saved[-1]["sender"] == room_state.get("me") and now - room_state.get("last_sent", 0) < wait:
+        if wait and saved and saved[-1]["sender"] == self._me(alias, state) and now - room_state.get("last_sent", 0) < wait:
             raise KakaoError("awaiting_reply", "still waiting for a reply to the last message")
         self.win.check_input(self.hwnd(room))
         return state, now
@@ -264,7 +287,7 @@ class Bridge:
         result = op["result"]
         if result.get("sent") in ("unknown", "pending"):
             self.sync(op["room"])
-            me = self.state()["rooms"].get(op["room"], {}).get("me")
+            me = self._me(op["room"])
             if not me:
                 return {"op_id": op_id, "room": op["room"], **result, "checked_again": False,
                         "note": "cannot tell my messages apart yet in this room; check KakaoTalk"}
@@ -303,7 +326,7 @@ class Bridge:
                     "last_speaker": last[-1]["sender"] if last else None, "last_messages": last, "untrusted": True,
                     "approve": bool(self.var(room, "approve"))}
         if op_id:
-            me = state["rooms"].get(alias, {}).get("me")
+            me = self._me(alias, state)
             mine = sum(1 for m in (self.current or []) if me and m["sender"] == me and same_text(m["text"], text))
             state.setdefault("ops", {})[op_id] = {"room": alias, "asked": asked, "text": text, "at": now,
                                                   "mine_before": mine if me else None, "result": {"sent": "pending"}}
@@ -323,7 +346,7 @@ class Bridge:
         # Kept even when the send cannot be confirmed: a resend of an unconfirmed text is exactly the duplicate to stop.
         room_state["recent"] = [[at, t] for at, t in room_state.get("recent", []) if self.now() - at < 600] + [[self.now(), text]]
         self._save_state(state)
-        me = room_state.get("me")
+        me = self._me(alias, state)
         for _ in range(5):
             self.sleep(0.4)
             try:
@@ -344,7 +367,7 @@ class Bridge:
 
     def wait_reply(self, alias, timeout=None):
         """Poll until someone other than us writes. Each poll uses the clipboard, so poll only while waiting."""
-        me = self.state()["rooms"].get(alias, {}).get("me")
+        me = self._me(alias)
         room = self.room(alias)
         deadline = self.now() + (timeout or self.var(room, "reply_wait_s") or 60)
         start = self.saved(alias)
@@ -377,7 +400,7 @@ class Bridge:
         if not self.config().get("send_enabled") or not self.var(room, "send"):
             raise KakaoError("send_disabled", "editing and deleting need the same switches as sending")
         self.sync(alias)
-        me = self.state()["rooms"].get(alias, {}).get("me")
+        me = self._me(alias)
         current = self.current
         if not me:
             raise KakaoError("not_own_message", "send one message to this room with agent-kakao first, so it knows your name")
@@ -440,7 +463,7 @@ class Bridge:
                 raise KakaoError("not_approved")
             if self._last_own(alias, room) != last:
                 raise KakaoError("not_agent_message", "the chat changed while waiting for approval; nothing deleted")
-        mine = self.state()["rooms"][alias]["me"]
+        mine = self._me(alias)
 
         def copies():
             return sum(1 for m in self.current if m["sender"] == mine and m["text"] == last["text"])
@@ -539,7 +562,7 @@ class Bridge:
                 errors[a] = e.code
         for name, messages in self._logs(alias):
             room_state = state["rooms"].get(name, {})
-            me = room_state.get("me")
+            me = self._me(name, state)
             start = max((i for i, m in enumerate(messages) if me and m["sender"] == me), default=-1)
             mark = room_state.get("caught_up")
             if isinstance(mark, dict):
@@ -660,7 +683,7 @@ class Bridge:
                     errors[alias] = e.code
                     continue
                 fresh, seen[alias] = new_since(seen[alias], self.current), list(self.current)
-                me = self.state()["rooms"].get(alias, {}).get("me")
+                me = self._me(alias)
                 for m in fresh:
                     if m["sender"] == me:
                         continue
@@ -696,11 +719,14 @@ class Bridge:
         The file holds private chat content; it stays in the data folder."""
         from . import ui
         room = self.room(alias)
-        width, height, px = ui.window_capture(self.hwnd(room))
+        hwnd = self.hwnd(room)
+        capture = getattr(self.win, "window_capture", None) or ui.window_capture  # a backend may capture itself
+        width, height, px = capture(hwnd)
         folder = self.data / "screens"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
-        path.write_bytes(ui.png_bytes(width, height, px))
+        # A backend hands back raw BGRA pixels (Windows) or a finished PNG (macOS).
+        path.write_bytes(px if bytes(px[:8]) == b"\x89PNG\r\n\x1a\n" else ui.png_bytes(width, height, px))
         return {"path": str(path), "width": width, "height": height, "untrusted": True}
 
     def send_file(self, alias, path):
@@ -724,7 +750,7 @@ class Bridge:
         room_state["last_sent_msg"] = None  # edit and unsend are for text this tool sent
         self._save_state(state)
         shown = re.compile(r"^(사진( \d+장)?|동영상)$") if kind_of(path) in ("image", "video") else None
-        me = room_state.get("me")
+        me = self._me(alias, state)
         for _ in range(15):
             self.sleep(0.6)
             try:
@@ -853,7 +879,7 @@ class Bridge:
             signature = self.var(self.room(event["room"]), "signature")
             if (signature and text.rstrip().endswith(signature)) or text in sent_texts:
                 return  # our own reply, seen before our name in that room is known
-            me = self.state()["rooms"].get(event["room"], {}).get("me")
+            me = self._me(event["room"])
             mentioned = any(f"@{n}" in text for n in names + ([me] if me else []))
             hit = [k for k in rule.get("keywords", []) if k and k.casefold() in text.casefold()]
             if not (hit or (rule.get("mention") and mentioned) or rule.get("all")):

@@ -1,6 +1,6 @@
 # agent-kakao
 
-AI 에이전트가 윈도우 PC 카카오톡으로 허용한 방을 읽고, 보내고, 정리하게 하는 CLI·MCP 서버입니다. Claude Code, Codex, Cursor 같은 에이전트나 셸에서 씁니다. 이 문서는 0.7.1 기준입니다.
+AI 에이전트가 윈도우 PC나 맥(macOS)의 카카오톡으로 허용한 방을 읽고, 보내고, 정리하게 하는 CLI·MCP 서버입니다. Claude Code, Codex, Cursor 같은 에이전트나 셸에서 씁니다. 이 문서는 0.7.1 기준입니다.
 
 > **비공식 도구입니다.** 카카오가 만들거나 보증한 도구가 아닙니다. 카카오톡 자동화는 약관 위반으로 보여 계정이 제한될 수 있습니다. 본인 계정에서, 사람 속도로, 본인 책임하에 씁니다. 먼저 [책임 있는 사용](#책임-있는-사용)을 읽어 주세요.
 
@@ -58,7 +58,9 @@ agent-kakao read family -n 20
 
 ## 설치
 
-준비물은 윈도우 10·11, 로그인한 PC 카카오톡, Python 3.11 이상입니다. 표준 라이브러리만 씁니다.
+준비물은 로그인한 카카오톡과 Python 3.11 이상입니다. 윈도우 10·11에서는 PC 카카오톡, macOS에서는 Mac App Store의 카카오톡(26.10.0으로 시험)을 씁니다. 표준 라이브러리만 씁니다.
+
+### 윈도우
 
 PowerShell 한 줄로 설치합니다. pipx가 있으면 pipx로, 없으면 pip로 설치하고, Python `Scripts` 폴더를 사용자 PATH에 넣은 뒤 `doctor`를 실행합니다.
 
@@ -99,6 +101,23 @@ agent-kakao doctor
 ```powershell
 python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
 ```
+
+### macOS
+
+[install.sh](install.sh)를 내려받아 내용을 읽어 본 뒤 실행합니다. pipx가 있으면 pipx로, 없으면 `pip install --user`로 설치하고 `doctor`를 실행합니다. 위의 `pip`나 `pipx` 명령으로 직접 설치해도 됩니다.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.sh
+sh install.sh
+```
+
+명령을 실행하는 앱(터미널, iTerm, 또는 Claude Code·Claude Desktop 같은 MCP 클라이언트)에 손쉬운 사용(Accessibility) 권한이 필요합니다. 시스템 설정, 개인정보 보호 및 보안, 손쉬운 사용에서 그 앱을 켜고 앱을 다시 시작합니다. 그다음 확인합니다.
+
+```bash
+agent-kakao doctor        # 권한을 주기 전에는 accessibility 점검이 실패합니다
+```
+
+`pip install --user`로 설치하면 `~/Library/Python/3.x/bin`이 PATH에 없을 수 있습니다. pipx는 이 문제가 없습니다.
 
 업데이트는 `self-update`로 합니다. GitHub에서 pip로 다시 설치하고, 결과에 이전 버전과 새 버전이 나옵니다.
 
@@ -643,7 +662,11 @@ agent-kakao는 사람이 하듯 데스크톱 앱을 조작합니다. 안에 모�
 - **메뉴.** 수정, 삭제, 읽음 처리, 알림, 고정, 숨김, 나가기는 카톡 우클릭 메뉴에만 있고, 이 메뉴는 접근성 트리에 나오지 않습니다. 그래서 말풍선이나 대화 목록 행과 메뉴 항목을 픽셀로 찾습니다. 항목 묶음 모양으로 메뉴를 알아보고, 메뉴가 움직이지 않을 때까지 기다린 뒤 실제 마우스를 누릅니다. 무엇이든 바꾸기 전에 방을 정확한 제목(이름 바꾸기 창이나 창 제목)으로 확인합니다. 알아보지 못한 화면이면 누르지 않고 멈춥니다.
 - **사진과 파일.** `screenshot`은 PrintWindow로 창을 찍습니다. `photo`는 카톡 사진 보기 창을 열어 찍습니다. 받은 파일은 카톡 받은 파일 폴더에서 읽습니다.
 
-### 마우스와 포커스
+### macOS
+
+macOS에서는 접근성(Accessibility) API만 씁니다. 클립보드, 키·마우스 입력, 창 활성화를 쓰지 않으므로 카톡이 백그라운드나 다른 Space에 있어도 동작합니다. 방은 창 제목이나 대화 목록에서 찾고, 닫힌 방은 대화 목록 행의 메뉴로 엽니다. 메시지는 메시지 표에서 읽고, 입력창에 글을 넣어 전송 버튼으로 보냅니다. 윈도우처럼 보낸 뒤 방을 다시 읽어 확인합니다. 내 메시지는 보낸 사람이 `(나)`로, 받은 메시지는 채팅에 표시된 이름으로 읽힙니다. 확인한 내용은 [docs/MACOS_NOTES.md](docs/MACOS_NOTES.md)에 있습니다.
+
+### 마우스와 포커스 (윈도우)
 
 여러 명령이 동시에 실행돼도 잠금 파일로 한 번에 하나씩만 카톡을 조작합니다. 다른 명령이 쓰는 중이면 `busy`가 나옵니다.
 
@@ -660,12 +683,13 @@ agent-kakao는 사람이 하듯 데스크톱 앱을 조작합니다. 안에 모�
 ## 한계와 주의
 
 - **한국어 화면 기준입니다.** 날짜와 시각은 한국어 카톡 형식(`2026년 11월 29일`, `오후 2:01`)으로 해석하고, 입력창 초안도 한국어 안내 문구로 감지합니다. 메인 창은 `카카오톡`이나 `KakaoTalk`으로 찾습니다. 다른 화면 언어에서는 날짜 기반 명령이 아무것도 찾지 못하고, 전송은 `input_not_empty`로 멈춥니다.
-- **클립보드를 거칩니다.** 윈도우 클립보드 기록이나 동기화를 켜 두었다면 대화 내용이 거기에 남을 수 있습니다(`doctor`가 경고합니다). 되돌리는 것은 원래 있던 글자뿐입니다. 클립보드에 이미지가 있으면 `clipboard_has_non_text`로 멈춥니다.
+- **클립보드를 거칩니다(윈도우).** 윈도우 클립보드 기록이나 동기화를 켜 두었다면 대화 내용이 거기에 남을 수 있습니다(`doctor`가 경고합니다). 되돌리는 것은 원래 있던 글자뿐입니다. 클립보드에 이미지가 있으면 `clipboard_has_non_text`로 멈춥니다.
 - **방을 열면 읽음 처리됩니다.** `unread`와 `room`은 방을 열지 않고, `recent`는 기본으로 닫힌 방을 열지 않습니다. `channels`, `leave --channel`, `leave-channels`는 채널 방을 하나씩 열어 읽음 처리합니다.
-- **화면 설정.** 픽셀로 찾는 명령(수정·삭제·방 정리·사진)은 기본 밝은 테마, 디스플레이 배율 100%에 맞춰져 있습니다.
+- **화면 설정(윈도우).** 픽셀로 찾는 명령(수정·삭제·방 정리·사진)은 기본 밝은 테마, 디스플레이 배율 100%에 맞춰져 있습니다.
 - **같은 제목.** 방은 정확한 제목으로 찾습니다. 이름이 같은 친구 두 명처럼 제목이 같은 방은 헷갈릴 수 있으니 카톡에서 이름을 다르게 바꿉니다.
 - **다른 사람과의 "모두에게서 삭제"**는 아직 시험하지 않았습니다. 메뉴 배치로만 확인했습니다.
 - **공감(리액션)**은 PC 카톡 메뉴에 없어서 지원하지 않습니다.
+- **macOS.** 아래 명령은 아직 쓸 수 없고 오류 코드 `unsupported_on_macos`를 돌려줍니다: `send-file`, 남이 쓴 긴 메시지에 대한 `full`, `photo`, `leave`, `channels`, `leave --channel`. 방 나가기는 카톡에서 직접 하세요. 나가기 항목이 무엇을 묻는지 실제 방에서 확인하지 못해서 도구가 누르지 않습니다. `screenshot`은 되지만 명령을 실행하는 앱에 화면 기록 권한이 필요합니다(시스템 설정 → 개인정보 보호 및 보안 → 화면 기록). 권한이 없으면 `no_screen_recording` 오류가 납니다. `room`의 알림(`mute`)은 켜고 끄기가 모두 되고 고정(`pin`)은 고정만 되며, 둘 다 실제 방에서 확인했습니다. 고정 해제는 접근성으로는 할 수 없어 거부하니(`not_supported`) 카톡에서 직접 해제하세요. `room`의 읽음·숨김은 구현되어 있지만 가짜 접근성 트리로만 시험했습니다. 카톡이 다른 Space에 있으면 포커스가 없는 채팅창은 보이지 않아서, 필요할 때 대화 목록에서 방을 다시 엽니다.
 - **카톡 업데이트.** 창 구조나 메뉴가 바뀌면 깨질 수 있습니다. 마지막으로 통과한 `selftest` 뒤로 카톡이 바뀌면 `status`가 알려줍니다.
 
 ## 문제 해결
@@ -701,7 +725,9 @@ agent-kakao는 사람이 하듯 데스크톱 앱을 조작합니다. 안에 모�
 | `not_a_photo` | `photo`를 불렀는데 마지막 메시지가 사진이 아님 | `screenshot`으로 화면을 봄 |
 | `files_disabled` | 받은 파일 목록이 꺼짐 | 설정에 `"files": true` |
 | `kakao_not_running` | 카톡 메인 창(`카카오톡`/`KakaoTalk`)을 못 찾음 | 카톡을 실행하고 로그인. 한국어·영어 외 화면 언어도 이렇게 나옴 |
-| `unsupported_platform` | 윈도우가 아님 | 윈도우 PC 카카오톡에서만 동작 |
+| `unsupported_platform` | 윈도우도 macOS도 아님 | 윈도우나 macOS 카카오톡에서만 동작 |
+| `unsupported_on_macos` | macOS에서 아직 쓸 수 없는 명령 | [한계와 주의](#한계와-주의) 참고. 다시 시도하거나 우회하지 않음 |
+| `no_accessibility` | 명령을 실행하는 앱에 손쉬운 사용 권한이 없음 | 시스템 설정, 개인정보 보호 및 보안, 손쉬운 사용에서 그 앱을 켜고 다시 시작 |
 
 **`sent: "unknown"`이 나오면 다시 보내지 않습니다.** 이미 갔을 수 있습니다. 카톡 창을 직접 보거나 방을 다시 읽고, `--op-id`를 줬다면 `send-result <op-id>`로 확인합니다.
 
@@ -761,17 +787,17 @@ agent-kakao는 PC 앞의 사람이 할 수 있는 일만 합니다. 공식 앱�
 
 | 모듈 | 숨기는 것 | 쓰는 곳 |
 |---|---|---|
-| `messages.py` | 복사한 대화 해석, 기록 합치기, 개요. 순수 로직이고 Win32를 쓰지 않음 | `bridge`, `win32` |
+| `messages.py` | 복사한 대화 해석, 기록 합치기, 개요. 순수 로직이고 Win32를 쓰지 않음 | `bridge`, `backends` |
 | `logs.py` | 검색 순위, 약속과 마감, 통계, Markdown·JSONL·ICS 내보내기. 순수 로직 | `bridge` |
-| `ui.py` | 픽셀 읽기: 메뉴, 필터 칩, 말풍선, 확인 창, 창 캡처 | `win32` |
-| `win32.py` | 카톡 앱 조작: 창, 클립보드, 키, 클릭, 메뉴. 허용 목록이나 제한은 모름 | `bridge` |
+| `ui.py` | 픽셀 읽기: 메뉴, 필터 칩, 말풍선, 확인 창, 창 캡처 | `backends/windows` |
+| `backends/` | 카톡 앱 조작. OS마다 모듈 하나(`windows.py`, `macos.py`): 창, 클립보드, 키, 클릭, 메뉴. 허용 목록이나 제한은 모름. 규약은 [docs/BACKEND.md](docs/BACKEND.md) | `bridge` |
 | `bridge.py` | 정책: 허용 목록, 전송 제한, 승인, 잠금, 로그와 상태 | `cli` |
 | `cli.py` | JSON 결과 형식, 재시도 안내, MCP 서버 | 사용자와 에이전트 |
 | `errors.py` | 모든 층이 쓰는 `KakaoError`와 고정 오류 코드 | 전체 |
 
-`agent_kakao.core`는 예전 이름을 그대로 내보내므로 기존 import는 계속 됩니다. `tests/modules_check.py`는 순수 모듈이 Win32를 가져오거나, 한 층이 다른 층의 비공개 멤버를 건드리면 실패합니다.
+`agent_kakao.core`와 `agent_kakao.win32`는 예전 이름을 그대로 내보내므로 기존 import는 계속 됩니다. `tests/modules_check.py`는 순수 모듈이 Win32를 가져오거나, 한 층이 다른 층의 비공개 멤버를 건드리면 실패합니다.
 
-아래 시험은 모두 카톡을 건드리지 않습니다. CI가 PR마다 Windows에서 Python 3.11과 3.14로 모두 돌립니다.
+아래 시험은 모두 카톡을 건드리지 않습니다. CI가 PR마다 Windows와 macOS에서 Python 3.11과 3.14로 모두 돌립니다.
 
 ```powershell
 python tests/check.py
@@ -805,7 +831,7 @@ python tests/docs_check.py
 cmd /c "python -m agent_kakao.reference > docs\COMMANDS.md"
 ```
 
-macOS 지원은 [#5](https://github.com/seunggabi/agent-kakao/issues/5)에서 계획하고 있습니다.
+macOS 지원은 [#5](https://github.com/seunggabi/agent-kakao/issues/5)에서 관리합니다.
 
 ## 라이선스
 

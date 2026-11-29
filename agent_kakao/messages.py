@@ -74,8 +74,10 @@ def truncated(text):
 
 
 def _lines(text):
-    """The text as KakaoTalk's copy gives it back: stripped lines, blank ones dropped."""
-    return "\n".join(line.strip() for line in text.splitlines() if line.strip())
+    """The text as KakaoTalk's copy gives it back: stripped lines, blank ones dropped. U+2060 (word joiner) goes:
+    the macOS backend puts it before a body line that would otherwise read as a header or a date line."""
+    lines = (line.replace("\u2060", "").strip() for line in text.splitlines())
+    return "\n".join(line for line in lines if line)
 
 
 def same_text(shown, full):
