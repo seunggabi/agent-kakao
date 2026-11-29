@@ -33,9 +33,11 @@ from ..errors import KakaoError
 LEFT_DOWN, LEFT_UP = 1, 2
 LEFT_BUTTON = 0  # CGEventTypes.h: "typedef CF_ENUM(uint32_t, CGMouseButton) {" "kCGMouseButtonLeft = 0,"
 HID_TAP = 0  # CGEventTypes.h: "typedef CF_ENUM(uint32_t, CGEventTapLocation) {" "kCGHIDEventTap = 0,"
-CLICK_STATE = 1  # CGEventTypes.h: "kCGMouseEventClickState = 1," ... "A click state of 1 represents a single click."
+# CGEventTypes.h, in "typedef CF_ENUM(uint32_t, CGEventField) {": "kCGMouseEventClickState = 1," under "Key to access an
+# integer field that contains the mouse button click state. A click state of 1 represents a single click. A click
+# state of 2 represents a double-click."
+CLICK_STATE = 1
 PARENT_DEPTH = 8  # how far up AXParent a hit element may sit below the target
-NO_VALUE = ax.NO_VALUE
 
 _I = None
 _I_LOCK = threading.Lock()
@@ -68,7 +70,10 @@ class _Input:
                 (CG, "CGEventPost", None, [c_uint32, P]),
                 # CGRemoteOperation.h: "CG_EXTERN CGError CGWarpMouseCursorPosition(CGPoint newCursorPosition)";
                 # CGError.h: "typedef CF_ENUM (int32_t, CGError) {"
-                (CG, "CGWarpMouseCursorPosition", c_int32, [CGPoint])):
+                (CG, "CGWarpMouseCursorPosition", c_int32, [CGPoint]),
+                # CGDirectDisplay.h: "CG_EXTERN CGError CGGetDisplaysWithPoint(CGPoint point, uint32_t maxDisplays,
+                # CGDirectDisplayID * __nullable displays, uint32_t * __nullable matchingDisplayCount)"
+                (CG, "CGGetDisplaysWithPoint", c_int32, [CGPoint, c_uint32, P, POINTER(c_uint32)])):
             fn = getattr(lib, name)
             fn.restype, fn.argtypes = res, args
 
@@ -119,26 +124,36 @@ def element_at(x, y):
         _release(wide)
 
 
-def post_click(x, y):
-    """One left button down and up at (x, y). Both events are made before either is posted, so a failure never leaves
-    the button held; once the down is out, the up follows whatever happens."""
+def _count(count):
+    if type(count) is not int or count not in (1, 2):  # bool is excluded on purpose: True is not a click count
+        raise ValueError(f"count must be 1 or 2, not {count!r}")
+    return count
+
+
+def post_click(x, y, count=1):
+    """count (1 or 2) left button down/up pairs at (x, y), pair n carrying click state n, back to back with no pause:
+    count=2 is a double click. Every event is made before any is posted, so a failure there posts nothing; once a
+    down is out, its up follows whatever happens, so the button is never left held."""
+    count = _count(count)
     L = _lib()
     at = CGPoint(float(x), float(y))
-    down = L.CG.CGEventCreateMouseEvent(None, LEFT_DOWN, at, LEFT_BUTTON)
-    up = L.CG.CGEventCreateMouseEvent(None, LEFT_UP, at, LEFT_BUTTON)
+    pairs = [(L.CG.CGEventCreateMouseEvent(None, LEFT_DOWN, at, LEFT_BUTTON),
+              L.CG.CGEventCreateMouseEvent(None, LEFT_UP, at, LEFT_BUTTON)) for _ in range(count)]
     try:
-        if not down or not up:
+        if not all(down and up for down, up in pairs):
             raise RuntimeError("CGEventCreateMouseEvent returned NULL; nothing was posted")
-        for ev in (down, up):
-            L.CG.CGEventSetIntegerValueField(ev, CLICK_STATE, 1)
-        L.CG.CGEventPost(HID_TAP, down)
-        try:
-            pass
-        finally:
-            L.CG.CGEventPost(HID_TAP, up)
+        for state, pair in enumerate(pairs, 1):
+            for ev in pair:
+                L.CG.CGEventSetIntegerValueField(ev, CLICK_STATE, state)
+        for down, up in pairs:
+            try:
+                L.CG.CGEventPost(HID_TAP, down)
+            finally:
+                L.CG.CGEventPost(HID_TAP, up)
     finally:
-        _release(down)
-        _release(up)
+        for pair in pairs:
+            for ev in pair:
+                _release(ev)
 
 
 def move_cursor(x, y):
@@ -146,6 +161,14 @@ def move_cursor(x, y):
     err = _lib().CG.CGWarpMouseCursorPosition(CGPoint(float(x), float(y)))
     if err:
         raise RuntimeError(f"CGWarpMouseCursorPosition failed ({err})")
+
+
+def on_display(x, y):
+    """Whether (x, y) lies on an attached display. CGDirectDisplay.h: "If the `displays' array is NULL, only the number
+    of displays meeting the specified criteria is returned in `matchingDisplayCount'." """
+    n = c_uint32(0)
+    err = _lib().CG.CGGetDisplaysWithPoint(CGPoint(float(x), float(y)), 0, None, byref(n))
+    return err == 0 and n.value > 0
 
 
 def _rect(frame):
@@ -158,7 +181,7 @@ def _rect(frame):
     return (x, y, w, h) if w > 0 and h > 0 else None
 
 
-def _verify(app, window, element, locked, hit):
+def _verify(app, window, element, locked, hit, shown):
     """The click point, after every check holds; raises KakaoError otherwise. Runs twice: once up front and again
     right before the click, so the two passes cannot drift apart."""
     if locked():
@@ -179,41 +202,49 @@ def _verify(app, window, element, locked, hit):
     if ex < wx or ey < wy or ex + ew > wx + ww or ey + eh > wy + wh:
         raise KakaoError("control_not_found", "the control is not inside the chat window; scroll it into view")
     x, y = ex + ew / 2, ey + eh / 2
+    if not shown(x, y):  # the point is inside the window, so this also puts the window on a display
+        raise KakaoError("control_not_found", "the control is not on any display; no click was made")
     found = hit(x, y)
     if found is None:
         raise KakaoError("click_blocked", "nothing answers at the control's centre; no click was made")
-    if found.pid != app.pid:
-        raise KakaoError("click_blocked", "another app's window covers the control; no click was made")
-    node = found
-    for _ in range(PARENT_DEPTH + 1):
-        if node == element:
-            return x, y
-        node = node.attr("AXParent")
-        if node is None:
-            break
+    pid = app.pid
+    try:
+        if found.pid != pid:
+            raise KakaoError("click_blocked", "another app's window covers the control; no click was made")
+        node = found
+        for _ in range(PARENT_DEPTH + 1):  # the hit element itself, then up to PARENT_DEPTH ancestors
+            if node == element:
+                return x, y
+            node = node.attr("AXParent")
+            if node is None:
+                break
+    except ax.AXFailure as e:  # the element under the point vanished or its app is busy
+        raise KakaoError("click_blocked", f"the element at the control's centre did not answer ({e})") from None
     raise KakaoError("click_blocked", "something else is at the control's centre (a menu, another row); no click was made")
 
 
-def click_element(app, window, element, *, locked, hit=element_at, post=post_click, cursor_now=cursor,
-                  restore=move_cursor):
-    """One left click at the centre of element, an ax.Element inside window of the app element app. The caller brings
+def click_element(app, window, element, *, count=1, locked, hit=element_at, post=post_click, cursor_now=cursor,
+                  restore=move_cursor, shown=on_display):
+    """One left click (count=1) or double click (count=2) at the centre of element, an ax.Element inside window of the app element app. The caller brings
     KakaoTalk to the front first; this never activates anything. Refuses with KakaoError before any input unless: the
     screen is unlocked (screen_locked); app is frontmost with window focused (focus_failed); element and window have
-    finite non-empty frames and element lies inside window (control_not_found); and the system-wide hit-test at the
+    finite non-empty frames, element lies inside window and its centre on a display (control_not_found); and the system-wide hit-test at the
     centre returns element or a descendant of it in app's process (click_blocked). Every check runs again right before
-    posting. After the post nothing raises: the pointer goes back where it was and the click point is returned.
-    No retries, no second click. locked, hit, post, cursor_now and restore are the system effects, for tests."""
+    posting; a double click is one guarded target, with no hit-test between its two clicks (the first may change what
+    is under the pointer). After the post nothing raises: the pointer goes back where it was and the click point is
+    returned. No retries, nothing beyond count clicks. A count other than 1 or 2 raises ValueError before anything. locked, hit, post, cursor_now, restore and shown are the system effects, for tests."""
+    count = _count(count)
     try:
-        _verify(app, window, element, locked, hit)
+        _verify(app, window, element, locked, hit, shown)
         try:
             before = cursor_now()
         except Exception as e:
             raise KakaoError("click_blocked", f"could not read the pointer position ({e}); no click was made") from None
-        x, y = _verify(app, window, element, locked, hit)
+        x, y = _verify(app, window, element, locked, hit, shown)
     except ax.AXFailure as e:
         raise KakaoError("control_not_found", f"KakaoTalk did not answer ({e}); no click was made") from None
     try:
-        post(x, y)
+        post(x, y, count)
     except Exception:  # the click may or may not have happened; the caller verifies by what opened
         pass
     finally:
