@@ -809,8 +809,9 @@ class Bridge:
             raise KakaoError("empty_text")
         signature = self.var(room, "signature")
         size = len(text.strip()) + (len(signature) + 1 if signature else 0)
-        if self.var(room, "max_chars") is not None and size > self.var(room, "max_chars"):
-            raise KakaoError("too_long", f"{size} characters with the signature, limit {self.var(room, 'max_chars')}")
+        limit = self.var(room, "max_chars")
+        if limit is not None and size > limit:
+            raise KakaoError("too_long", f"{size} characters with the signature, limit {limit}")
         return self._enqueue(alias, text.strip(), due.isoformat(timespec="minutes"))
 
     def queue(self):
@@ -837,7 +838,7 @@ class Bridge:
                     break
                 state = self.state()
                 now = datetime.datetime.now()
-                due = sorted((q for q in state.get("queue", []) if q["id"] not in held
+                due = sorted((q for q in state.get("queue", []) if q["room"] not in held
                               and (not q["at"] or datetime.datetime.fromisoformat(q["at"]) <= now)),
                              key=lambda q: q["at"] or "")
                 if not due:
@@ -853,8 +854,10 @@ class Bridge:
                         state = self.state()
                         state.setdefault("queue", []).insert(0, item)
                         self._save_state(state)
-                        held.add(item["id"])  # skipped for the rest of this pass; `run` tries it again later
-                        out["requeued"] = True
+                        # The whole room waits for the rest of this pass, so its messages keep their order;
+                        # other rooms go on. `run` tries again on its next pass.
+                        held.add(item["room"])
+                        out = {"waiting": e.code}
                 except Exception as e:  # noqa: BLE001 - one bad item must not hide the others
                     out = {"error": "internal", "message": f"{type(e).__name__}: {e}"}
             result = {"id": item["id"], "room": item["room"], **out}

@@ -159,10 +159,10 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `send` | `false` | per room: sends to this room |
 | `approve` | `false` | per room: a Yes/No dialog on this PC before each send (2-minute timeout) |
 | `signature` | none | per room: a line added under messages the tool sends |
-| `max_per_minute` | 10 | sends per minute across rooms |
-| `min_interval_s` | 3 | gap between sends to one room |
+| `max_per_minute` | 10 | sends per minute across rooms (`null` turns it off) |
+| `min_interval_s` | 3 | gap between sends to one room (`null` turns it off) |
 | `max_sends` | none | total sends to a room |
-| `max_chars` | 1000 | message length, signature included |
+| `max_chars` | 1000 | message length, signature included (`null` turns it off) |
 | `duplicate_window_s` | 60 | refuse the same text to the same room within this many seconds (`null` turns it off) |
 | `max_unconfirmed` | 2 | unconfirmed sends in a row before sending stops (`null` turns it off) |
 | `reply_wait_s` | none | block follow-ups until the other side answers or this many seconds pass |

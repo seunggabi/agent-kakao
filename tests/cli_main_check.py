@@ -3,8 +3,10 @@ envelope (ok, error.code, error.retry), --stdin, the lock, and the CLI-only comm
 swapped for one on a fake window and temp folders; hooks and pip are stubbed."""
 import builtins
 import contextlib
+import importlib.util
 import json
 import subprocess
+import sys
 
 from fakes import ROOM, capture, json_values, room, run_all
 
@@ -265,7 +267,8 @@ def test_flush_and_run_once_print_each_result():
 
 
 def test_self_update_reports_versions_and_pip_failure():
-    with room({}) as c:
+    # A pip install outside Homebrew, whatever interpreter runs this check (cli_check covers the other two cases).
+    with room({}) as c, stubbed(sys, "prefix", "/opt/venv"), stubbed(importlib.util, "find_spec", lambda name: object()):
         with stubbed(subprocess, "run", FakeRun(stdout=b"9.9.9\n")):
             assert main(c, "self-update")[1]["data"] == {"before": __version__, "after": "9.9.9"}
         with stubbed(subprocess, "run", FakeRun(returncode=1)):

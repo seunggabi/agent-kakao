@@ -158,7 +158,7 @@ def test_max_chars_counts_the_signature():
 
 
 def test_null_limits_turn_their_check_off():
-    """README: a limit set to null turns its check off."""
+    """README (config table): a limit set to null turns its check off. These three used to fail with a TypeError."""
     with room({"a": ROOM}, defaults={"max_per_minute": None, "min_interval_s": None, "max_chars": None}) as c:
         assert c.b.send("a", "가" * 5000)["verified"]
         assert c.b.send("a", "둘")["verified"]
@@ -399,13 +399,44 @@ def test_flush_keeps_rate_limited_items_for_later():
         c.b.send("a", "첫째")
         c.b.send("a", "둘째")
         c.win.is_locked = False
-        out = c.b.flush()
-        assert c.win.sent[0] == "첫째"
-        if c.win.sent == ["첫째"]:
-            assert [i["text"] for i in c.b.queue()["items"]] == ["둘째"], (out, c.b.queue())
+        out = c.b.flush()  # 1.4 s of the code's own pauses is shorter than the 3 s gap
+        assert c.win.sent == ["첫째"] and [i["text"] for i in c.b.queue()["items"]] == ["둘째"], out
+        assert out["sent"][1]["waiting"] == "rate_limited" and "error" not in out["sent"][1], "a wait is not an error"
+        c.clock.t += 5
+        c.b.flush()
+        assert c.win.sent == ["첫째", "둘째"] and c.b.queue()["items"] == []
+
+
+def two_rooms_with_a_queue(c, x_room):
+    c.win.extra_windows = {"다른": [2]}
+    c.win.is_locked = True
+    for alias, text in (("x", "first"), ("y", "other"), ("x", "second")):
+        c.b.send(alias, text)
+    c.win.is_locked = False
+
+
+def test_flush_keeps_a_rooms_order_when_its_first_item_must_wait():
+    with room({"x": ROOM, "y": {"title": "다른", "send": True}}, defaults={"min_interval_s": 3}) as c:
+        two_rooms_with_a_queue(c, "x")
+        state = c.state()
+        state["rooms"].setdefault("x", {})["last_sent"] = c.clock.t - 1.5
+        c.b._save_state(state)
+        c.b.flush()
+        assert c.win.sent == ["other"], "x's second message must not overtake its first"
+        assert [q["text"] for q in c.b.queue()["items"]] == ["first", "second"]
+        for _ in range(2):  # the 3 s gap holds "second" back for one more pass
             c.clock.t += 5
             c.b.flush()
-        assert c.win.sent == ["첫째", "둘째"] and c.b.queue()["items"] == []
+        assert c.win.sent[1:] == ["first", "second"] and c.b.queue()["items"] == []
+
+
+def test_flush_keeps_a_rooms_order_while_it_awaits_a_reply():
+    with room({"x": {**ROOM, "reply_wait_s": 3600}, "y": {"title": "다른", "send": True}}) as c:
+        c.b.send("x", "질문")
+        two_rooms_with_a_queue(c, "x")
+        out = c.b.flush()
+        assert c.win.sent == ["질문", "other"] and [q["text"] for q in c.b.queue()["items"]] == ["first", "second"]
+        assert [r.get("waiting") for r in out["sent"] if r["room"] == "x"] == ["awaiting_reply"], "reported once"
 
 
 def test_flush_does_not_hold_other_rooms_behind_a_waiting_one():
