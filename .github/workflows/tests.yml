@@ -6,6 +6,12 @@ on:
   pull_request:
 
 jobs:
+  # The standalone Windows agent-kakao.exe, built and smoke-tested exactly as release.yml builds it.
+  windows-exe:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-exe.yml
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:

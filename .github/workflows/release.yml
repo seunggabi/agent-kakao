@@ -1,7 +1,10 @@
 name: release
 
-# On a version tag: builds the sdist and wheel, uploads them to PyPI with trusted publishing, and bumps
-# the Homebrew tap formula. Each needs a one-time setup by the maintainer; see docs/PUBLISHING.md.
+# On a version tag: builds the sdist and wheel, uploads them to PyPI with trusted publishing, builds the standalone
+# Windows agent-kakao.exe and attaches it (with its SHA-256) to the GitHub Release, and bumps the Homebrew tap formula
+# and the Scoop manifest. PyPI, Homebrew and Scoop each need a one-time setup by the maintainer; see docs/PUBLISHING.md.
+# Only a plain vX.Y.Z tag is stable: a pre-release tag (v1.2.0rc1, v1.2.0-rc1, v1.2.0.dev1, ...) still gets the exe on
+# a GitHub pre-release, but Homebrew and Scoop are left alone.
 
 on:
   push:
@@ -13,9 +16,14 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.kind.outputs.version }}
+      stable: ${{ steps.kind.outputs.stable }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.x"
       - name: tag matches every version field
@@ -35,9 +43,19 @@ jobs:
           if wrong:
               raise SystemExit(f"tag {tag} does not match {wrong}")
           EOF
+      - name: stable or pre-release
+        id: kind
+        run: |
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "stable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=pre-release::$GITHUB_REF_NAME is a pre-release tag; Homebrew and Scoop will not be bumped"
+            echo "stable=false" >> "$GITHUB_OUTPUT"
+          fi
       - run: python -m pip install --upgrade build
       - run: python -m build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist
           path: dist/
@@ -49,7 +67,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dist
           path: dist/
@@ -61,6 +79,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.ref_name }}
+      STABLE: ${{ needs.build.outputs.stable }}
     steps:
       - name: decide whether to bump
         id: bump
@@ -70,13 +89,13 @@ jobs:
           if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
             echo "::notice title=Homebrew tap not bumped::HOMEBREW_TAP_TOKEN is not set; add it with gh secret set HOMEBREW_TAP_TOKEN -R seunggabi/agent-kakao (see docs/PUBLISHING.md)"
             echo "go=false" >> "$GITHUB_OUTPUT"
-          elif [ "${TAG#*-}" != "$TAG" ]; then
+          elif [ "$STABLE" != true ]; then
             echo "::notice title=Homebrew tap not bumped::$TAG is a pre-release tag"
             echo "go=false" >> "$GITHUB_OUTPUT"
           else
             echo "go=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.bump.outputs.go == 'true'
         with:
           repository: seunggabi/homebrew-tap
@@ -105,5 +124,104 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Formula/agent-kakao.rb
+          git commit -m "chore: bump agent-kakao to $TAG"
+          git push
+
+  # The standalone Windows exe, built and smoke-tested by the same workflow that runs on every pull request.
+  windows-exe:
+    needs: build
+    uses: ./.github/workflows/windows-exe.yml
+    with:
+      version: ${{ needs.build.outputs.version }}
+
+  # Attaches agent-kakao.exe and agent-kakao.exe.sha256 to the tag's GitHub Release, creating the release when it
+  # does not exist yet. The only job that can write to this repository.
+  github-release:
+    needs: [build, windows-exe]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha256: ${{ steps.upload.outputs.sha256 }}
+    env:
+      TAG: ${{ github.ref_name }}
+      STABLE: ${{ needs.build.outputs.stable }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: agent-kakao-windows
+          path: dist/
+      - name: upload to the release
+        id: upload
+        working-directory: dist
+        run: |
+          sha256sum -c agent-kakao.exe.sha256
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            flags=(--verify-tag --generate-notes --title "$TAG")
+            [ "$STABLE" = true ] || flags+=(--prerelease)
+            gh release create "$TAG" "${flags[@]}" || gh release view "$TAG" > /dev/null  # or someone created it meanwhile
+          fi
+          gh release upload "$TAG" agent-kakao.exe agent-kakao.exe.sha256 --clobber
+          echo "sha256=$(cut -d' ' -f1 agent-kakao.exe.sha256)" >> "$GITHUB_OUTPUT"
+          echo "Uploaded agent-kakao.exe ($(stat -c %s agent-kakao.exe) bytes): $(cat agent-kakao.exe.sha256)" >> "$GITHUB_STEP_SUMMARY"
+
+  # Writes bucket/agent-kakao.json in seunggabi/scoop-bucket from packaging/scoop/agent-kakao.json with the new
+  # version, url and hash. Runs after the upload, since it checks the hash of the file users will download.
+  scoop-bucket:
+    needs: [build, github-release]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.build.outputs.version }}
+      STABLE: ${{ needs.build.outputs.stable }}
+      SHA256: ${{ needs.github-release.outputs.sha256 }}
+    steps:
+      - name: decide whether to bump
+        id: bump
+        env:
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+        run: |
+          if [ -z "$SCOOP_BUCKET_TOKEN" ]; then
+            echo "::notice title=Scoop bucket not bumped::SCOOP_BUCKET_TOKEN is not set; add it with gh secret set SCOOP_BUCKET_TOKEN -R seunggabi/agent-kakao (see docs/PUBLISHING.md)"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          elif [ "$STABLE" != true ]; then
+            echo "::notice title=Scoop bucket not bumped::$TAG is a pre-release tag"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.bump.outputs.go == 'true'
+        with:
+          path: agent-kakao
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.bump.outputs.go == 'true'
+        with:
+          repository: seunggabi/scoop-bucket
+          token: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          path: scoop-bucket
+      - name: write version, url and hash
+        if: steps.bump.outputs.go == 'true'
+        run: |
+          python3 agent-kakao/packaging/scoop/bump.py agent-kakao/packaging/scoop/agent-kakao.json \
+            scoop-bucket/bucket/agent-kakao.json "$VERSION" "$SHA256"
+          cat scoop-bucket/bucket/agent-kakao.json
+          url="https://github.com/seunggabi/agent-kakao/releases/download/$TAG/agent-kakao.exe"
+          published=$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)
+          [ "$published" = "$SHA256" ] || { echo "::error::$url hashes to $published, not $SHA256"; exit 1; }
+      - name: commit and push
+        if: steps.bump.outputs.go == 'true'
+        working-directory: scoop-bucket
+        run: |
+          git add bucket/agent-kakao.json
+          if git diff --cached --quiet; then
+            echo "::notice::bucket/agent-kakao.json already points at $TAG"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git commit -m "chore: bump agent-kakao to $TAG"
           git push

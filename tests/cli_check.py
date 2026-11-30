@@ -119,6 +119,12 @@ try:
     err = cli.envelope("self-update", cli.self_update)["error"]
     assert err["code"] == "update_failed" and "pip is not available" in err["message"] and err["retry"] == "no", err
     assert not ran, "pip never ran without pip"
+    # The standalone agent-kakao.exe (PyInstaller sets sys.frozen) has no pip; it points at scoop or the release.
+    sys.frozen = True
+    err = cli.envelope("self-update", cli.self_update)["error"]
+    assert err["code"] == "managed_by_binary" and "scoop update agent-kakao" in err["message"] and err["retry"] == "no", err
+    assert not ran, "pip never ran for the standalone exe"
 finally:
+    sys.__dict__.pop("frozen", None)
     sys.prefix, importlib.util.find_spec, subprocess.run = real_prefix, real_find_spec, real_run
 print("agent-kakao self-update check ok")
