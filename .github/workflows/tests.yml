@@ -33,6 +33,7 @@ jobs:
       - run: python -m coverage run -p --source=agent_kakao tests/docs_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/ax_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/macos_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/maclists_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/macinput_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/gates_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/bridge_check.py
