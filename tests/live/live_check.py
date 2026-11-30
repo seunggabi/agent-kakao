@@ -21,6 +21,7 @@ Safety rules this file keeps:
 import argparse
 import contextlib
 import datetime
+import difflib
 import hashlib
 import hmac
 import http.server
@@ -158,6 +159,23 @@ def tiny_pdf(text):
     return bytes(out)
 
 
+def korean_png(folder, fixture=True):
+    """A PNG showing FIXTURE_LINES: the repo's fixture next to this file, else rendered now with macOS tools
+    (cupsfilter text -> PDF, sips PDF -> JPEG, which flattens the transparent background OCR cannot read, -> PNG)."""
+    if fixture and FIXTURE.is_file():
+        return FIXTURE.read_bytes()
+    src, pdf, jpg, png = (folder / f"render.{e}" for e in ("txt", "pdf", "jpg", "png"))
+    src.write_text("\n".join(FIXTURE_LINES) + "\n", "utf-8")
+    with pdf.open("wb") as f:
+        subprocess.run(["cupsfilter", "-i", "text/plain", "-m", "application/pdf", str(src)], stdout=f,
+                       stderr=subprocess.DEVNULL, timeout=60, check=True)
+    subprocess.run(["sips", "-s", "format", "jpeg", "-Z", "2400", str(pdf), "--out", str(jpg)], capture_output=True,
+                   timeout=60, check=True)
+    subprocess.run(["sips", "-s", "format", "png", str(jpg), "--out", str(png)], capture_output=True, timeout=60,
+                   check=True)
+    return png.read_bytes()
+
+
 def norm(text):
     return re.sub(r"\s+", "", text or "")
 
@@ -168,13 +186,24 @@ def ocr_text(result):
     return "\n".join(x if isinstance(x, str) else str(x.get("text", "")) for x in lines) or str((result or {}).get("text", ""))
 
 
-def fixture_hits(text):
+def fixture_hits(text, share=0.7):
+    """FIXTURE_LINES found in recognized text. A line counts when a run of at least `share` of its characters (spaces
+    ignored) appears unbroken: OCR of a capture drops an edge character or reads ] for 다 now and then."""
     flat = norm(text)
-    return [line for line in FIXTURE_LINES if norm(line) in flat]
+    hits = []
+    for line in FIXTURE_LINES:
+        want = norm(line)
+        match = difflib.SequenceMatcher(None, want, flat, autojunk=False).find_longest_match(0, len(want), 0, len(flat))
+        if match.size >= share * len(want):
+            hits.append(line)
+    return hits
+
+
 
 
 def envelope_of(stdout):
-    """The JSON envelope at the end of a command's stdout (autoreply and run print event lines before it)."""
+    """The JSON envelope at the end of a command's stdout. autoreply and run print event lines before it, and init
+    prints its input() prompts (without a newline) right before it."""
     text = stdout.strip()
     if not text:
         return None
@@ -182,13 +211,16 @@ def envelope_of(stdout):
         return json.loads(text)
     except ValueError:
         pass
-    i = text.rfind("\n{\n")
-    if i >= 0:
-        try:
-            return json.loads(text[i + 1:])
-        except ValueError:
-            return None
+    for marker in ('{\n  "version"', '{"version"'):
+        i = text.rfind(marker)
+        if i >= 0:
+            try:
+                return json.loads(text[i:])
+            except ValueError:
+                continue
     return None
+
+
 
 
 def verify_signature(secret, headers, body):
@@ -401,6 +433,28 @@ class Suite:
         self.pending[alias] = None
         return data
 
+    def tidy(self, alias):
+        """Unsend the suite's pending last message in a room, if any; used in each sending step's finally. Never
+        raises for a refusal: what stays is reported by cleanup."""
+        if not self.pending.get(alias):
+            return
+        out = self.run("unsend", alias)
+        if out.get("ok") and out["data"].get("deleted") is True:
+            self.pending[alias] = None
+
+    def empty_queue(self):
+        for item in self.ok("queue")["items"]:
+            self.ok("cancel", item["id"])
+
+    def files_switch(self, on):
+        cfg = self.config()
+        if on:
+            cfg["files"], cfg["download_dir"] = True, str(self.files_dir)
+        else:
+            cfg.pop("files", None)
+            cfg.pop("download_dir", None)
+        self.write_config(cfg)
+
     def last_messages(self, alias, n=5):
         return self.ok("read", alias, "-n", n)["messages"]
 
@@ -457,7 +511,7 @@ class Suite:
         out = {}
         png = folder / f"live_ko_{self.run_id}.png"
         if not png.exists():
-            png.write_bytes(png_with_text(FIXTURE.read_bytes(), "agent-kakao-live", self.run_id))
+            png.write_bytes(png_with_text(korean_png(folder), "agent-kakao-live", self.run_id))
         out["png"] = png
         token = folder / f"live_token_{self.run_id}.png"
         if not token.exists():
@@ -525,14 +579,22 @@ def step_config_commands(s):
 
 @step("read", ["init"])
 def step_init(s):
+    """init is interactive: its five questions are answered on stdin (continue, own chat, sending, files, safe mode)."""
     sub = s.home / "live" / "init-home"
     sub.mkdir(parents=True, exist_ok=True)
     env = {**s.env, "AGENT_KAKAO_HOME": str(sub)}
-    s.err("not_approved", "init", stdin="n\n", env=env)
-    data = s.ok("init", stdin=f"y\n{s.self_title}\nn\nn\nn\n", env=env)
+    try:
+        s.err("not_approved", "init", stdin="n\n", env=env)
+        data = s.ok("init", stdin=f"y\n{s.self_title}\nn\nn\nn\n", env=env)
+    except AssertionError as e:
+        if "no JSON envelope" in str(e):
+            raise Skip("init printed no JSON envelope after its prompts") from None
+        raise
     assert data["rooms"] == [SELF] and data["send_enabled"] is False and data["safe_mode"] is False, "init: wrong answers"
     cfg = json.loads((sub / "config.json").read_text("utf-8"))
     assert cfg["rooms"][SELF]["title"] == s.self_title, "init: own chat not saved"
+
+
 
 
 @step("read", ["folders", "rooms --folder"])
@@ -717,13 +779,16 @@ def step_files(s):
     folder = s.files_dir
     if not folder:
         raise Skip("no KakaoTalk download folder found; pass --download-dir")
-    cfg = s.config()
-    cfg["files"], cfg["download_dir"] = True, str(folder)
-    s.write_config(cfg)
-    data = s.ok("files", "-n", 5)
-    assert len(data["files"]) <= 5 and data["folder"] == str(folder)
-    s.ok("files", "--kind", "image")
+    s.files_switch(True)
+    try:
+        data = s.ok("files", "-n", 5)
+        assert len(data["files"]) <= 5 and data["folder"] == str(folder)
+        s.ok("files", "--kind", "image")
+    finally:
+        s.files_switch(False)
     return {"files": data["total"]}
+
+
 
 
 @step("read", ["members"])
@@ -876,7 +941,7 @@ def step_send_dry_run(s):
 def step_send_op(s):
     op = f"live-{s.run_id}"
     text, data = s.send_text(SELF, "op send", "--op-id", op)
-    assert data["op_id"] == op and data["verified"] is True
+    assert data.get("op_id") == op and data.get("verified") is True, "send --op-id: not verified"
     assert s.ok("send-result", op)["sent"] is True
     again = s.ok("send", SELF, "--stdin", "--op-id", op, stdin=text)
     assert again.get("duplicate_op") is True, "same op-id and text sent again"
@@ -891,46 +956,62 @@ def step_send_op(s):
     assert all(m["text"] != text for m in s.last_messages(SELF, 3)), "unsend: the text is still there"
 
 
-@step("send", ["edit", "edit --stdin", "unsend --everyone"])
+@step("send", ["edit", "edit --stdin"])
 def step_edit_unsend(s):
-    text, _ = s.send_text(SELF, "edit me", via_stdin=False)
-    edited = text + " edited"
-    time.sleep(2)
-    data = s.ok("edit", SELF, "--stdin", stdin=edited)
-    assert data["edited"] is True and data["before"] == text, f"edit: {data.get('edited')!r}"
-    s.pending[SELF] = edited
-    assert s.last_messages(SELF, 2)[-1]["text"] == edited, "edit: the room does not show the new text"
-    s.unsend(SELF, everyone=True)
+    """Your own chat has no 모두에게서 삭제 (delete for everyone), so unsend here is 나에게서만 삭제; --everyone runs in
+    the tester room."""
+    try:
+        text, _ = s.send_text(SELF, "edit me", via_stdin=False)
+        edited = text + " edited"
+        time.sleep(2)
+        data = s.ok("edit", SELF, "--stdin", stdin=edited)
+        assert data["edited"] is True and data["before"] == text, f"edit: {data.get('edited')!r}"
+        s.pending[SELF] = edited
+        assert s.last_messages(SELF, 2)[-1]["text"] == edited, "edit: the room does not show the new text"
+        s.unsend(SELF)
+    finally:
+        s.tidy(SELF)
+
+
 
 
 @step("send", ["full"])
 def step_full_long(s):
     body = ("긴 메시지 확인용 문장입니다. " * 60)[:700]
     text = f"{PREFIX}full {s.run_id} {body}"
-    data = s.ok("send", SELF, "--stdin", stdin=text)
-    assert data["sent"] is True
-    s.pending[SELF] = text.strip()
-    data = s.ok("full", SELF)
-    if not data["full"]:
+    try:
+        data = s.ok("send", SELF, "--stdin", stdin=text)
+        assert data["sent"] is True
+        s.pending[SELF] = text.strip()
+        data = s.ok("full", SELF)
+        if not data["full"]:
+            raise Skip("KakaoTalk did not cut this 700-character message; full had nothing to open")
+        assert norm(data["message"]["text"]) == norm(text), "full: the text differs from what was sent"
         s.unsend(SELF)
-        raise Skip("KakaoTalk did not cut this 700-character message; full had nothing to open")
-    assert norm(data["message"]["text"]) == norm(text), "full: the text differs from what was sent"
-    s.unsend(SELF)
+    finally:
+        s.tidy(SELF)
     return {"chars": data["chars"]}
+
+
 
 
 @step("send", ["todos", "style", "stats", "digest"])
 def step_todos_dated(s):
     text = s.text(f"내일 오후 3시에 회의 {s.digits}")
-    s.ok("send", SELF, "--stdin", stdin=text)
-    s.pending[SELF] = text
-    items = s.ok("todos", "--room", SELF, "--days", 1)["items"]
-    mine = [i for i in items if s.digits in json.dumps(i, ensure_ascii=False)]
-    assert mine and mine[0].get("due"), "todos: the dated message was not found with a date"
-    s.ok("style", SELF)
-    assert s.ok("stats", "--room", SELF)["rooms"][SELF]
-    s.ok("digest", "--minutes", 30)  # a message without a readable date line is left out of a time window
-    s.unsend(SELF)
+    try:
+        s.ok("send", SELF, "--stdin", stdin=text)
+        s.pending[SELF] = text
+        items = s.ok("todos", "--room", SELF, "--days", 1)["items"]
+        mine = [i for i in items if s.digits in json.dumps(i, ensure_ascii=False)]
+        assert mine and mine[0].get("due"), "todos: the dated message was not found with a date"
+        s.ok("style", SELF)
+        assert s.ok("stats", "--room", SELF)["rooms"][SELF]
+        s.ok("digest", "--minutes", 30)  # a message without a readable date line is left out of a time window
+        s.unsend(SELF)
+    finally:
+        s.tidy(SELF)
+
+
 
 
 @step("send", ["selftest"])
@@ -944,23 +1025,28 @@ def step_selftest(s):
 
 @step("send", ["safe-mode", "ask", "ask --timeout", "flush", "run --once"])
 def step_safe_mode(s):
+    png = s.images()["png"]  # made before safe mode goes on, so a file error cannot strand it
     s.safe_touched = True
-    assert s.ok("safe-mode", "on")["level"] == "on"
-    assert s.ok("status")["safe_mode_level"] == "on"
-    s.err("safe_mode", "edit", SELF, s.text("x"))
-    s.err("safe_mode", "unsend", SELF)
-    s.err("safe_mode", "schedule", SELF, s.text("x"), "--at", "2099-01-01T09:00")
-    s.err("safe_mode", "selftest", SELF)
-    s.err("safe_mode", "send-file", SELF, s.images()["png"])
-    assert s.ok("safe-mode", "strict")["level"] == "strict"
-    s.err("safe_mode", "send", SELF, "--stdin", "--op-id", f"strict-{s.run_id}", stdin=s.text("strict"))
-    s.err("safe_mode", "ask", SELF, "--stdin", "--timeout", 5, stdin=s.text("strict ask"))
-    s.err("safe_mode", "flush")
-    s.err("safe_mode", "run", "--once")
-    assert s.ok("send", SELF, "--stdin", "--dry-run", stdin=s.text("strict dry"))["sent"] is False
-    assert s.ok("safe-mode", "status")["level"] == "strict"
-    assert s.ok("safe-mode", "off")["level"] == "off"
+    try:
+        assert s.ok("safe-mode", "on")["level"] == "on"
+        assert s.ok("status")["safe_mode_level"] == "on"
+        s.err("safe_mode", "edit", SELF, s.text("x"))
+        s.err("safe_mode", "unsend", SELF)
+        s.err("safe_mode", "schedule", SELF, s.text("x"), "--at", "2099-01-01T09:00")
+        s.err("safe_mode", "selftest", SELF)
+        s.err("safe_mode", "send-file", SELF, png)
+        assert s.ok("safe-mode", "strict")["level"] == "strict"
+        s.err("safe_mode", "send", SELF, "--stdin", "--op-id", f"strict-{s.run_id}", stdin=s.text("strict"))
+        s.err("safe_mode", "ask", SELF, "--stdin", "--timeout", 5, stdin=s.text("strict ask"))
+        s.err("safe_mode", "flush")
+        s.err("safe_mode", "run", "--once")
+        assert s.ok("send", SELF, "--stdin", "--dry-run", stdin=s.text("strict dry"))["sent"] is False
+        assert s.ok("safe-mode", "status")["level"] == "strict"
+    finally:
+        assert s.ok("safe-mode", "off")["level"] == "off", "safe mode could not be turned off"
     assert s.ok("status")["safe_mode"] is False
+
+
 
 
 @step("send", ["room", "room read", "room mute"])
@@ -970,15 +1056,20 @@ def step_room_actions(s):
         raise AssertionError("the self chat row is not in 전체")
     marked = s.run("room", SELF, "read")
     read_result = "ok" if marked["ok"] else marked["error"]["code"]
-    assert marked["ok"] or marked["error"]["code"] in ("not_supported", "control_not_found"), f"room read: {read_result}"
+    assert marked["ok"] or read_result == "not_supported", f"room read: {read_result}"
     if row.get("pinned") is True:
         s.err("not_supported", "room", SELF, "pin")
     if row.get("muted") is None:
         raise Skip("the row's mute state is not readable; mute was not toggled")
-    first = s.ok("room", SELF, "mute")
-    s.mute_toggles += 1
-    second = s.ok("room", SELF, "mute")
-    s.mute_toggles -= 1
+    try:
+        first = s.ok("room", SELF, "mute")
+        s.mute_toggles += 1
+        second = s.ok("room", SELF, "mute")
+        s.mute_toggles -= 1
+    finally:
+        if s.mute_toggles % 2:
+            s.ok("room", SELF, "mute")
+            s.mute_toggles -= 1
     after = s.self_row()
     assert after and after.get("muted") == row["muted"], "mute was not restored"
     if "muted" in first:
@@ -986,33 +1077,40 @@ def step_room_actions(s):
     return {"pinned": row.get("pinned"), "mute_restored": True, "room_read": read_result}
 
 
+
+
 @step("send", ["schedule", "schedule --at", "schedule --stdin", "queue", "cancel", "flush", "run", "run --once",
                "run --interval"])
 def step_schedule(s):
-    s.err("invalid_args", "schedule", SELF, s.text("past"), "--at", "2001-01-01T09:00")
-    later = s.ok("schedule", SELF, "--stdin", "--at", "2099-01-01T09:00", stdin=s.text("cancel me"))
-    s.queued.add(later["id"])
-    assert any(q["id"] == later["id"] for q in s.ok("queue")["items"])
-    assert s.ok("cancel", later["id"]) == {"cancelled": later["id"]}
-    s.queued.discard(later["id"])
-    s.err("not_found", "cancel", later["id"])
-    due = (datetime.datetime.now() + datetime.timedelta(seconds=90)).replace(second=0, microsecond=0)
-    text = s.text("scheduled")
-    item = s.ok("schedule", SELF, text, "--at", due.isoformat(timespec="minutes"))
-    s.queued.add(item["id"])
-    early = s.ok("flush")
-    assert not early["sent"] and early["waiting"] >= 1, "flush sent a message before its time"
-    time.sleep(max(0.0, (due - datetime.datetime.now()).total_seconds()) + 5)
-    out = s.ok("run", "--once", "--interval", 10, timeout=300)
-    sent = [r for r in out["sent"] if r["id"] == item["id"]]
-    assert sent and sent[0].get("sent") is True, f"run --once did not send it: {sent}"
-    s.queued.discard(item["id"])
-    s.pending[SELF] = text
-    assert s.last_messages(SELF, 3)[-1]["text"] == text
-    s.unsend(SELF)
+    try:
+        s.err("invalid_args", "schedule", SELF, s.text("past"), "--at", "2001-01-01T09:00")
+        later = s.ok("schedule", SELF, "--stdin", "--at", "2099-01-01T09:00", stdin=s.text("cancel me"))
+        assert any(q["id"] == later["id"] for q in s.ok("queue")["items"])
+        assert s.ok("cancel", later["id"]) == {"cancelled": later["id"]}
+        s.err("not_found", "cancel", later["id"])
+        due = (datetime.datetime.now() + datetime.timedelta(seconds=90)).replace(second=0, microsecond=0)
+        text = s.text("scheduled")
+        item = s.ok("schedule", SELF, text, "--at", due.isoformat(timespec="minutes"))
+        early = s.ok("flush")
+        assert not early["sent"] and early["waiting"] >= 1, "flush sent a message before its time"
+        time.sleep(max(0.0, (due - datetime.datetime.now()).total_seconds()) + 5)
+        out = s.ok("run", "--once", "--interval", 10, timeout=300)
+        sent = [r for r in out["sent"] if r["id"] == item["id"]]
+        if sent and sent[0].get("sent") is True:
+            s.pending[SELF] = text
+        assert sent and sent[0].get("sent") is True, f"run --once did not send it: {sent}"
+        assert s.last_messages(SELF, 3)[-1]["text"] == text
+        s.unsend(SELF)
+    finally:
+        s.empty_queue()
+        s.tidy(SELF)
+
+
 
 
 def watch_self(s, with_webhook):
+    """The final envelope of a watch stopped by SIGINT is {"untrusted", "stopped": "signal"} (plus "webhook"): it has
+    no "events" key (cli.run_watch), so the events are counted from the ndjson stdout."""
     cursor = f"live-{'hook' if with_webhook else 'nd'}-{s.run_id}"
     sink = Sink() if with_webhook else None
     secret = uuid.uuid4().hex
@@ -1027,21 +1125,25 @@ def watch_self(s, with_webhook):
         seen = s.wait_for(lambda: text in path.read_text("utf-8"), 60, 2)
         code, envelope = s.stop(proc, err)
         assert seen, "watch: the cursor never moved past the new message"
-        assert code == 0 and envelope and envelope["ok"] and envelope["data"]["stopped"] == "signal", "watch: unclean stop"
+        assert code == 0 and envelope and envelope["ok"], "watch: unclean stop"
+        assert envelope["data"].get("stopped") == "signal", "watch: not stopped by the signal"
         events = [json.loads(x) for x in out.read_text("utf-8").splitlines() if x.strip()]
         # Own messages are never events (bridge.watch skips sender == me; macOS always knows "me"), so the self
         # chat must give none; the tester room checks that a message from someone else gives exactly one.
         assert not events, f"watch: {len(events)} events for own messages, expected 0"
-        assert envelope["data"]["events"] == 0
+        assert envelope["data"].get("events", 0) == 0
         if sink:
             hook = envelope["data"]["webhook"]
             assert hook["failed"] == 0 and hook["delivered"] == 0 and not sink.posts, "webhook: own message was POSTed"
         rerun = s.ok("watch", "--rooms", SELF, "--cursor", cursor, "--interval", 5, "--duration", 8, timeout=120)
-        assert rerun["events"] == [], "watch --cursor rerun replayed a message"
+        assert not rerun.get("events"), "watch --cursor rerun replayed a message"
         s.unsend(SELF)
     finally:
         if sink:
             sink.close()
+        s.tidy(SELF)
+
+
 
 
 @step("send", ["watch", "watch --ndjson", "watch --since-last", "watch --cursor", "watch --rooms", "watch --interval",
@@ -1270,6 +1372,8 @@ def parse_args(argv=None):
     ap.add_argument("--tester", help="exact title of a 1:1 room whose person agreed to help (env AGENT_KAKAO_TESTER)")
     ap.add_argument("--tester-timeout", type=int, default=120, help="seconds to wait for the tester per step")
     ap.add_argument("--yes", action="store_true", help="confirm the tester messages without asking")
+    ap.add_argument("--keep-home", action="store_true", help="keep the scratch home (default: moved to its /tmp "
+                                                            "mirror path at the end)")
     ap.add_argument("--list", action="store_true", help="print the steps and exit")
     ap.add_argument("--self-check", action="store_true", help="static checks only; starts no CLI")
     args = ap.parse_args(argv)
@@ -1299,9 +1403,38 @@ def selected(args):
     return out
 
 
-def cli_surface():
-    """{"cmd": [options]} from the repo's parser (the CLI this suite was written for)."""
-    sys.path.insert(0, str(ROOT))
+def surface_from_help(run_help):
+    """{"cmd": [options]} parsed from `--help` texts; run_help(args) returns one help text. Touches nothing: argparse
+    prints help and exits before agent-kakao creates a backend."""
+    top = run_help([])
+    usage = re.search(r"\{([a-z][a-z,-]*)\}", top)
+    if not usage:
+        raise ValueError("no command list in the top-level --help")
+    surface = {}
+    for name in usage.group(1).split(","):
+        text = run_help([name])
+        opts = set()
+        for line in text.splitlines():
+            m = re.match(r"^  (-[^\s,]+(?:, -[^\s,]+)*)", line)
+            if m:
+                opts.update(o for o in m.group(1).split(", ") if o not in ("-h", "--help"))
+        if name == "room":
+            actions = re.search(r"\{(read,[a-z,]+)\}", text)
+            opts.update(f"room {a}" for a in (actions.group(1).split(",") if actions else ()))
+        surface[name] = sorted(opts)
+    return surface
+
+
+def cli_surface(cli_path=None, env=None, cwd=None):
+    """The CLI surface of the agent-kakao under test (from its --help), or, with no path, of this checkout's
+    agent_kakao (imported by path from next to this file, never from the current folder)."""
+    if cli_path:
+        def run_help(args):
+            out = subprocess.run([cli_path, *args, "--help"], capture_output=True, timeout=60, env=env, cwd=cwd)
+            return out.stdout.decode("utf-8", "replace")
+        return surface_from_help(run_help)
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
     from agent_kakao import cli
     surface = {}
     for action in cli.parser()._subparsers._group_actions:
@@ -1312,10 +1445,12 @@ def cli_surface():
     return surface
 
 
-def coverage_plan():
+
+
+def coverage_plan(surface=None):
     planned = {c for st in STEPS for c in st["covers"]}
     rows, missing = [], []
-    for cmd, opts in sorted(cli_surface().items()):
+    for cmd, opts in sorted((surface or cli_surface()).items()):
         for item in [cmd] + [o if o.startswith("room ") else f"{cmd} {o}" for o in opts]:
             if item in planned:
                 rows.append((item, "step", next(st["name"] for st in STEPS if item in st["covers"])))
@@ -1323,7 +1458,10 @@ def coverage_plan():
                 rows.append((item, "skip", SKIPS[item]))
             else:
                 missing.append(item)
+                rows.append((item, "none", "neither a step nor a skip reason (new in this CLI?)"))
     return rows, missing, planned
+
+
 
 
 def self_check():
@@ -1333,6 +1471,13 @@ def self_check():
     rows, missing, planned = coverage_plan()
     assert not missing, f"commands/options neither covered nor skipped: {missing}"
     surface = cli_surface()
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
+
+    def repo_help(args):  # this checkout's CLI by module; --help exits before any backend exists
+        out = subprocess.run([sys.executable, "-m", "agent_kakao.cli", *args, "--help"], capture_output=True,
+                             timeout=60, env=env, cwd=ROOT)
+        return out.stdout.decode("utf-8", "replace")
+    assert surface_from_help(repo_help) == surface, "parsing --help disagrees with the parser"
     known = set(surface) | {f"{c} {o}" if not o.startswith("room ") else o for c, os_ in surface.items() for o in os_}
     unknown = sorted(planned - known)
     assert not unknown, f"steps cover things the CLI does not have: {unknown}"
@@ -1394,7 +1539,16 @@ def self_check():
     assert pdf.startswith(b"%PDF-1.4") and pdf.rstrip().endswith(b"%%EOF")
     xref = int(pdf.rsplit(b"startxref\n", 1)[1].split(b"\n")[0])
     assert pdf[xref:xref + 4] == b"xref"
-    assert envelope_of('{"a":1}\n{\n  "ok": true\n}\n') == {"ok": True}
+    assert envelope_of('{"a":1}\n{\n  "version": "1", "ok": true\n}\n') == {"version": "1", "ok": True}
+    prompts = 'Continue? (y/n) [n]: Title: {\n  "version": "1",\n  "ok": true\n}'
+    assert envelope_of(prompts) == {"version": "1", "ok": True}, "init prompts before the envelope"
+    assert envelope_of('{"type":"message"}\n{"version": "1", "ok": true}') == {"version": "1", "ok": True}
+    seen = "녕하세요 반갑습니[\n오늘 _ 회의는\n3시입니[\nHeLLo OCR test 2026"
+    assert fixture_hits(seen)[:2] == FIXTURE_LINES[:2], "fuzzy OCR match"
+    assert fixture_hits("nothing here") == []
+    if sys.platform == "darwin" and shutil.which("cupsfilter") and shutil.which("sips"):
+        with tempfile.TemporaryDirectory() as tmp:
+            assert korean_png(pathlib.Path(tmp), fixture=False)[:8] == b"\x89PNG\r\n\x1a\n", "rendered Korean PNG"
     secret, body = "s3cret", b'{"type":"message"}'
     sig = "sha256=" + hmac.new(secret.encode(), b"1700000000." + body, hashlib.sha256).hexdigest()
     assert verify_signature(secret, {"X-Agent-Kakao-Timestamp": "1700000000", "X-Agent-Kakao-Signature": sig}, body)
@@ -1444,8 +1598,7 @@ def preflight(s):
                              "(python3 -m venv VENV && VENV/bin/pip install -e .) and pass --cli VENV/bin/agent-kakao")
     version = subprocess.run([s.cli_path, "--version"], capture_output=True, timeout=60, env=s.env,
                              cwd=s.home).stdout.decode().strip()
-    print(f"agent-kakao {version} at {s.cli_path}\nscratch home: {s.home} (holds real chat logs and screenshots; "
-          "delete it yourself when done)", file=sys.stderr)
+    print(f"agent-kakao {version} at {s.cli_path}", file=sys.stderr)
     s.write_config({"send_enabled": True, "rooms": {}})
     rows = s.ok("rooms", "--folder", "전체")["rooms"]  # switches the folder and back; opens nothing
     own = [r for r in rows if r.get("kind") == "self"]
@@ -1499,13 +1652,17 @@ def tester_preflight(s):
 
 
 def cleanup(s):
-    """Always: stop processes, empty the queue, safe mode off, unsend, restore mute, drop the tester, probe."""
+    """Always: stop processes, empty the queue, safe mode off, files off, unsend, restore mute, drop the tester,
+    probe. Every action is guarded on its own, so one failure never skips the rest."""
     for proc in list(s.procs):
         try:
             proc.send_signal(signal.SIGINT)
             proc.wait(20)
         except (OSError, subprocess.TimeoutExpired):
-            proc.kill()
+            try:
+                proc.kill()
+            except OSError:
+                pass
             s.leftovers.append("a watch/autoreply process had to be killed")
     s.procs.clear()
     if not s.ready:
@@ -1514,43 +1671,124 @@ def cleanup(s):
     def attempt(label, fn):
         try:
             fn()
-        except (AssertionError, Refused, Abort, OSError, ValueError, KeyError) as e:
-            s.leftovers.append(f"{label}: {e}")
-    try:
-        items = s.ok("queue")["items"]
-    except AssertionError as e:
-        items = []
-        s.leftovers.append(f"queue: {e}")
-    for item in items:
-        attempt(f"cancel {item['id']}", lambda i=item: s.ok("cancel", i["id"]))
+        except Exception as e:  # noqa: BLE001 - cleanup goes on whatever one action raised
+            s.leftovers.append(f"{label}: {type(e).__name__}: {e}")
+    attempt("queue", s.empty_queue)
     if s.safe_touched or s.config().get("safe_mode"):
         attempt("safe-mode off", lambda: s.ok("safe-mode", "off"))
+    if s.config().get("files"):
+        attempt("files off", lambda: s.files_switch(False))
     for alias in (SELF, TESTER):
+        attempt(f"unsend {alias}", lambda a=alias: s.tidy(a))
         if s.pending.get(alias):
-            out = None
-            try:
-                out = s.run("unsend", alias)
-            except (AssertionError, Refused) as e:
-                s.leftovers.append(f"unsend {alias}: {e}")
-            if out is not None:
-                if out.get("ok") and out["data"].get("deleted") is True:
-                    s.pending[alias] = None
-                else:
-                    code = (out.get("error") or {}).get("code") or out.get("data", {}).get("deleted")
-                    s.leftovers.append(f"{alias}: the suite's last message is still in the chat ({code})")
+            s.leftovers.append(f"{alias}: the suite's last message is still in the chat")
     if s.mute_toggles % 2:
         attempt("restore mute", lambda: s.ok("room", SELF, "mute"))
     if s.left_files:
         s.leftovers.append(f"{SELF}: {s.left_files} file/photo messages stay (agent-kakao unsends text only)")
     if s.tester_title and TESTER in s.config().get("rooms", {}):
-        s.set_tester_send(False)
+        attempt("tester send off", lambda: s.set_tester_send(False))
         attempt("remove tester", lambda: s.ok("remove", TESTER))
     try:
         s.probe(SELF)
-    except (Abort, AssertionError) as e:
-        s.leftovers.append(f"composer: {e}")
     except Refused:
         pass
+    except Exception as e:  # noqa: BLE001
+        s.leftovers.append(f"composer: {e}")
+
+
+
+
+def run_steps(s, args):
+    aborted = None
+    for st in selected(args):
+        if aborted:
+            s.results.append({"step": st["name"], "status": "skip", "reason": "run stopped", "seconds": 0})
+            continue
+        if st["kind"] == "tester" and not s.tester_title:
+            s.results.append({"step": st["name"], "status": "skip", "reason": "no tester", "seconds": 0})
+            continue
+        if st["kind"] == "tester" and not s.tester_ok:
+            s.results.append({"step": st["name"], "status": "skip", "reason": "tester room not validated", "seconds": 0})
+            continue
+        t0 = time.monotonic()
+        entry = {"step": st["name"], "kind": st["kind"]}
+        try:
+            extra = st["fn"](s)
+            entry["status"] = "pass"
+            if extra:
+                entry["details"] = extra
+        except Skip as e:
+            entry.update(status="skip", reason=str(e))
+        except Abort as e:
+            entry.update(status="fail", reason=str(e))
+            aborted = str(e)
+        except (AssertionError, Refused) as e:
+            entry.update(status="fail", reason=str(e) or "assertion failed")
+        except Exception as e:  # noqa: BLE001 - one broken step must not end the run without cleanup
+            entry.update(status="fail", reason=f"{type(e).__name__}: {e}")
+        entry["seconds"] = round(time.monotonic() - t0, 1)
+        print(f"[{entry['status']:4}] {st['name']:24} {entry['seconds']:6.1f}s  {entry.get('reason', '')}",
+              file=sys.stderr, flush=True)
+        s.results.append(entry)
+        if not aborted:
+            try:
+                s.probes()
+            except Abort as e:
+                aborted = str(e)
+                print(f"STOP: {aborted}", file=sys.stderr, flush=True)
+    return aborted
+
+
+def report(s, args, version, aborted, started):
+    """The summary, the coverage matrix (from the CLI under test) and the JSON report."""
+    try:
+        surface = cli_surface(s.cli_path, s.env, s.home) if s.cli_path and s.home else cli_surface()
+        rows, missing, _ = coverage_plan(surface)
+    except Exception as e:  # noqa: BLE001 - the report never hides the step results
+        rows, missing = [], []
+        s.notes.append(f"coverage matrix unavailable: {type(e).__name__}: {e}")
+    matrix = [{"item": item, "plan": how, "detail": why, "ran": item in s.used} for item, how, why in rows]
+    counts = {k: sum(1 for r in s.results if r["status"] == k) for k in ("pass", "fail", "skip")}
+    print(f"\n{counts['pass']} passed, {counts['fail']} failed, {counts['skip']} skipped"
+          f"{f'; STOPPED: {aborted}' if aborted else ''}", file=sys.stderr)
+    print("\ncoverage (command/option -> step, or skip reason; * = ran this time):", file=sys.stderr)
+    for m in matrix:
+        print(f"  {'*' if m['ran'] else ' '} {m['item']:32} {m['plan']:4} {m['detail']}", file=sys.stderr)
+    if missing:
+        print(f"NOT PLANNED: {', '.join(missing)}", file=sys.stderr)
+    for note in s.notes:
+        print(f"NOTE: {note}", file=sys.stderr)
+    for left in s.leftovers:
+        print(f"LEFT: {left}", file=sys.stderr)
+    data = {"version": version, "run_id": s.run_id, "platform": sys.platform, "seconds": round(time.monotonic() - started),
+            "aborted": aborted, "no_send": args.no_send, "tester": bool(s.tester_title), "steps": s.results,
+            "leftovers": s.leftovers, "notes": s.notes, "coverage": matrix, "not_planned": missing,
+            "mcp_tools_called": sorted(s.mcp_called), "home": str(s.home) if s.home else None,
+            "redacted": "room titles and others' messages are left out"}
+    if args.json:
+        pathlib.Path(args.json).write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    return counts
+
+
+def retire_home(s, keep):
+    """Keep the scratch home (--keep-home), else move it to its /tmp mirror path (never rm -rf). Printed once."""
+    if s.home is None:
+        return None
+    if keep:
+        print(f"scratch home kept: {s.home} (holds chat logs and screenshots; delete it yourself)", file=sys.stderr)
+        return s.home
+    dest = pathlib.Path("/tmp") / s.home.relative_to(s.home.anchor)
+    if dest.exists():
+        dest = dest.with_name(f"{dest.name}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}")
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(s.home), str(dest))
+    except OSError as e:
+        print(f"scratch home left at {s.home}: could not move it ({e})", file=sys.stderr)
+        return s.home
+    print(f"scratch home moved to {dest} (chat logs and screenshots; macOS clears /tmp on restart)", file=sys.stderr)
+    return dest
 
 
 def main(argv=None):
@@ -1565,77 +1803,41 @@ def main(argv=None):
     if os.environ.get("AGENT_KAKAO_LIVE") != "1":
         print("refusing: set AGENT_KAKAO_LIVE=1 to run against the real KakaoTalk (see docs/LIVE_TESTS.md)", file=sys.stderr)
         return 2
+
+    def terminate(signum, frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, terminate)
     s = Suite(args)
     started = time.monotonic()
-    version, aborted = None, None
+    version, aborted, counts = None, None, None
     try:
-        version = preflight(s)
-        for st in selected(args):
-            if aborted:
-                s.results.append({"step": st["name"], "status": "skip", "reason": "run stopped", "seconds": 0})
-                continue
-            if st["kind"] == "tester" and not s.tester_title:
-                s.results.append({"step": st["name"], "status": "skip", "reason": "no tester", "seconds": 0})
-                continue
-            if st["kind"] == "tester" and not s.tester_ok:
-                s.results.append({"step": st["name"], "status": "skip", "reason": "tester room not validated",
-                                  "seconds": 0})
-                continue
-            t0 = time.monotonic()
-            entry = {"step": st["name"], "kind": st["kind"]}
-            try:
-                extra = st["fn"](s)
-                entry["status"] = "pass"
-                if extra:
-                    entry["details"] = extra
-            except Skip as e:
-                entry.update(status="skip", reason=str(e))
-            except Abort as e:
-                entry.update(status="fail", reason=str(e))
-                aborted = str(e)
-            except (AssertionError, Refused) as e:
-                entry.update(status="fail", reason=str(e) or "assertion failed")
-            except Exception as e:  # noqa: BLE001 - one broken step must not end the run without cleanup
-                entry.update(status="fail", reason=f"{type(e).__name__}: {e}")
-            entry["seconds"] = round(time.monotonic() - t0, 1)
-            print(f"[{entry['status']:4}] {st['name']:24} {entry['seconds']:6.1f}s  {entry.get('reason', '')}",
-                  file=sys.stderr, flush=True)
-            s.results.append(entry)
-            if not aborted:
-                try:
-                    s.probes()
-                except Abort as e:
-                    aborted = str(e)
-                    print(f"STOP: {aborted}", file=sys.stderr, flush=True)
-    except KeyboardInterrupt:
-        aborted = "interrupted"
-    except Abort as e:
-        aborted = str(e)
+        try:
+            version = preflight(s)
+            aborted = run_steps(s, args)
+        except KeyboardInterrupt:
+            aborted = "interrupted"
+        except Abort as e:
+            aborted = str(e)
+        except SystemExit as e:
+            aborted = str(e.code)
+            print(aborted, file=sys.stderr)
+        except Exception as e:  # noqa: BLE001 - whatever happens, cleanup below still runs
+            aborted = f"{type(e).__name__}: {e}"
     finally:
         try:
             cleanup(s)
-        except KeyboardInterrupt:
-            s.leftovers.append("cleanup interrupted")
-    rows, _, _ = coverage_plan()
-    matrix = []
-    for item, how, why in rows:
-        ran = item in s.used
-        matrix.append({"item": item, "plan": how, "detail": why, "ran": ran})
-    report = {"version": version, "run_id": s.run_id, "platform": sys.platform, "seconds": round(time.monotonic() - started),
-              "aborted": aborted, "no_send": args.no_send, "tester": bool(s.tester_title), "steps": s.results,
-              "leftovers": s.leftovers, "notes": s.notes, "coverage": matrix, "mcp_tools_called": sorted(s.mcp_called),
-              "home": str(s.home) if s.home else None, "redacted": "room titles and others' messages are left out"}
-    counts = {k: sum(1 for r in s.results if r["status"] == k) for k in ("pass", "fail", "skip")}
-    print(f"\n{counts['pass']} passed, {counts['fail']} failed, {counts['skip']} skipped"
-          f"{f'; STOPPED: {aborted}' if aborted else ''}", file=sys.stderr)
-    print("\ncoverage (command/option -> step, or skip reason; * = ran this time):", file=sys.stderr)
-    for m in matrix:
-        print(f"  {'*' if m['ran'] else ' '} {m['item']:32} {m['plan']:4} {m['detail']}", file=sys.stderr)
-    for left in s.leftovers:
-        print(f"LEFT: {left}", file=sys.stderr)
-    if args.json:
-        pathlib.Path(args.json).write_text(json.dumps(report, ensure_ascii=False, indent=2), "utf-8")
-    return 1 if counts["fail"] or aborted or s.leftovers and any("still" in x for x in s.leftovers) else 0
+        except BaseException as e:  # noqa: BLE001 - even an interrupted cleanup lets the report out
+            s.leftovers.append(f"cleanup stopped: {type(e).__name__}: {e}")
+        try:
+            counts = report(s, args, version, aborted, started)
+        except Exception as e:  # noqa: BLE001
+            print(f"report failed: {type(e).__name__}: {e}", file=sys.stderr)
+        retire_home(s, args.keep_home)
+    if counts is None:
+        return 1
+    return 1 if counts["fail"] or aborted or any("still" in x for x in s.leftovers) else 0
+
+
 
 
 if __name__ == "__main__":

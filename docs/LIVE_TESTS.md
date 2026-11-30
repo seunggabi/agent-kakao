@@ -10,7 +10,9 @@ after a KakaoTalk or macOS update, or before a release.
   agreed to help with the steps that need someone else (see [With a tester](#with-a-tester)).
 - It uses a scratch `AGENT_KAKAO_HOME`: a new temp folder, or `--home` (an empty folder, or one this suite made before).
   Your real `~/.agent-kakao` is never read or written. The scratch home ends up holding chat logs and screenshots of
-  the rooms it touched. The path is printed at the start; delete the folder yourself when you are done.
+  the rooms it touched. At the end it is moved to its `/tmp` mirror path (for example
+  `/tmp/private/var/folders/.../agent-kakao-live-xxxx`; it is never removed with `rm -rf`), and the new path is printed
+  once. `--keep-home` leaves it where it is.
 - It runs the CLI (`--cli PATH`, default `agent-kakao` on PATH) and its MCP server over stdio. It parses the JSON
   envelopes and runs commands strictly one after another.
 - Before the first step, and after every step, it checks the composer with `send --dry-run`. If a draft is waiting or
@@ -64,6 +66,7 @@ exactly one.
 | `--no-send` | Read-side steps only. The runner itself refuses every command that sends or changes a chat. |
 | `--only a,b` / `--skip a,b` | Pick steps by name (`--list` prints them). |
 | `--home DIR` | Scratch home to use instead of a new temp folder. |
+| `--keep-home` | Keep the scratch home after the run instead of moving it to `/tmp`. |
 | `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps. Default: `~/Documents/카카오톡 받은 파일` if it exists; otherwise those steps skip. |
 | `--json FILE` | Machine-readable report: steps, timings, reasons, leftovers and coverage. It holds no room titles and no message text except the suite's own test strings. |
 | `--tester TITLE` | Exact title of the tester's 1:1 room (or env `AGENT_KAKAO_TESTER`). |
@@ -75,6 +78,15 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
 `AGENT_KAKAO_LIVE=1`.
 
 ## Expected results worth knowing
+
+- **Your own chat has no "delete for everyone".** `unsend --everyone` there fails with `unsend_unavailable`, so the
+  self-chat steps unsend with 나에게서만 삭제 (delete for me only) and `--everyone` is tested in the tester room.
+- **Every step that changes a state puts it back in its own `finally`:** safe mode, the files switch, mute, queued
+  items and its own last message. Cleanup runs once more at the end, and the report and coverage code can no longer
+  skip it.
+- **The coverage matrix comes from the `--help` of the CLI under test,** so the suite also works when run from outside
+  a checkout. The Korean test image is `tests/fixtures/ocr_ko.png`, found next to this file. If the fixture is
+  missing, the image is rendered at run time with `cupsfilter` and `sips`.
 
 - **Watch in your own chat reports no events.** `watch` reports messages from others only: on macOS your own messages
   always read as `(나)` and are skipped. In your own chat the suite therefore asserts three things:
