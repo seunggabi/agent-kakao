@@ -205,10 +205,10 @@ agent-kakao read "가족" -n 20
 | `approve` | 방별 | `false` | 보낼 때마다 PC에 예/아니요 창을 띄움(2분 지나면 보내지 않음) |
 | `signature` | 방별 | 없음 | 보내는 메시지 아래에 붙일 한 줄 |
 | `queue_when_locked` | 방별 | `true` | PC가 잠겨 있으면 대기열에 넣었다가 `run`·`flush`가 보냄 |
-| `max_per_minute` | 방별 | 10 | 1분에 보낼 수 있는 수(모든 방 합계) |
-| `min_interval_s` | 방별 | 3 | 한 방에 보내는 최소 간격(초) |
+| `max_per_minute` | 방별 | 10 | 1분에 보낼 수 있는 수(모든 방 합계). `null`이면 검사 안 함 |
+| `min_interval_s` | 방별 | 3 | 한 방에 보내는 최소 간격(초). `null`이면 검사 안 함 |
 | `max_sends` | 방별 | 없음 | 그 방에 보낼 수 있는 총 개수 |
-| `max_chars` | 방별 | 1000 | 메시지 길이 한도(서명 포함) |
+| `max_chars` | 방별 | 1000 | 메시지 길이 한도(서명 포함). `null`이면 검사 안 함 |
 | `duplicate_window_s` | 방별 | 60 | 같은 방에 같은 글을 이 시간(초) 안에 다시 보내면 거부 |
 | `max_unconfirmed` | 방별 | 2 | 전송 확인이 이만큼 연달아 안 되면 모든 전송을 멈춤 |
 | `keep_messages` | 방별 | 전부 | 로컬 로그에 남길 메시지 수 |
