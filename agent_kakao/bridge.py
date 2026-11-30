@@ -55,6 +55,27 @@ def safe_level(cfg):
 UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
+def _stamp(message):
+    """Where a message sits in time, as the copy gave it: date (None when the copy had no date line) and time."""
+    return {"date": message.get("date") or None, "time": message.get("time") or None} if message else None
+
+
+def coverage(messages, dropped_before=False, complete=False, stop_reason="unknown", **extra):
+    """How much a read covers. rows: messages returned; oldest/newest: the first and last of them; truncated_before:
+    the oldest returned message when older ones were dropped by a limit (None otherwise); complete: true only when
+    the reply provably holds the whole history it describes; stop_reason: why reading stopped."""
+    return {"rows": len(messages), "oldest": _stamp(messages[0] if messages else None),
+            "newest": _stamp(messages[-1] if messages else None),
+            "truncated_before": _stamp(messages[0]) if dropped_before and messages else None,
+            "complete": bool(complete), "stop_reason": stop_reason, **extra}
+
+
+def snapshot_id(messages):
+    """A short id for a loaded transcript; any change to it (a new, edited or deleted message) changes the id."""
+    key = json.dumps([[m.get("date"), m.get("time"), m.get("sender"), m.get("text")] for m in messages], ensure_ascii=False)
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+
+
 KINDS = {
     "image": {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".bmp"},
     "audio": {".m4a", ".mp3", ".aac", ".wav", ".ogg", ".amr"},
@@ -216,6 +237,7 @@ class Bridge:
         room = self.room(alias)  # the allowlist first, before the backend even starts
         current = parse(self.win.read_raw(self.hwnd(room)))
         self.current = current
+        self.current_meta = self._meta(len(current))
         saved = self.saved(alias)
         fresh = new_since(saved, current)
         if fresh:
@@ -225,12 +247,64 @@ class Bridge:
             self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in (lines[-keep:] if keep else lines)), "utf-8")
         return fresh
 
-    def read(self, alias, limit=30):
+    def _meta(self, count):
+        """What the backend reported about the read it just made: each message's sender_source (Windows names every
+        sender in its copy: explicit; a macOS list that does not line up with the parsed messages is not used), the
+        rows it skipped, and whether older history shows as not loaded (None when the backend cannot tell)."""
+        meta = getattr(self.win, "last_meta", None) if self._win is not None else None
+        if not isinstance(meta, dict):
+            return {"sources": ["explicit"] * count, "skipped": 0, "older_hidden": None, "split": False,
+                    "time_from": None}
+        sources = meta.get("sender_source")
+        clocks = meta.get("time_from")
+        # Rows between messages that could not be read are messages missing from the transcript: count them as
+        # skipped, so nothing that depends on an unbroken window claims to be complete.
+        return {"sources": sources if isinstance(sources, list) and len(sources) == count else [None] * count,
+                "skipped": meta.get("skipped", 0) + meta.get("unreadable", 0), "older_hidden": meta.get("older_hidden"),
+                "split": meta.get("split") is not False,
+                # unknown (not lined up) means any time may have come from an earlier message
+                "time_from": clocks if isinstance(clocks, list) and len(clocks) == count else ["previous"] * count}
+
+    def _annotated_at(self, indexes):
+        """Copies of the messages of self.current at these indexes, with sender_source and text_exact (copied text,
+        not recognized). Copies, so nothing stored or compared (logs, cursors, fingerprints) ever holds these keys."""
+        sources = self.current_meta["sources"]
+        return [{**self.current[i], "sender_source": sources[i], "text_exact": True} for i in indexes]
+
+    def read(self, alias, limit=30, offset=0, snapshot=None):
+        """The newest limit loaded messages. offset skips that many of the newest, for paging older over the same
+        snapshot; a snapshot that no longer matches the room is snapshot_changed (start again from offset 0)."""
+        offset = offset or 0
+        if offset < 0:
+            raise KakaoError("invalid_args", "offset is 0 or more")
+        if (offset or snapshot) and limit < 1:
+            raise KakaoError("invalid_args", "paging needs -n of 1 or more")
+        if offset and not snapshot:
+            raise KakaoError("invalid_args", "an offset needs the snapshot the first page returned")
         fresh = self.sync(alias)
-        tail = self.current[-limit:]
+        current = self.current
+        snap = snapshot_id(current)
+        if snapshot and snapshot != snap:
+            raise KakaoError("snapshot_changed", "the room changed since that page; read again from the first page")
+        if offset:
+            end = max(0, len(current) - offset)
+            tail = current[max(0, end - limit):end] if limit > 0 else []
+        else:
+            end = len(current)
+            tail = current[-limit:]
         for m in tail:
             m["links"] = URL_RE.findall(m["text"])
-        return {"untrusted": True, "new_count": len(fresh), "messages": tail}
+        start = end - len(tail)
+        meta = self.current_meta
+        # No 지난 대화 보기 row is the only end signal, and it is not proven to mean the start of the room (kept
+        # unchecked in docs/MACOS_NOTES.md), so a read never claims the whole history.
+        ended = start == 0 and not offset and meta["older_hidden"] is False and not meta["skipped"]
+        reason = "limit" if start > 0 else "end_of_list" if ended else "loaded_window"
+        return {"untrusted": True, "new_count": len(fresh), "messages": self._annotated_at(range(start, start + len(tail))),
+                "coverage": coverage(tail, start > 0, False, reason, loaded=len(current), skipped=meta["skipped"],
+                                     older_hidden=meta["older_hidden"]),
+                "snapshot": snap, "offset": offset, "has_more": start > 0,
+                "next_offset": offset + len(tail) if start > 0 else None}
 
     def history(self, alias):
         """Load the room's whole history into its log. The log holds it; only a summary comes back."""
@@ -238,17 +312,26 @@ class Bridge:
         was_open = room["title"] in self.win.chat_windows()
         hwnd = self.hwnd(room)
         current = parse(self.win.read_all(hwnd))
+        meta = self._meta(len(current))
+        load = getattr(self.win, "last_load", None)
+        reason = load.get("stop_reason", "unknown") if isinstance(load, dict) else "unknown"
         saved = self.saved(alias)
-        if len(current) < len(saved):
+        merged = len(current) < len(saved)
+        if merged:
             # The load stopped short or local history was cleared; keep the log and add only what is new.
             current = saved + new_since(saved, current)
         keep = self.var(room, "keep_messages")
+        stored = current[-keep:] if keep else current
         self.data.mkdir(parents=True, exist_ok=True)
-        self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in (current[-keep:] if keep else current)), "utf-8")
+        self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in stored), "utf-8")
         if not was_open:
             self.win.close_window(hwnd)
+        trimmed = len(stored) < len(current)
+        # end_of_list (no 지난 대화 보기 row left) is not proven to be the room's first message: never complete.
         return {"messages": len(current), "senders": sorted({m["sender"] for m in current}),
-                "first": current[0]["date"] if current else None, "log": str(self._log(alias))}
+                "first": current[0]["date"] if current else None, "log": str(self._log(alias)),
+                "coverage": coverage(stored, trimmed, False, "limit" if trimmed else reason, skipped=meta["skipped"],
+                                     merged_with_log=merged, older_hidden=meta["older_hidden"])}
 
     def _gates(self, alias, room, key):
         """Every check a send passes before anything is typed. Shared by text and file sends.
@@ -547,16 +630,33 @@ class Bridge:
         """Messages from the last N minutes in several rooms. Closed rooms are skipped unless open_rooms is set."""
         import datetime
         since = datetime.datetime.now() - datetime.timedelta(minutes=minutes)
-        out, errors = {}, {}
+        out, errors, covered = {}, {}, {}
         for alias in self._aliases(aliases, open_only=not open_rooms):
             try:
                 self.sync(alias)
             except KakaoError as e:
                 errors[alias] = e.code
                 continue
-            fresh = [m for m in self.current if (t := when(m)) is not None and t >= since]
-            out[alias] = fresh[-limit:]
-        return {"untrusted": True, "since": since.isoformat(timespec="minutes"), "rooms": out, "errors": errors}
+            idx = [i for i, m in enumerate(self.current) if (t := when(m)) is not None and t >= since]
+            picked = idx[-limit:]
+            out[alias] = self._annotated_at(picked)
+            undated = sum(1 for m in self.current if when(m) is None)
+            # A time taken from an earlier message is a lower bound: the message may be newer, inside the range,
+            # while its time says before it. Such a message before `since` breaks the proof like an undated one.
+            clocks = self.current_meta["time_from"] or []
+            undated += sum(1 for i, m in enumerate(self.current) if i < len(clocks) and clocks[i] == "previous"
+                           and (t := when(m)) is not None and t < since)
+            # A dated message older than `since` in an unbroken window means the window reaches back past the
+            # range, so nothing in the range can be missing from it.
+            reached = any((t := when(m)) is not None and t < since for m in self.current)
+            dropped = len(picked) < len(idx)
+            meta = self.current_meta
+            whole = reached and not dropped and not undated and not meta["skipped"] and not meta["split"]
+            covered[alias] = coverage(out[alias], dropped, whole,
+                                      "limit" if dropped else "since_reached" if reached else "loaded_window",
+                                      undated=undated)
+        return {"untrusted": True, "since": since.isoformat(timespec="minutes"), "rooms": out, "errors": errors,
+                "coverage": covered}
 
     def _logs(self, alias=None):
         """(room, messages) for one room's log or every log. No KakaoTalk access."""
@@ -580,21 +680,34 @@ class Bridge:
                                     "before": messages[max(0, i - context):i], "after": messages[i + 1:i + 1 + context]})
             else:
                 results += [{"room": name, **hit} for hit in search_messages(messages, query, context)]
+        # Logs hold only what read and history saved, so a search is never proof that nothing else was said.
+        reason = "limit" if len(results) > limit else "end_of_log"
         if rank:
             results.sort(key=lambda r: -r["score"])
-            return {"untrusted": True, "query": query, "total": len(results), "hits": results[:limit]}
-        return {"untrusted": True, "query": query, "total": len(results), "hits": results[-limit:]}
+            hits = results[:limit]  # cut by score, not age: the dropped hits are not all older
+            import datetime
+            by_time = sorted(hits, key=lambda h: (when(h["message"]) or datetime.datetime.min, h["room"], h["index"]))
+            return {"untrusted": True, "query": query, "total": len(results), "hits": hits,
+                    "coverage": coverage([h["message"] for h in by_time], False, False, reason,
+                                         omitted=len(results) - len(hits))}
+        hits = results[-limit:]
+        # Across several logs the hits are in room order, not time order: the cut is not "everything before".
+        one_room = len({h["room"] for h in results}) <= 1
+        return {"untrusted": True, "query": query, "total": len(results), "hits": hits,
+                "coverage": coverage([h["message"] for h in hits], one_room and len(hits) < len(results), False, reason,
+                                     omitted=len(results) - len(hits))}
 
     def missed(self, alias=None, peek=False, everything=False):
         """What others wrote since my last message or since the last catch-up, per room.
         Refreshes open rooms first. Marks the catch-up point unless peek is set.
         Returns the newest 100 per room, or up to 2000 with everything, so a summary can cover every message."""
         state = self.state()
-        rooms, errors = {}, {}
+        rooms, errors, windows = {}, {}, {}
         targets = [alias] if alias else self._aliases()
         for a in targets:
             try:
                 self.sync(a)
+                windows[self._log(a).stem] = (self.current, self.current_meta)
             except KakaoError as e:
                 errors[a] = e.code
         for name, messages in self._logs(alias):
@@ -611,8 +724,17 @@ class Bridge:
             fresh = [m for m in messages[start + 1:] if m["sender"] != me]
             if fresh:
                 cap = 2000 if everything else 100  # ponytail: hard cap keeps one reply readable; page if rooms exceed it
-                rooms[name] = {"messages": fresh[-cap:], "count": len(fresh), "omitted": max(0, len(fresh) - cap),
-                               "overview": overview(fresh, self.config().get("keywords", []))}
+                omitted = max(0, len(fresh) - cap)
+                # Complete only when the window just read holds the anchor and, after it, exactly what the log holds:
+                # then no message since the anchor can be missing between reads.
+                window, meta = windows.get(name, (None, None))
+                after = messages[start + 1:]
+                anchored = start >= 0 and window is not None and not meta["skipped"] and not meta["split"] and any(
+                    window[k] == messages[start] and window[k + 1:] == after for k in range(len(window)))
+                rooms[name] = {"messages": fresh[-cap:], "count": len(fresh), "omitted": omitted,
+                               "overview": overview(fresh, self.config().get("keywords", [])),
+                               "coverage": coverage(fresh[-cap:], omitted > 0, anchored and not omitted,
+                                                    "limit" if omitted else "anchor_reached" if start >= 0 else "end_of_log")}
             if not peek and messages:
                 last = messages[-1]
                 state["rooms"].setdefault(name, {})["caught_up"] = {
@@ -802,8 +924,11 @@ class Bridge:
         if not self.current:
             raise KakaoError("empty_transcript", "the room has no messages")
         last = self.current[-1]
+        info = self._annotated_at([len(self.current) - 1])[0]
+        extra = {"sender_source": info["sender_source"], "text_exact": True}
+        cover = coverage([last], len(self.current) > 1, False, "last_message")
         if not truncated(last["text"]):
-            return {"untrusted": True, "message": last, "full": False}
+            return {"untrusted": True, "message": {**last, **extra}, "full": False, "coverage": cover}
         hwnd = self.hwnd(room)
         self.sync(alias)
         if not self.current or self.current[-1] != last:
@@ -811,7 +936,8 @@ class Bridge:
         text = self.win.open_full(hwnd)
         if not same_text(last["text"], text):
             raise KakaoError("bubble_mismatch", "the viewer showed another message; the cut text is in message")
-        return {"untrusted": True, "message": {**last, "text": text}, "full": True, "chars": len(text)}
+        return {"untrusted": True, "message": {**last, "text": text, **extra}, "full": True, "chars": len(text),
+                "coverage": cover}
 
     def screenshot(self, alias, ocr=False):
         """Save a PNG of the room's chat window for an agent to look at (photos, emoticons, layout).
@@ -845,7 +971,7 @@ class Bridge:
         """Put the recognized text in out["ocr"]. The PNG is kept when recognition fails: the failure goes in
         out["ocr_error"] instead of failing the command that captured it."""
         try:
-            out["ocr"] = ocr_mod.recognize(path)
+            out["ocr"] = {**ocr_mod.recognize(path), "text_exact": False}  # recognized, not copied: may differ
         except KakaoError as e:
             out["ocr_error"] = {"code": e.code, "message": str(e).split(": ", 1)[-1], "retry": "no"}
         return out
@@ -864,7 +990,7 @@ class Bridge:
                              "folder with files: true")
         if kind_of(path) != "image":
             raise KakaoError("not_an_image", path.name)
-        return {"path": str(path), **ocr_mod.recognize(path)}
+        return {"path": str(path), **ocr_mod.recognize(path), "text_exact": False}
 
     def send_file(self, alias, path):
         """Send one file or image to a room that allows sending, under the same gates and limits as text."""

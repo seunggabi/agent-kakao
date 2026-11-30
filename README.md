@@ -41,7 +41,7 @@ agent-kakao read family -n 20
 
 | 분야 | 명령 |
 |---|---|
-| 읽기 | `read`, `history`(과거 대화 전체), `full`(약 500자에서 잘린 메시지), `recent`(여러 방 한 번에) |
+| 읽기 | `read`, `history`(과거 대화 전체), `full`(약 500자에서 잘린 메시지), `recent`(여러 방 한 번에). 결과의 `coverage`에는 읽은 범위, 잘린 앞부분(`truncated_before`), 전체를 다 읽었는지(`complete`), 멈춘 이유(`stop_reason`)가 나옵니다. `read --offset --snapshot`으로 이전 페이지를 읽고, 메시지마다 `sender_source`와 `text_exact`(OCR이면 false)가 붙습니다 |
 | 따라잡기 | `missed`(내 마지막 메시지 이후), `unread`(안 읽은 방, 열지 않고), `digest`(방별 개요), `todos`(약속과 마감, `--ics`로 캘린더 파일) |
 | 방 목록과 대화상대(macOS) | `folders`(채팅방 폴더와 안 읽은 수), `rooms --folder 안읽음`(그 폴더의 방, 열지 않고), `members`(단체방 대화상대와 방장·부방장) |
 | 검색과 로그 | `search`(`--rank`로 BM25), `stats`, `export`(Markdown, JSONL), `style`(그 방에서 내 말투) |
