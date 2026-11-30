@@ -830,14 +830,15 @@ class Bridge:
         """Send queued and due scheduled messages, oldest first, while the PC is unlocked. Items are taken out of the
         queue one at a time under the lock, so two runners never send the same item; every outcome is reported."""
         import datetime
-        results = []
+        results, held = [], set()
         while True:
             with self.lock():
                 if self.win.locked():
                     break
                 state = self.state()
                 now = datetime.datetime.now()
-                due = sorted((q for q in state.get("queue", []) if not q["at"] or datetime.datetime.fromisoformat(q["at"]) <= now),
+                due = sorted((q for q in state.get("queue", []) if q["id"] not in held
+                              and (not q["at"] or datetime.datetime.fromisoformat(q["at"]) <= now)),
                              key=lambda q: q["at"] or "")
                 if not due:
                     break
@@ -852,6 +853,7 @@ class Bridge:
                         state = self.state()
                         state.setdefault("queue", []).insert(0, item)
                         self._save_state(state)
+                        held.add(item["id"])  # skipped for the rest of this pass; `run` tries it again later
                         out["requeued"] = True
                 except Exception as e:  # noqa: BLE001 - one bad item must not hide the others
                     out = {"error": "internal", "message": f"{type(e).__name__}: {e}"}
@@ -859,8 +861,6 @@ class Bridge:
             results.append(result)
             if on_result:
                 on_result(result)
-            if out.get("requeued"):
-                break  # it is first in line again; `run` tries it on its next pass
             self.sleep(1)
         waiting = len(self.state().get("queue", []))
         return {"sent": results, "waiting": waiting, "locked": self.win.locked()}

@@ -32,6 +32,11 @@ def _no_dialog(title, text):
 
 backends.pick = _no_backend
 backends.approve_dialog = _no_dialog
+# Bridge bound the real dialog as a default argument when it was defined; swap that default too.
+_defaults = list(Bridge.__init__.__defaults__)
+_defaults[Bridge.__init__.__code__.co_varnames.index("approve") - 1] = _no_dialog  # every argument after self has a default
+Bridge.__init__.__defaults__ = tuple(_defaults)
+assert Bridge().approve is _no_dialog
 backends.health = lambda tested=(): [("fake_backend", True, "")]
 
 

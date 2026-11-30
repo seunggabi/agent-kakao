@@ -408,6 +408,18 @@ def test_flush_keeps_rate_limited_items_for_later():
         assert c.win.sent == ["첫째", "둘째"] and c.b.queue()["items"] == []
 
 
+def test_flush_does_not_hold_other_rooms_behind_a_waiting_one():
+    with room({"a": {**ROOM, "reply_wait_s": 3600}, "b": ROOM}) as c:
+        c.b.send("a", "질문")
+        c.win.is_locked = True
+        c.b.send("a", "추가")
+        c.b.send("b", "다른 방")
+        c.win.is_locked = False
+        out = c.b.flush()
+        assert c.win.sent == ["질문", "다른 방"], out
+        assert [i["text"] for i in c.b.queue()["items"]] == ["추가"] and out["waiting"] == 1
+
+
 def test_flush_reports_and_drops_an_item_whose_room_was_closed():
     with room({"a": ROOM}) as c:
         c.win.is_locked = True
