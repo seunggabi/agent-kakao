@@ -401,7 +401,7 @@ def test_flush_keeps_rate_limited_items_for_later():
         c.win.is_locked = False
         out = c.b.flush()  # 1.4 s of the code's own pauses is shorter than the 3 s gap
         assert c.win.sent == ["첫째"] and [i["text"] for i in c.b.queue()["items"]] == ["둘째"], out
-        assert out["sent"][1]["waiting"] == "rate_limited" and "error" not in out["sent"][1], "a wait is not an error"
+        assert out["sent"][1]["held"] == "rate_limited" and "error" not in out["sent"][1], "a wait is not an error"
         c.clock.t += 5
         c.b.flush()
         assert c.win.sent == ["첫째", "둘째"] and c.b.queue()["items"] == []
@@ -436,7 +436,7 @@ def test_flush_keeps_a_rooms_order_while_it_awaits_a_reply():
         two_rooms_with_a_queue(c, "x")
         out = c.b.flush()
         assert c.win.sent == ["질문", "other"] and [q["text"] for q in c.b.queue()["items"]] == ["first", "second"]
-        assert [r.get("waiting") for r in out["sent"] if r["room"] == "x"] == ["awaiting_reply"], "reported once"
+        assert [r.get("held") for r in out["sent"] if r["room"] == "x"] == ["awaiting_reply"], "reported once"
 
 
 def test_flush_does_not_hold_other_rooms_behind_a_waiting_one():

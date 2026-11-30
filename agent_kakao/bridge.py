@@ -852,9 +852,9 @@ class Bridge:
                     break
                 state = self.state()
                 now = datetime.datetime.now()
-                safe = self.config().get("safe_mode")  # scheduled items wait in the queue while safe mode is on
+                paused = self.config().get("safe_mode")  # scheduled items wait in the queue while safe mode is on
                 due = sorted((q for q in state.get("queue", []) if q["room"] not in held
-                              and (not q["at"] or not safe and datetime.datetime.fromisoformat(q["at"]) <= now)),
+                              and (not q["at"] or not paused and datetime.datetime.fromisoformat(q["at"]) <= now)),
                              key=lambda q: q["at"] or "")
                 if not due:
                     break
@@ -872,7 +872,7 @@ class Bridge:
                         # The whole room waits for the rest of this pass, so its messages keep their order;
                         # other rooms go on. `run` tries again on its next pass.
                         held.add(item["room"])
-                        out = {"waiting": e.code}
+                        out = {"held": e.code}  # top-level "waiting" stays the count still queued
                 except Exception as e:  # noqa: BLE001 - one bad item must not hide the others
                     out = {"error": "internal", "message": f"{type(e).__name__}: {e}"}
             result = {"id": item["id"], "room": item["room"], **out}
