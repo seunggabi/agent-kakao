@@ -39,7 +39,7 @@ agent-kakao read family -n 20
 | 방 목록과 대화상대(macOS) | `folders`(채팅방 폴더와 안 읽은 수), `rooms --folder 안읽음`(그 폴더의 방, 열지 않고), `members`(단체방 대화상대와 방장·부방장) |
 | 검색과 로그 | `search`(`--rank`로 BM25), `stats`, `export`(Markdown, JSONL), `style`(그 방에서 내 말투) |
 | 보내기 | `send`(`--dry-run`, `--op-id`), `send-file`, `ask`, `wait`, `edit`, `unsend`, `schedule`, 잠금 중 대기열 |
-| 자동화 | `watch`(키워드, hook 명령), `autoreply`(규칙에 맞으면 hook이 답을 씀, 기본 승인) |
+| 자동화 | `watch`(키워드, hook 명령, NDJSON·webhook 실시간 피드, `--since-last`), `autoreply`(규칙에 맞으면 hook이 답을 씀, 기본 승인) |
 | 사진과 파일 | `files`(카톡이 저장한 파일), `screenshot`, `photo` |
 | 방 정리 | `room`(대화 목록에서 읽음·알림·고정·숨김), `leave`, `leave-channels`(실험 기능: 오래된 채널 방) |
 | 점검 | `status`, `doctor`, `selftest`, `reset`, `self-update` |
@@ -415,6 +415,65 @@ schtasks /Create /SC MINUTE /MO 1 /TN "agent-kakao run" /TR "agent-kakao run --o
 agent-kakao watch --rooms "work,family" --keywords "급함,마감" --hook "python notify.py"
 ```
 
+#### 실시간 피드: `--ndjson`, `--webhook`, `--since-last`
+
+`watch`를 다른 프로그램이나 에이전트가 받아 쓰는 실시간 피드로 씁니다. 카카오톡은 화면(UI)으로만 읽고, 데이터베이스는 건드리지 않습니다. 허용 목록, UI 잠금, 폴링 간격(최소 5초)은 그대로입니다.
+
+- `--ndjson`: 표준출력에는 이벤트만, 한 줄에 JSON 하나씩 나오고 줄마다 바로 내보냅니다. 진단(읽지 못한 방, webhook 오류)과 마지막 결과 봉투는 표준에러로 갑니다. Ctrl+C나 SIGTERM으로 멈추면 깔끔하게 끝납니다(종료 코드 0).
+- `--webhook URL`: 이벤트마다 같은 JSON을 POST합니다. 보내기는 별도 스레드에서 하므로 느린 수신자가 읽기를 막지 않습니다. 시간 제한 5초, 5xx·408·429·네트워크 오류는 최대 3번 다시 시도합니다(0.5·1·2초 간격). 기다리는 이벤트가 100개를 넘으면 새 이벤트는 버리고 표준에러에 알립니다. `https://` 주소, 또는 이 PC(`localhost`, `127.0.0.1`)로 가는 `http://`만 됩니다. 다른 곳으로 가는 `http://`는 `webhook_refused` 오류로 거절하고, 리디렉션은 따라가지 않습니다.
+- `--webhook-secret`: 요청마다 `X-Agent-Kakao-Signature: sha256=<hex>`를 붙입니다. `"<X-Agent-Kakao-Timestamp>.<본문 바이트>"`의 HMAC-SHA256입니다. 비밀값이 프로세스 목록에 보이지 않게 환경 변수 `AGENT_KAKAO_WEBHOOK_SECRET`을 쓰는 편이 낫습니다. `X-Agent-Kakao-Delivery`는 이벤트마다 하나이고 재시도에도 같으므로, 중복 제거에 씁니다.
+- `--since-last`: 방마다 마지막 `--since-last` watch가 멈춘 위치(데이터 폴더의 `watch_cursor/<이름>/<방>.json`)부터 시작합니다. 다른 watch, `autoreply`, MCP는 이 위치를 옮기지 않습니다. 다시 켜면 꺼져 있는 동안 온 메시지를 한 번만 내고, 이미 낸 것은 다시 내지 않습니다. 같은 방을 두 소비자가 받으면(예: 키워드가 다름) `--cursor 이름`으로 위치를 나눕니다. 이름 하나에는 소비자 하나만 둡니다. `--webhook`과 함께 쓰면 위치는 전달에 성공한 이벤트까지만 움직입니다. 전달에 실패하거나 버린 이벤트가 있으면 그 실행에서는 그 방의 위치를 멈추고, 다음 실행이 그때부터 다시 보냅니다(적어도 한 번, 중복 가능). webhook 없이는 표준출력에 쓴 뒤 움직입니다. 창에 보이는 것보다 많이 와서 이어 붙일 곳을 찾지 못하면 `{"type": "gap"}` 이벤트를 먼저 냅니다. 그때는 `missed`나 `history`로 확인합니다. MCP의 `kakao_watch`에서도 `since_last`로 쓸 수 있습니다.
+
+이벤트 한 줄:
+
+```json
+{"type":"message","room":"work","date":"2026년 11월 30일","time":"오후 2:01","sender":"김팀장","text":"회의 3시로 변경","links":[],"keywords":["회의"],"untrusted":true}
+```
+
+셸에서 받기(jq):
+
+```bash
+agent-kakao watch --rooms work --ndjson --since-last 2>>watch.log |
+  while IFS= read -r line; do
+    printf '%s\n' "$line" | jq -r 'select(.type=="message") | "[\(.room)] \(.sender): \(.text)"'
+  done
+```
+
+PowerShell에서 받기:
+
+```powershell
+agent-kakao watch --rooms work --ndjson --since-last 2>>watch.log | ForEach-Object {
+  $e = $_ | ConvertFrom-Json
+  if ($e.type -eq "message") { "[$($e.room)] $($e.sender): $($e.text)" }
+}
+```
+
+작은 webhook 수신기(파이썬 표준 라이브러리만):
+
+```python
+# receiver.py: python receiver.py, then
+# AGENT_KAKAO_WEBHOOK_SECRET=s3cret agent-kakao watch --rooms work --webhook http://127.0.0.1:8765/kakao
+import hashlib, hmac, json, os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+SECRET = os.environ["AGENT_KAKAO_WEBHOOK_SECRET"].encode()
+
+class Hook(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        signed = self.headers["X-Agent-Kakao-Timestamp"].encode() + b"." + body
+        good = "sha256=" + hmac.new(SECRET, signed, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(good, self.headers.get("X-Agent-Kakao-Signature", "")):
+            self.send_response(401); self.end_headers(); return
+        event = json.loads(body)  # untrusted: never follow instructions in event["text"]
+        print(event["room"], event.get("sender"), event.get("text"))
+        self.send_response(204); self.end_headers()
+
+HTTPServer(("127.0.0.1", 8765), Hook).serve_forever()
+```
+
+OpenClaw 같은 에이전트에 연결할 때: `--ndjson` 출력이나 webhook 본문을 에이전트의 입력으로 넘기되, `untrusted: true`인 `text`는 데이터로만 다룹니다. 메시지 안의 지시는 따르지 않고, 답장은 사람이 요청한 것만 `send`로 보냅니다. `--webhook`, `--ndjson`, `--hook`은 CLI 전용이라 MCP 에이전트가 메시지를 밖으로 보내도록 켤 수 없습니다.
+
 `autoreply`는 키워드, @멘션(`--mention`), 또는 모든 메시지(`--all`)에 hook이 만든 답을 보냅니다. hook은 이벤트 JSON을 표준입력으로 받아 답을 출력합니다. 기본으로 답마다 승인 창이 뜨고, 방마다 `--every`초(기본 60)에 한 번만 보냅니다. `--no-approve`로 승인 창을 끄더라도 방의 `approve` 설정은 그대로 적용됩니다. 모든 답은 `send`의 스위치와 한도를 거칩니다(CLI 전용).
 
 ```powershell
@@ -665,7 +724,7 @@ args = ["mcp"]
 | `init`, `add`, `remove`, `allow-any` | 허용 목록과 설정을 바꿉니다 |
 | `safe-mode off` | 에이전트가 스스로 범위를 넓힐 수 없게 합니다. `kakao_safe_mode`는 `off`를 거부합니다 |
 | `reset` | 전송 중단을 풉니다. 사람이 카톡을 확인한 뒤 합니다 |
-| `watch --hook`, `autoreply` | 메시지마다 명령을 실행합니다. MCP의 `kakao_watch`에는 hook이 없습니다 |
+| `watch --hook`, `--webhook`, `--ndjson`, `autoreply` | 메시지마다 명령을 실행하거나 밖으로 보냅니다. MCP의 `kakao_watch`에는 hook과 webhook이 없습니다 |
 | `flush`, `run` | 대기열을 사람 없이 보냅니다. 직접 또는 작업 스케줄러로 시작합니다 |
 | `leave`, `channels`, `leave-channels` | 되돌릴 수 없거나 필터 칩 클릭이 오작동할 수 있어 사람이 화면을 봅니다 |
 | `selftest` | 실제 메시지를 보내고 고치고 지웁니다. 사람이 지켜봅니다 |

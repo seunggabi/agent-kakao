@@ -97,18 +97,20 @@ def test_unknown_and_private_arguments_are_dropped():
     with room({"a": ROOM}) as c:
         seen = {}
 
-        def watch(aliases=None, keywords=(), interval=15, duration=None, on_event=None):
-            seen.update(aliases=aliases, duration=duration, on_event=on_event)
+        def watch(aliases=None, keywords=(), interval=15, duration=None, on_event=None, since_last=False, on_error=None,
+                  cursor=None, checkpoint=None):
+            seen.update(aliases=aliases, duration=duration, on_event=on_event, checkpoint=checkpoint)
             return {"untrusted": True, "events": []}
         c.b.watch = watch
-        serve(c, call(1, "kakao_watch", {"_cli": True, "_on_event": "x", "evil": 1}))
-        assert seen == {"aliases": None, "duration": 60, "on_event": None}, "MCP always gets a bounded watch"
+        serve(c, call(1, "kakao_watch", {"_cli": True, "_on_event": "x", "_checkpoint": "x", "evil": 1}))
+        assert seen == {"aliases": None, "duration": 60, "on_event": None, "checkpoint": None}, \
+            "MCP always gets a bounded watch"
 
 
 def test_open_ended_numbers_are_clamped():
     with room({"a": ROOM}) as c:
         seen = {}
-        c.b.watch = lambda aliases=None, keywords=(), interval=15, duration=None, on_event=None: seen.update(
+        c.b.watch = lambda aliases=None, keywords=(), interval=15, duration=None, *rest: seen.update(
             duration=duration) or {}
         c.b.read = lambda alias, limit=30: seen.update(limit=limit) or {}
         c.b.wait_reply = lambda alias, timeout=None: seen.update(timeout=timeout) or {}
