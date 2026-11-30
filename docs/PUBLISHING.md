@@ -2,6 +2,53 @@
 
 Steps that need the maintainer's own accounts. Nothing here runs automatically.
 
+## Release checklist
+
+Users only ever get tagged releases, never untagged main: the README and site commands install the release tag's
+tarball, the one-line installers are fetched from the release tag and install `releases/latest`, `self-update`
+installs `releases/latest`, and the site deploys from the release tag.
+
+1. On a branch from main, bump the four version fields: `version` in `pyproject.toml`, `__version__` in
+   `agent_kakao/__init__.py`, and `version` and `packages[0].version` in `server.json` (also the example JSON
+   `"version"` in both READMEs).
+2. In the same change, point every install URL in `README.md`, `README.en.md`, `site/index.html` and
+   `site/en/index.html` at the new tag: `.../archive/refs/tags/vX.Y.Z.tar.gz` (pip, pipx, uvx) and
+   `https://raw.githubusercontent.com/seunggabi/agent-kakao/vX.Y.Z/install.sh` (and `install.ps1`).
+   `tests/docs_check.py` fails until all of them equal `pyproject.toml`, so neither can be forgotten.
+3. Open a pull request to main and wait for every CI job to be green, then merge it.
+4. Optional, for a change that touches the macOS or Windows UI: mark the merge commit as a release candidate,
+   `git tag vX.Y.Z-rc1 && git push origin vX.Y.Z-rc1`, check it out on a real Mac with KakaoTalk signed in, and run
+   `AGENT_KAKAO_LIVE=1 python tests/live/live_check.py`. `releases/latest`, Homebrew, Scoop and the site do not
+   move for an rc tag. The tag also starts `release.yml`, whose first step stops it because the version fields say
+   `X.Y.Z`, not `X.Y.Z-rc1`, so nothing is published from it (to publish an rc to PyPI and Releases instead, the
+   version fields and install URLs would have to say the rc version).
+5. Tag the same commit as the stable release: `git tag vX.Y.Z && git push origin vX.Y.Z`. `release.yml` checks the
+   tag against the version fields, publishes to PyPI, attaches the exe, bumps Homebrew and Scoop, and dispatches
+   `pages.yml` for the tag. From then on `releases/latest`, and so the installers and `self-update`, give this version.
+
+Until the new tag exists, the README on main points at a tag that is not there yet; merge the release pull request
+just before tagging.
+
+Branches: all work goes to main through pull requests. A `release/x.y` branch is made only to backport a hotfix to an
+older minor line (cut from its last `vX.Y.Z` tag, bump the patch version, tag `vX.Y.Z+1` from that branch); it is
+never merged back, and the fix lands on main by its own pull request. `release.yml` marks a backport release not latest and leaves the site, Homebrew
+and Scoop on the newest version (`packaging/newest_tag.py`); a `release/x.y` branch cut before 1.2.0 must first take
+`release.yml`, `pages.yml` and `packaging/newest_tag.py` from main, since a tag runs the workflows in its own commit.
+
+## GitHub Pages
+
+`.github/workflows/pages.yml` publishes `site/` from a stable release tag, never from main: on `release: published`,
+and on `workflow_dispatch` with a `tag` input, which `release.yml`'s `pages` job uses after each stable tag (a release
+that the workflow creates with `GITHUB_TOKEN` does not fire the release trigger). To redeploy by hand: Actions,
+pages, Run workflow on main with the tag. A pre-release never deploys.
+
+The `github-pages` environment only allows deployments from main by default. A dispatched run is on main and passes;
+for the `release: published` trigger (a release published by hand), the run's ref is the tag, so allow tags once:
+
+```bash
+gh api -X POST repos/seunggabi/agent-kakao/environments/github-pages/deployment-branch-policies -f name='v*' -f type=tag
+```
+
 ## PyPI
 
 ```powershell

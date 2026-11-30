@@ -21,7 +21,7 @@ agent-kakao read family -n 20
 
 ```json
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "ok": true,
   "command": "read",
   "data": {
@@ -73,7 +73,7 @@ Windows 10 or 11 with KakaoTalk for Windows, or macOS with KakaoTalk for Mac fro
 
 ### Windows
 
-Starting with the next release (1.2.0), every release has a standalone 64-bit `agent-kakao.exe` with its own Python, and its SHA-256 in `agent-kakao.exe.sha256`, on [Releases](https://github.com/seunggabi/agent-kakao/releases). 1.1.0 does not have it yet; until then use pip or pipx below.
+Since 1.2.0, every release has a standalone 64-bit `agent-kakao.exe` with its own Python, and its SHA-256 in `agent-kakao.exe.sha256`, on [Releases](https://github.com/seunggabi/agent-kakao/releases). Releases up to 1.1.0 do not have it.
 
 With [Scoop](https://scoop.sh) (update with `scoop update agent-kakao`):
 
@@ -97,14 +97,15 @@ Move it to a folder on `PATH`. It is not code-signed, so SmartScreen may warn on
 The one-line PowerShell installer also works. With Python 3.11 or later it installs with pipx or pip, fixes `PATH` and runs `doctor`. Without Python it offers to download `agent-kakao.exe` instead and installs it to `%LOCALAPPDATA%\Programs\agent-kakao` only if its SHA-256 matches the one on the release. Set `$env:AGENT_KAKAO_EXE = "1"` first to take the exe even when Python is there, or without being asked; where it cannot ask, it downloads nothing. Running it again over an exe install updates the exe.
 
 ```powershell
-irm https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.2.0/install.ps1 | iex
 ```
 
-Or with pip or pipx by hand:
+Or with pip or pipx by hand. These install a release tag, never main:
 
 ```bash
-pip install git+https://github.com/seunggabi/agent-kakao        # or: pipx install git+https://...
-uvx --from git+https://github.com/seunggabi/agent-kakao agent-kakao mcp   # run the MCP server without installing
+pip install "agent-kakao @ https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz"
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz   # or with pipx
+uvx --from https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz agent-kakao mcp   # run the MCP server without installing
 ```
 
 Then:
@@ -112,7 +113,7 @@ Then:
 ```bash
 agent-kakao init          # interactive first-run setup: risk, own chat, sending, files, room send default, allow-any --send, safe mode
 agent-kakao doctor        # health checks you can paste in an issue (no room titles or paths)
-agent-kakao self-update   # upgrade later
+agent-kakao self-update   # upgrade later, to the latest release
 ```
 
 If `agent-kakao` is not found after a pip install, the Python Scripts folder is not on `PATH`. The one-line installer fixes this.
@@ -129,7 +130,7 @@ brew upgrade agent-kakao   # upgrade later (instead of self-update)
 Or download [install.sh](install.sh), read it, then run it. It installs with Homebrew when present, otherwise with pipx, otherwise with `pip install --user`, and runs `doctor`. Or install by hand with the `pip` or `pipx` commands above.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.2.0/install.sh
 sh install.sh
 ```
 
@@ -226,7 +227,7 @@ Starting with the next release the defaults are more permissive. A value you wro
 - Without `files`, the download-folder listing (`files`) and `ocr` on that folder are on. Write `"files": false` to keep them off.
 - `add` now makes a room that may send; `add --read-only` makes a read-only one. Rooms added earlier without `--send` are stored with `"send": false` and stay read only. `--send` is still accepted and does nothing.
 - A room with no `send` key (written by hand) can now send. Write `"send": false` in that room to keep it read only, or in `defaults` for every such room; `init` asks this and writes `defaults.send`.
-- A new setup through `init` allows reading and sending to any chat by its exact title (`read_any`, `send_any`) unless you answer `n`; `agent-kakao allow-any --off` reverts it. A config without these keys, not written by `init`, still means allowlisted rooms only.
+- Running `init` (a new setup, or again on a config that has no `send_any` yet, such as one from 1.1.0) allows reading and sending to any chat by its exact title (`read_any`, `send_any`) unless you answer `n`; `agent-kakao allow-any --off` reverts it. A config without these keys that `init` never touched still means allowlisted rooms only.
 - `init` takes Enter as yes for the sending, files, "rooms without their own send setting may send" and allow-any `--send` questions, and as no for the safe-mode question. A value already in the config is the default instead. Answering no to allow-any `--send` turns off `send_any` only; an existing `read_any` stays.
 - Unchanged: the allowlist (no allow-any by default), the limits, duplicate refusal, the unconfirmed-send halt, `untrusted` marking and safe mode (off by default). An agent on MCP still cannot add rooms or turn sending on after a person turned it off.
 

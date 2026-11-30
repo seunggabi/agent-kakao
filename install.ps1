@@ -1,10 +1,32 @@
-# One-line install: irm https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.ps1 | iex
-# With Python 3.11 or later: installs agent-kakao with pip (or pipx when present), puts Python's Scripts folder on the
-# user PATH, and runs doctor. Without it: offers the standalone agent-kakao.exe from the latest GitHub release instead,
-# installed only if it matches the release's published SHA-256. Set $env:AGENT_KAKAO_EXE = "1" to take the exe anyway
-# (or without a prompt). Running it again over an exe install updates the exe.
+# One-line install (pinned to a release tag; see README): irm https://raw.githubusercontent.com/seunggabi/agent-kakao/vX.Y.Z/install.ps1 | iex
+# Installs the latest stable release, never main. With Python 3.11 or later: installs that release's tarball with pip
+# (or pipx when present), puts Python's Scripts folder on the user PATH, and runs doctor. Without it: offers the
+# standalone agent-kakao.exe from the latest GitHub release instead, installed only if it matches the release's
+# published SHA-256. Set $env:AGENT_KAKAO_EXE = "1" to take the exe anyway (or without a prompt). Running it again over
+# an exe install updates the exe.
 $ErrorActionPreference = "Stop"
-$source = "git+https://github.com/seunggabi/agent-kakao"
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$api = "https://api.github.com/repos/seunggabi/agent-kakao/releases/latest"
+
+# The tarball of the latest stable release (GitHub never lists a pre-release as latest), its tag checked as vX.Y.Z.
+function Get-ReleaseSource {
+    try {
+        $tag = "" + (Invoke-RestMethod $api -Headers @{ Accept = "application/vnd.github+json" } -UseBasicParsing).tag_name
+        $why = "unexpected tag '$tag'"
+    } catch {
+        $tag = ""
+        $why = $_.Exception.Message
+    }
+    if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+\z') {
+        Write-Host "Could not look up the latest agent-kakao release at ${api}: $why" -ForegroundColor Yellow
+        Write-Host "Pick a version on https://github.com/seunggabi/agent-kakao/releases and install it by hand:" -ForegroundColor Yellow
+        Write-Host "  pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/vX.Y.Z.tar.gz" -ForegroundColor Yellow
+        return $null
+    }
+    $source = "https://github.com/seunggabi/agent-kakao/archive/refs/tags/$tag.tar.gz"
+    Write-Host "Installing agent-kakao $tag from $source"
+    return $source
+}
 
 function Add-UserPath($dir) {
     $userPath = "" + [Environment]::GetEnvironmentVariable("Path", "User")
@@ -25,7 +47,6 @@ function Install-Exe {
     $sum = Join-Path $tmp "agent-kakao.exe.sha256"
     try {
         try {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
             Invoke-WebRequest "$base/agent-kakao.exe.sha256" -OutFile $sum -UseBasicParsing
             Invoke-WebRequest "$base/agent-kakao.exe" -OutFile $exe -UseBasicParsing
         } catch {
@@ -78,11 +99,15 @@ if (-not $pythonOk -and -not $useExe) {
 
 if ($useExe) {
     if (-not (Install-Exe)) { return }
-} elseif (Get-Command pipx -ErrorAction SilentlyContinue) {
-    pipx install --force $source
 } else {
-    python -m pip install --upgrade $source
-    Add-UserPath (python -c "import sysconfig; print(sysconfig.get_path('scripts'))")
+    $source = Get-ReleaseSource
+    if (-not $source) { return }
+    if (Get-Command pipx -ErrorAction SilentlyContinue) {
+        pipx install --force $source
+    } else {
+        python -m pip install --upgrade $source
+        Add-UserPath (python -c "import sysconfig; print(sysconfig.get_path('scripts'))")
+    }
 }
 
 agent-kakao doctor
