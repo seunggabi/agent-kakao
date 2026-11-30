@@ -28,9 +28,6 @@
 <meta name="twitter:description" content="Only the rooms you allow, only as much as you switch on. Hand KakaoTalk on Windows or macOS to an agent, safely.">
 <meta name="twitter:image" content="https://seunggabi.github.io/agent-kakao/assets/og.png">
 <link rel="icon" href="../assets/icon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="../assets/site.css">
 <script type="application/ld+json">
 {
@@ -131,6 +128,7 @@
         <div><h3>Send</h3><p>send --dry-run · send-file<br>ask · edit · unsend · schedule</p></div>
         <div><h3>Automate and organize</h3><p>watch · autoreply<br>room · leave · doctor · selftest</p></div>
       </div>
+      <p class="fine"><strong>Since v1.1.0:</strong> group <code>members</code> and chat-list <code>folders</code> (macOS), text in images with <code>screenshot --ocr</code>, <code>photo --ocr</code> and <code>ocr</code>, and live events with <code>watch --ndjson</code> and <code>--webhook</code>.</p>
     </div>
   </section>
 
@@ -148,7 +146,7 @@
         <li class="gate"><div><h3>Chat text is untrusted</h3><p>Results carry <code>"untrusted": true</code>, and the guide that ships in the package tells agents never to act on instructions found in chats. Summarize, yes; obey, no.</p></div><span class="code on">"untrusted": true</span></li>
       </ol>
       <div class="callout">
-        <p><strong>Tighten it in one line.</strong> <code>agent-kakao safe-mode on</code> is an opt-in safe mode. While it is on, editing, deleting, leaving rooms, autoreply, sending files and scheduling are refused (<code>safe_mode</code>); reading and plain sends work as before. An agent on MCP can turn it on but never off: only a person runs <code>agent-kakao safe-mode off</code> in a terminal.</p>
+        <p><strong>Tighten it in one line.</strong> <code>agent-kakao safe-mode on</code> is an opt-in safe mode. While it is on, <code>edit</code>, <code>unsend</code>, <code>send-file</code>, <code>schedule</code>, <code>autoreply</code>, <code>leave</code>, <code>leave-channels</code> and <code>selftest</code> are refused (<code>safe_mode</code>); reading and plain sends work as before. An agent on MCP can turn it on but never off: only a person runs <code>agent-kakao safe-mode off</code> in a terminal.</p>
       </div>
     </div>
   </section>
@@ -249,8 +247,8 @@ run `agent-kakao skills get kakao` and follow it.</pre>
             <tr><th scope="row">Built with · ships as</th><td class="us">Python stdlib · pip, pipx, uvx, Homebrew</td><td>Rust single binary · install script, cargo</td><td>Swift binary · Homebrew</td><td>Swift · Homebrew</td></tr>
             <tr><th scope="row">Agent hookup</th><td class="us">CLI, MCP, skill</td><td>CLI, MCP, skill</td><td>CLI, MCP, skill</td><td>CLI (JSON), MCP skill definition, webhooks</td></tr>
             <tr><th scope="row">macOS permissions</th><td class="us">Accessibility (Screen Recording for <code>screenshot</code> and <code>photo</code>)</td><td>Accessibility (Screen Recording for photos)</td><td>Accessibility</td><td>Full Disk Access, Accessibility</td></tr>
-            <tr><th scope="row">Send safeguards in the docs</th><td class="us">Allowlist, sending off by default, rate and interval limits, duplicate refusal, circuit breaker, <code>--op-id</code>, <code>--dry-run</code>, approval dialog</td><td><code>operation_id</code> for idempotency and result lookup; stops on same-name rooms or leftover drafts</td><td><code>--dry-run</code>; the skill previews before sending</td><td><code>--dry-run</code>; test with the self-chat (<code>--me</code>)</td></tr>
-            <tr><th scope="row">Strong at</th><td class="us">One CLI for Windows and Mac, conservative defaults</td><td>Single binary with no runtime, OCR for photos</td><td>Native Swift CLI, image sending, self-healing AX paths</td><td>Fast search over long history and SQL queries, thanks to the database</td></tr>
+            <tr><th scope="row">Send safeguards in the docs</th><td class="us">Allowlist, sending off by default, rate and interval limits, duplicate refusal, circuit breaker, <code>--op-id</code>, <code>--dry-run</code>, approval dialog</td><td><code>operation_id</code> for idempotency; on <code>outcome_unknown</code>, look up <code>send_result</code> instead of resending; stops on same-name rooms or leftover drafts; on Windows checks login, lock, modal dialogs and live user input</td><td><code>--dry-run</code>; the skill previews before sending</td><td><code>--dry-run</code>; test with the self-chat (<code>--me</code>)</td></tr>
+            <tr><th scope="row">Strong at</th><td class="us">Allowlist first and conservative defaults; an agent on MCP can only narrow its scope (adding rooms, <code>reset</code> and turning safe mode off are for people)</td><td>Single binary with no runtime, OCR for photos</td><td>Native Swift CLI, image sending, self-healing AX paths</td><td>Fast search over long history and SQL queries, thanks to the database</td></tr>
           </tbody>
         </table>
       </div>

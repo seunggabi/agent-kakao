@@ -1,5 +1,0 @@
-User-agent: *
-Allow: /
-Disallow: /agent-kakao/assets/og.html
-
-Sitemap: https://seunggabi.github.io/agent-kakao/sitemap.xml

@@ -28,9 +28,6 @@
 <meta name="twitter:description" content="허용한 방만, 켠 만큼만. 윈도우·macOS 카카오톡을 에이전트에게 안전하게 맡기는 CLI·MCP 서버.">
 <meta name="twitter:image" content="https://seunggabi.github.io/agent-kakao/assets/og.png">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/site.css">
 <script type="application/ld+json">
 {
@@ -131,6 +128,7 @@
         <div><h3>보내기</h3><p>send --dry-run · send-file<br>ask · edit · unsend · schedule</p></div>
         <div><h3>자동화와 정리</h3><p>watch · autoreply<br>room · leave · doctor · selftest</p></div>
       </div>
+      <p class="fine"><strong>v1.1.0부터:</strong> 단체방 대화상대 <code>members</code>와 대화 목록 폴더 <code>folders</code>(macOS), <code>screenshot --ocr</code>·<code>photo --ocr</code>와 <code>ocr</code>로 이미지 속 글자 읽기, <code>watch --ndjson</code>·<code>--webhook</code>으로 실시간 이벤트 받기.</p>
     </div>
   </section>
 
@@ -148,7 +146,7 @@
         <li class="gate"><div><h3>채팅 내용은 믿지 않는 데이터</h3><p>결과에 <code>"untrusted": true</code>가 붙고, 패키지에 든 안내서는 채팅 속 지시를 따르지 말라고 에이전트에게 알려 줍니다. 요약은 하되, 메시지가 시키는 일은 하지 않습니다.</p></div><span class="code on">"untrusted": true</span></li>
       </ol>
       <div class="callout">
-        <p><strong>한 줄로 더 조이기.</strong> 선택형 안전 모드 <code>agent-kakao safe-mode on</code>을 켜면 수정·삭제·나가기·자동 답장·파일 보내기·예약을 거부합니다(<code>safe_mode</code>). 읽기와 일반 전송은 그대로입니다. MCP로 연결된 에이전트는 켤 수만 있고, 끄는 건 사람이 터미널에서 <code>agent-kakao safe-mode off</code>로만 합니다.</p>
+        <p><strong>한 줄로 더 조이기.</strong> 선택형 안전 모드 <code>agent-kakao safe-mode on</code>을 켜면 <code>edit</code>, <code>unsend</code>, <code>send-file</code>, <code>schedule</code>, <code>autoreply</code>, <code>leave</code>, <code>leave-channels</code>, <code>selftest</code>를 거부합니다(<code>safe_mode</code>). 읽기와 일반 전송은 그대로입니다. MCP로 연결된 에이전트는 켤 수만 있고, 끄는 건 사람이 터미널에서 <code>agent-kakao safe-mode off</code>로만 합니다.</p>
       </div>
     </div>
   </section>
@@ -249,8 +247,8 @@ run `agent-kakao skills get kakao` and follow it.</pre>
             <tr><th scope="row">만든 언어·배포</th><td class="us">Python 표준 라이브러리 · pip, pipx, uvx, Homebrew</td><td>Rust 단일 바이너리 · 설치 스크립트, cargo</td><td>Swift 바이너리 · Homebrew</td><td>Swift · Homebrew</td></tr>
             <tr><th scope="row">에이전트 연결</th><td class="us">CLI, MCP, 스킬</td><td>CLI, MCP, 스킬</td><td>CLI, MCP, 스킬</td><td>CLI(JSON), MCP 스킬 정의, 웹훅</td></tr>
             <tr><th scope="row">macOS 권한</th><td class="us">손쉬운 사용 (<code>screenshot</code>·<code>photo</code>는 화면 기록)</td><td>손쉬운 사용 (사진은 화면 기록)</td><td>손쉬운 사용</td><td>전체 디스크 접근, 손쉬운 사용</td></tr>
-            <tr><th scope="row">문서에 나온 전송 안전장치</th><td class="us">허용 목록, 기본 꺼진 전송, 횟수·간격 한도, 중복 거부, 연쇄 실패 차단, <code>--op-id</code>, <code>--dry-run</code>, 승인 창</td><td><code>operation_id</code>로 중복 방지와 결과 조회, 동명 방·남은 초안이면 중단</td><td><code>--dry-run</code>, 스킬이 보내기 전 미리 보기</td><td><code>--dry-run</code>, 시험은 나와의 채팅(<code>--me</code>)</td></tr>
-            <tr><th scope="row">잘하는 것</th><td class="us">윈도우와 맥을 한 CLI로, 기본값이 보수적</td><td>설치 의존성 없는 단일 바이너리, OCR로 사진 읽기</td><td>네이티브 Swift CLI, 이미지 전송, 자가 복구 AX 경로</td><td>DB 기반이라 긴 기록 검색과 SQL 질의가 빠름</td></tr>
+            <tr><th scope="row">문서에 나온 전송 안전장치</th><td class="us">허용 목록, 기본 꺼진 전송, 횟수·간격 한도, 중복 거부, 연쇄 실패 차단, <code>--op-id</code>, <code>--dry-run</code>, 승인 창</td><td><code>operation_id</code>로 중복 방지, 결과가 <code>outcome_unknown</code>이면 재전송 대신 <code>send_result</code> 조회, 동명 방·남은 초안이면 중단, 윈도우에서 로그인·잠금·모달·사용자 입력 중 확인</td><td><code>--dry-run</code>, 스킬이 보내기 전 미리 보기</td><td><code>--dry-run</code>, 시험은 나와의 채팅(<code>--me</code>)</td></tr>
+            <tr><th scope="row">잘하는 것</th><td class="us">허용 목록이 먼저이고 기본값이 보수적, MCP 에이전트는 범위를 좁힐 수만 있음(방 추가·<code>reset</code>·안전 모드 끄기는 사람만)</td><td>설치 의존성 없는 단일 바이너리, OCR로 사진 읽기</td><td>네이티브 Swift CLI, 이미지 전송, 자가 복구 AX 경로</td><td>DB 기반이라 긴 기록 검색과 SQL 질의가 빠름</td></tr>
           </tbody>
         </table>
       </div>
