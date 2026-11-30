@@ -451,8 +451,8 @@ class Suite:
         cfg = self.config()
         if on:
             cfg["files"], cfg["download_dir"] = True, str(self.files_dir)
-        else:
-            cfg.pop("files", None)
+        else:  # files is on unless the config says false (1.2.0), so off is written out
+            cfg["files"] = False
             cfg.pop("download_dir", None)
         self.write_config(cfg)
 
@@ -558,14 +558,17 @@ def step_skills(s):
     s.err("unknown_skill", "skills", "get", f"nope-{s.run_id}")
 
 
-@step("read", ["add", "add --send", "remove", "allow-any", "allow-any --send", "allow-any --off", "reset",
+@step("read", ["add", "add --send", "add --read-only", "remove", "allow-any", "allow-any --send", "allow-any --off", "reset",
                "open-windows", "rooms"])
 def step_config_commands(s):
     dummy = f"live-dummy-{s.run_id}"
-    room = s.ok("add", dummy, f"no such room {s.run_id}")
-    assert room == {"title": f"no such room {s.run_id}", "send": False}, "add: unexpected room"
-    s.ok("add", dummy, f"no such room {s.run_id}", "--send")
+    title = f"no such room {s.run_id}"
+    assert s.ok("add", dummy, title) == {"title": title, "send": True}, "add: sending is the default since 1.2.0"
+    assert s.ok("add", dummy, title, "--read-only")["send"] is False, "add --read-only still allows sending"
+    assert s.config()["rooms"][dummy]["send"] is False
+    s.ok("add", dummy, title, "--send")
     assert s.config()["rooms"][dummy]["send"] is True, "add --send did not set send"
+    s.err("invalid_args", "add", dummy, title, "--send", "--read-only")
     assert s.ok("remove", dummy) == {"removed": dummy}
     s.err("room_not_allowed", "remove", dummy)
     assert s.ok("allow-any") == {"read_any": True, "send_any": False, "send_enabled": True}
@@ -580,13 +583,15 @@ def step_config_commands(s):
 
 @step("read", ["init"])
 def step_init(s):
-    """init is interactive: its five questions are answered on stdin (continue, own chat, sending, files, safe mode)."""
+    """init is interactive: its questions are answered on stdin."""
     sub = s.home / "live" / "init-home"
     sub.mkdir(parents=True, exist_ok=True)
     env = {**s.env, "AGENT_KAKAO_HOME": str(sub)}
     try:
         s.err("not_approved", "init", stdin="n\n", env=env)
-        data = s.ok("init", stdin=f"y\n{s.self_title}\nn\nn\nn\n", env=env)
+        # continue, own chat, then no to every switch (sending, files, rooms send by default, allow-any, safe mode);
+        # extra answers are never read
+        data = s.ok("init", stdin=f"y\n{s.self_title}\n" + "n\n" * 8, env=env)
     except AssertionError as e:
         if "no JSON envelope" in str(e):
             raise Skip("init printed no JSON envelope after its prompts") from None
@@ -776,6 +781,7 @@ def step_ocr(s):
 
 @step("read", ["files", "files -n", "files --kind"])
 def step_files(s):
+    s.files_switch(False)
     s.err("files_disabled", "files")
     folder = s.files_dir
     if not folder:
