@@ -104,6 +104,28 @@ with tempfile.TemporaryDirectory() as tmp:
     out = b.flush()
     assert out["sent"] == [] and out["waiting"] == 1, out
 
+    # autoreply re-reads safe mode per event: a person turning it on mid-loop stops replies, even during the hook.
+    for flip_in_hook in (False, True):
+        b, win, path = make(tmp, BASE, "race.json")
+        hooks = []
+
+        def hook(event):
+            hooks.append(event)
+            if flip_in_hook:
+                b.safe_mode("on", cli=True)
+            return "답장"
+
+        def fake_watch(rooms, keywords, interval, duration, handle):
+            if not flip_in_hook:
+                b.safe_mode("on", cli=True)
+            handle({"room": "a", "message": {"sender": "상대", "text": "키워드 있어요"}})
+        b.watch = fake_watch
+        win.calls.clear()
+        out = b.autoreply([{"room": "a", "keywords": ["키워드"], "approve": False}], hook, duration=1)
+        assert out["replies"] == [{"room": "a", "skipped": "safe_mode"}], out
+        assert len(hooks) == int(flip_in_hook), "the hook does not run once safe mode is on"
+        assert "send_text" not in win.calls, win.calls
+
     # CLI on/off persists in config.json and keeps every other key.
     b, _, path = make(tmp, BASE, "persist.json")
     assert b.safe_mode("on", cli=True)["safe_mode"] is True
@@ -113,6 +135,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert b.safe_mode("off", cli=True)["safe_mode"] is False
     assert json.loads(path.read_text("utf-8"))["safe_mode"] is False
     assert code(lambda: b.safe_mode("bogus", cli=True))[0] == "invalid_args"
+    assert not list(path.parent.glob(path.name + ".*.tmp")), "config writes leave no temp file"
 
     # init asks last and defaults to the current value: Enter keeps it.
     import builtins

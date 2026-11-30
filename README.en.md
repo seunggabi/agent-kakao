@@ -54,7 +54,7 @@ Every flag, and which commands are MCP tools, is in [docs/COMMANDS.md](docs/COMM
 - **It never overwrites your draft**, and every send, edit and delete is read back. If a send cannot be confirmed it says `sent: "unknown"`, and agents are told never to resend.
 - **Message text is marked untrusted** everywhere, and the bundled guide tells agents never to act on instructions found in chats.
 - **One action at a time** across CLI and MCP processes, through a lock.
-- **Optional safe mode.** `agent-kakao safe-mode on` refuses `edit`, `unsend`, `leave`, `leave-channels`, `autoreply`, `send-file`, `schedule` and `selftest` with error `safe_mode`, and holds scheduled messages in the queue. It is off by default, so nothing changes unless you turn it on. Over MCP it can be turned on, never off; a person turns it off with `agent-kakao safe-mode off`.
+- **Optional safe mode.** `agent-kakao safe-mode on` refuses `edit`, `unsend`, `leave`, `leave-channels`, `autoreply`, `send-file`, `schedule` and `selftest` with error `safe_mode`, and holds scheduled messages in the queue. It is off by default, so nothing changes unless you turn it on. Over MCP it can be turned on, never off; a person turns it off with `agent-kakao safe-mode off`. That guarantee is for agents on MCP: an agent with a shell can run `safe-mode off` or edit config.json, so safe mode is not a boundary against it. Plain `send`, and a `watch --hook` that calls `send` per event, are not gated; sending keeps its own switches and limits.
 - **Backups before leaving.** A room's text is saved to `~/.agent-kakao/data/left/` right before it is left.
 - **The guide ships in the package** (`agent-kakao skills get kakao`), so it always matches the installed version.
 

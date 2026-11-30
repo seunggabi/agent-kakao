@@ -83,7 +83,7 @@ agent-kakao skills get kakao       # this guide; `skills list` for the others
 These are not MCP tools. Do not run them unless the user asks in their own words; otherwise tell the user what to run. They widen access, run commands, act on many rooms at once, or need someone watching the screen.
 
 - `add`, `remove`, `allow-any`: change what may be read or sent to.
-- `safe-mode off`: lifts safe mode. You may turn safe mode **on** or check it, never off (MCP refuses `off`).
+- `safe-mode off`: lifts safe mode. You may turn safe mode **on** or check it, never off (MCP refuses `off`). If you have a shell, do not run `safe-mode off` or edit config.json to get around it either; only the user decides. Safe mode does not gate `send`, or a `watch --hook` that sends; those keep the usual send rules.
 - `reset`: turns sending back on after `circuit_open`; a person must check KakaoTalk first.
 - `init`, `self-update`: interactive setup; installs code from GitHub.
 - `selftest`: sends, edits and deletes a test message with the real mouse.

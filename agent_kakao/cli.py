@@ -119,7 +119,7 @@ def init(bridge):
         cfg.setdefault("rooms", {})["me"] = {"title": title, "send": True}
     cfg["send_enabled"] = ask("Allow sending at all? (y/n)", "y" if cfg.get("send_enabled") else "n").lower().startswith("y")
     cfg["files"] = ask("Let agents list KakaoTalk's download folder? (y/n)", "y" if cfg.get("files") else "n").lower().startswith("y")
-    cfg["safe_mode"] = ask("Safe mode: refuse edit, unsend, leave, autoreply, send-file and schedule? (y/n)",
+    cfg["safe_mode"] = ask("Safe mode: refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest? (y/n)",
                            "y" if cfg.get("safe_mode") else "n").lower().startswith("y")
     bridge.write_config(cfg)
     return {"config": str(bridge.config_path), "rooms": sorted(cfg.get("rooms", {})), "send_enabled": cfg["send_enabled"],
@@ -315,7 +315,7 @@ COMMANDS = {
               [("-n", {"type": "integer"}, "how many files (default 20)"),
                ("--kind", {"type": "string", "enum": list(KINDS) + ["other"]}, "only this kind")],
               lambda b, a: b.files(a.get("n") or 20, a.get("kind"))),
-    "safe-mode": ("refuse edit, unsend, leave, autoreply, send-file and schedule: safe-mode on | off | status",
+    "safe-mode": ("refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest (on, off or status)",
                   "Turn safe mode on, or show it. While it is on, edit, unsend, send-file, schedule, autoreply, leave, "
                   "leave-channels and selftest are refused with error safe_mode. Only a person at a terminal can turn it "
                   "off; off is refused here.",

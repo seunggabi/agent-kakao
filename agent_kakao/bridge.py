@@ -903,6 +903,9 @@ class Bridge:
             if self.now() - last_reply.get(event["room"], 0) < rule.get("every_s", 60):
                 replies.append({"room": event["room"], "skipped": "too_soon"})
                 return
+            if self.config().get("safe_mode"):  # turned on while the loop runs: stop replying
+                replies.append({"room": event["room"], "skipped": "safe_mode"})
+                return
             reply = (ask_reply(event) or "").strip()
             if not reply:
                 replies.append({"room": event["room"], "skipped": "no_reply"})
@@ -910,6 +913,9 @@ class Bridge:
             room = self.room(event["room"])
             if rule.get("approve", True) and not self.approve(room["title"], f"[auto-reply] {text[:200]}\n->\n{reply}"):
                 replies.append({"room": event["room"], "skipped": "not_approved"})
+                return
+            if self.config().get("safe_mode"):  # checked again: approval and the hook take time
+                replies.append({"room": event["room"], "skipped": "safe_mode"})
                 return
             try:
                 with self.lock():
@@ -1072,7 +1078,9 @@ class Bridge:
 
     def write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+        tmp = self.config_path.with_name(f"{self.config_path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+        os.replace(tmp, self.config_path)  # a reader never sees a half-written file
 
     def files(self, limit=20, kind=None):
         """List what KakaoTalk saved to its download folder, newest first. Off unless config sets files: true,
