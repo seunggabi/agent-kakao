@@ -1,4 +1,5 @@
 """The policy layer agents call: allowlist, send limits, approvals, logs and state, on top of a platform backend."""
+import hashlib
 import json
 import os
 import pathlib
@@ -328,7 +329,7 @@ class Bridge:
         if not text:
             raise KakaoError("empty_text")
         if queue and not dry_run and self.var(room, "queue_when_locked") and self.win.locked():
-            return self._enqueue(alias, text, None)  # unsigned: flush sends it through here again
+            return self._enqueue(alias, text, None, op_id)  # unsigned: flush sends it through here again
         if signature := self.var(room, "signature"):
             text = f"{text}\n{signature}"  # marks messages the tool sent, when the room asks for it
         limit = self.var(room, "max_chars")
@@ -699,8 +700,18 @@ class Bridge:
         since_last = since_last or bool(cursor)
         folder = self.data / "watch_cursor" / (UNSAFE_NAME.sub("_", cursor or "default").strip(" .") or "default")
 
-        def cursor_path(alias):
+        def legacy_path(alias):  # how v1.1.0 named it: a/b and a_b shared one file
             return folder / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".json")
+
+        def cursor_path(alias):
+            plain = UNSAFE_NAME.sub("_", alias).strip(" .")
+            if plain == alias:
+                return legacy_path(alias)  # nothing to sanitise: the v1.1.0 name, which cannot collide
+            return folder / f"{plain}~{hashlib.sha256(alias.encode('utf-8')).hexdigest()[:12]}.json"
+
+        def load(alias):
+            path = cursor_path(alias)
+            return stream.load_cursor(path if path.exists() else legacy_path(alias))  # else a cursor from v1.1.0
         seen, events, errors = {}, [], {}
 
         def emit(event):
@@ -735,7 +746,7 @@ class Bridge:
                 report(alias, e.code)
                 return
             current = list(self.current)
-            before = seen[alias] if alias in seen else stream.load_cursor(cursor_path(alias)) if since_last else None
+            before = seen[alias] if alias in seen else load(alias) if since_last else None
             seen[alias] = current
             if before is None:  # first look without a cursor: the baseline
                 remember(alias, current)
@@ -877,14 +888,23 @@ class Bridge:
 
     # --- queue and schedule: messages that go out later, through send() and all its gates ---
 
-    def _enqueue(self, alias, text, at):
+    def _enqueue(self, alias, text, at, op_id=None):
         import uuid
         item = {"id": uuid.uuid4().hex[:8], "room": alias, "text": text, "at": at, "added": self.now()}
+        if op_id:
+            item["op_id"] = op_id  # flush records the outcome under it, so send-result stops saying "queued"
         with self.lock():
             state = self.state()
             state.setdefault("queue", []).append(item)
             self._save_state(state)
         return {"queued": True, "id": item["id"], "at": at, "note": "sent later by `agent-kakao run` or `flush`, under the same limits"}
+
+    def _settle_op(self, op_id, op, result):
+        """The outcome of a queued op_id send, under its original request (asked), so a repeat stays a duplicate."""
+        state = self.state()
+        entry = state.setdefault("ops", {}).get(op_id) or op
+        state["ops"][op_id] = {**entry, "asked": op.get("asked"), "result": result}
+        self._save_state(state)
 
     def schedule(self, alias, text, at):
         """Send text at a local time (YYYY-MM-DDTHH:MM). Checked now against the room's switches, sent by `run`."""
@@ -943,10 +963,19 @@ class Bridge:
                 item = due[0]
                 state["queue"] = [q for q in state["queue"] if q["id"] != item["id"]]
                 self._save_state(state)  # out before sending: a crash must not send it twice
+                op_id = item.get("op_id")
+                op = state.get("ops", {}).get(op_id) if op_id else None
                 try:
-                    out = self.send(item["room"], item["text"], queue=False)
+                    if op:  # send() would answer with the stored "queued"; _send records pending, then the outcome
+                        out = self._send(item["room"], item["text"], False, False, False, op_id)
+                        self._settle_op(op_id, op, out)
+                        out = {"op_id": op_id, **out}
+                    else:
+                        out = self.send(item["room"], item["text"], queue=False)
                 except KakaoError as e:
                     out = {"error": e.code}
+                    if op and e.code not in ("rate_limited", "awaiting_reply"):  # nothing was sent
+                        self._settle_op(op_id, op, {"sent": False, "error": e.code})
                     if e.code in ("rate_limited", "awaiting_reply"):  # a wait, not a refusal: keep it for the next pass
                         state = self.state()
                         state.setdefault("queue", []).insert(0, item)
@@ -1226,8 +1255,14 @@ class Bridge:
     def write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.config_path.with_name(f"{self.config_path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
-        os.replace(tmp, self.config_path)  # a reader never sees a half-written file
+        try:
+            tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+            os.replace(tmp, self.config_path)  # a reader never sees a half-written file
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)  # gone after a replace; after a failure, never left behind
+            except OSError:
+                pass
 
     def files(self, limit=20, kind=None):
         """List what KakaoTalk saved to its download folder, newest first. Off unless config sets files: true,

@@ -1,14 +1,21 @@
 """Run: python tests/mcp_check.py. The stdio MCP server against a real Bridge on a fake window: what agents can and
 cannot reach, how arguments are checked and clamped, and that a bad request never sends anything."""
+import argparse
 import json
 
 from fakes import ROOM, capture, room, run_all
 
 from agent_kakao import cli
 
-CLI_ONLY = {"kakao_add", "kakao_remove", "kakao_allow_any", "kakao_reset", "kakao_selftest", "kakao_channels",
-            "kakao_init", "kakao_leave", "kakao_leave_channels", "kakao_self_update", "kakao_flush", "kakao_run",
-            "kakao_autoreply", "kakao_mcp"}
+def tool(name):
+    return f"kakao_{name.replace('-', '_')}"
+
+
+# A command is a tool only when cli.COMMANDS gives it an MCP description; every other subcommand is CLI-only.
+SUBCOMMANDS = next(a for a in cli.parser()._actions if isinstance(a, argparse._SubParsersAction)).choices
+TOOLS = {tool(n) for n, (_, d, _, _) in cli.COMMANDS.items() if d}
+CLI_ONLY = {tool(n) for n in SUBCOMMANDS} - TOOLS
+assert {"kakao_add", "kakao_reset", "kakao_selftest", "kakao_flush", "kakao_mcp"} <= CLI_ONLY, CLI_ONLY
 
 
 def serve(c, *requests):
@@ -34,6 +41,7 @@ def test_cli_only_commands_are_not_tools():
         names = {t["name"] for t in replies[1]["result"]["tools"]}
         assert {"kakao_read", "kakao_send", "kakao_send_result", "kakao_style"} <= names
         assert not names & CLI_ONLY, names & CLI_ONLY
+        assert names == TOOLS, names ^ TOOLS
 
 
 def test_cli_only_commands_cannot_be_called_either():

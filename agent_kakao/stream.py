@@ -52,16 +52,21 @@ def save_cursor(path, messages):
     """Swap the file in whole, so a crash never leaves half a cursor."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps({"messages": messages[-CURSOR_TAIL:]}, ensure_ascii=False), "utf-8")
-    for attempt in range(5):
+    try:
+        tmp.write_text(json.dumps({"messages": messages[-CURSOR_TAIL:]}, ensure_ascii=False), "utf-8")
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:  # Windows: another process has the file open for a moment
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
+    finally:
         try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:  # Windows: another process has the file open for a moment
-            if attempt == 4:
-                tmp.unlink(missing_ok=True)
-                raise
-            time.sleep(0.05)
+            tmp.unlink(missing_ok=True)  # gone after a replace; after a failure, never left behind
+        except OSError:
+            pass
 
 
 def _loopback(host):
