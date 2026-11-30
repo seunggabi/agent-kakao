@@ -9,6 +9,7 @@ from .errors import KakaoError
 from .messages import URL_RE, new_since, overview, parse, same_text, search_messages, truncated, when
 from . import backends
 from .backends import approve_dialog
+from .backends import ocr as ocr_mod
 
 
 HOME = pathlib.Path(os.environ.get("AGENT_KAKAO_HOME") or pathlib.Path.home() / ".agent-kakao")
@@ -66,6 +67,7 @@ def kind_of(path):
 
 
 class Bridge:
+    deferred_ocr = None  # a list while the CLI holds the UI lock: OCR of captures then runs after it is released
     def __init__(self, win=None, approve=approve_dialog, data=DATA, config=CONFIG, now=time.time, sleep=time.sleep):
         self._win, self.approve, self.data, self.config_path = win, approve, pathlib.Path(data), pathlib.Path(config)
         self.now, self.sleep = now, sleep
@@ -779,10 +781,12 @@ class Bridge:
             raise KakaoError("bubble_mismatch", "the viewer showed another message; the cut text is in message")
         return {"untrusted": True, "message": {**last, "text": text}, "full": True, "chars": len(text)}
 
-    def screenshot(self, alias):
+    def screenshot(self, alias, ocr=False):
         """Save a PNG of the room's chat window for an agent to look at (photos, emoticons, layout).
-        The file holds private chat content; it stays in the data folder."""
+        The file holds private chat content; it stays in the data folder. ocr adds the text recognized in it."""
         from . import ui
+        if ocr:
+            ocr_mod.available()
         room = self.room(alias)
         hwnd = self.hwnd(room)
         capture = getattr(self.win, "window_capture", None) or ui.window_capture  # a backend may capture itself
@@ -792,7 +796,43 @@ class Bridge:
         path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
         # A backend hands back raw BGRA pixels (Windows) or a finished PNG (macOS).
         path.write_bytes(px if bytes(px[:8]) == b"\x89PNG\r\n\x1a\n" else ui.png_bytes(width, height, px))
-        return {"path": str(path), "width": width, "height": height, "untrusted": True}
+        return self._with_ocr({"path": str(path), "width": width, "height": height, "untrusted": True}, path, ocr)
+
+    def _with_ocr(self, out, path, ocr):
+        """Add the recognized text to a saved PNG's result, or, while deferred_ocr is a list (the CLI holds the UI
+        lock), queue it so the CLI runs it after the lock is released: recognition never needs KakaoTalk."""
+        if not ocr:
+            return out
+        if self.deferred_ocr is not None:
+            self.deferred_ocr.append((out, path))
+            return out
+        return self.add_ocr(out, path)
+
+    @staticmethod
+    def add_ocr(out, path):
+        """Put the recognized text in out["ocr"]. The PNG is kept when recognition fails: the failure goes in
+        out["ocr_error"] instead of failing the command that captured it."""
+        try:
+            out["ocr"] = ocr_mod.recognize(path)
+        except KakaoError as e:
+            out["ocr_error"] = {"code": e.code, "message": str(e).split(": ", 1)[-1], "retry": "no"}
+        return out
+
+    def ocr(self, path):
+        """Text recognized in an image agent-kakao saved (screens, photos) or, with files: true, one KakaoTalk saved
+        to its download folder. Other paths are refused, so an agent cannot read arbitrary files through it."""
+        ocr_mod.available()
+        path = pathlib.Path(path).expanduser().resolve()
+        cfg = self.config()
+        allowed = [self.data.resolve()]
+        if cfg.get("files"):
+            allowed.append(pathlib.Path(cfg.get("download_dir") or documents_dir() / "카카오톡 받은 파일").resolve())
+        if not any(path.is_relative_to(folder) for folder in allowed):
+            raise KakaoError("path_not_allowed", "only images in agent-kakao's data folder, or KakaoTalk's download "
+                             "folder with files: true")
+        if kind_of(path) != "image":
+            raise KakaoError("not_an_image", path.name)
+        return {"path": str(path), **ocr_mod.recognize(path)}
 
     def send_file(self, alias, path):
         """Send one file or image to a room that allows sending, under the same gates and limits as text."""
@@ -1125,10 +1165,13 @@ class Bridge:
             return yes or self.approve(room["title"], f"[leave {kind} room] 이 채팅방에서 나갑니다. 되돌릴 수 없습니다.")
         return self.win.list_action(room["title"], "leave", confirm, auto=yes)
 
-    def photo(self, alias):
+    def photo(self, alias, ocr=False):
         """Save the newest photo in a room as a PNG: double-click it and capture KakaoTalk's photo viewer, then close
-        the viewer. The last message must be a photo; the click lands on the lowest block in the chat."""
+        the viewer. The last message must be a photo; the click lands on the lowest block in the chat. ocr adds the
+        text recognized in the capture."""
         from . import ui
+        if ocr:
+            ocr_mod.available()
         room = self.room(alias)
         self.sync(alias)
         if not self.current or not re.match(r"^사진( \d+장)?$", self.current[-1]["text"]):
@@ -1139,8 +1182,9 @@ class Bridge:
         path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
         # A backend hands back raw BGRA pixels (Windows) or a finished PNG (macOS).
         path.write_bytes(vpx if bytes(vpx[:8]) == b"\x89PNG\r\n\x1a\n" else ui.png_bytes(vw, vh, vpx))
-        return {"path": str(path), "width": vw, "height": vh, "message": self.current[-1],
-                "untrusted": True, "note": "the viewer window, photo included; open the PNG to look at it"}
+        return self._with_ocr({"path": str(path), "width": vw, "height": vh, "message": self.current[-1],
+                               "untrusted": True, "note": "the viewer window, photo included; open the PNG to look at it"},
+                              path, ocr)
 
     def selftest(self, alias):
         """Send, read, edit and delete one message in the given room (use your own chat) to check that this KakaoTalk

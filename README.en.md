@@ -41,7 +41,7 @@ Every command prints one JSON envelope like this, or an error with `code`, `mess
 | Search and logs | `search` (`--rank` for BM25), `stats`, `export` (Markdown or JSONL), `style` (how I write in a room) |
 | Send | `send` (`--dry-run`, `--op-id`), `send-file`, `ask`, `wait`, `edit`, `unsend`, `schedule`, queue while locked |
 | Automate | `watch` (keywords, a hook command, an NDJSON or webhook live feed, `--since-last`), `autoreply` (rules, a hook writes the reply, approval by default) |
-| Media | `files` (what KakaoTalk saved), `screenshot`, `photo` |
+| Media | `files` (what KakaoTalk saved), `screenshot`, `photo` (both take `--ocr`), `ocr` |
 | Organize | `room` (read, mute, pin, hide from the chat list), `leave`, `leave-channels` (experimental: channel rooms, by age) |
 | Health | `status`, `doctor`, `selftest`, `reset`, `self-update` |
 
@@ -390,7 +390,11 @@ agent-kakao send-file me "C:\Users\me\Documents\report.pdf"   # appears as 파�
 agent-kakao files --kind image -n 5                             # what KakaoTalk saved (needs "files": true)
 agent-kakao screenshot family                                   # the chat window as a PNG
 agent-kakao photo family                                        # the newest photo, through KakaoTalk's viewer
+agent-kakao photo family --ocr                                  # ... plus the text in it, line by line
+agent-kakao ocr ~/.agent-kakao/data/screens/family_20261130-140100.png   # text in an image already saved
 ```
+
+`--ocr` on `screenshot` and `photo` adds the recognized text (Korean and English) next to the PNG path, as `data.ocr.lines` and `data.ocr.text`; if recognition fails the PNG is still returned with `data.ocr_error`. `ocr <path>` reads an image in agent-kakao's data folder, or in KakaoTalk's download folder when `files` is on (Windows reads PNG only for now); other paths are refused with `path_not_allowed`. macOS uses Apple's Vision, Windows the built-in `Windows.Media.Ocr`, both through `ctypes` with nothing to install. On Windows a missing Korean OCR language pack gives `ocr_unavailable` (add Korean under Settings → Time & language → Language); Windows OCR is not yet verified on a real KakaoTalk PC. Recognized text may be wrong and is other people's content, so it is marked `untrusted`.
 
 `photo` works when the room's last message is a photo. It double-clicks it, captures KakaoTalk's photo viewer as a PNG and closes the viewer. Other received files must be saved in KakaoTalk first (bubble, then 저장); then `files` lists the path. Voice messages saved this way are `.m4a` files you can hand to a speech-to-text tool (`files --kind audio -n 1`).
 

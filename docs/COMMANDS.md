@@ -26,6 +26,7 @@ Every command prints one JSON envelope. **MCP** shows the tool name when the com
 | `style` | `kakao_style` | how you write in a room (length, endings, laughs, emoji, examples) from your own messages |
 | `screenshot` | `kakao_screenshot` | save a PNG of the room's chat window (photos, emoticons) and print its path |
 | `photo` | `kakao_photo` | save the room's newest photo as a PNG through KakaoTalk's photo viewer and print its path |
+| `ocr` | `kakao_ocr` | text recognized in a saved screenshot or photo (Korean and English), line by line |
 | `files` | `kakao_files` | list files KakaoTalk saved to its download folder (needs files: true in config) |
 | `open-windows` | CLI only | titles of chat windows open right now |
 
@@ -170,18 +171,28 @@ agent-kakao style <alias>
 ### screenshot
 
 ```text
-agent-kakao screenshot <alias>
+agent-kakao screenshot <alias> [--ocr]
 ```
 
 - `alias`: room alias from the allowlist, or an exact chat title when read_any is on
+- `--ocr`: also recognize the text in the saved image (Korean and English)
 
 ### photo
 
 ```text
-agent-kakao photo <alias>
+agent-kakao photo <alias> [--ocr]
 ```
 
 - `alias`: room alias from the allowlist, or an exact chat title when read_any is on
+- `--ocr`: also recognize the text in the saved image (Korean and English)
+
+### ocr
+
+```text
+agent-kakao ocr <path>
+```
+
+- `path`: image path from screenshot, photo or files
 
 ### files
 
