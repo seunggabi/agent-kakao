@@ -615,7 +615,8 @@ class World:
                 continue
             if wnd.room:
                 own, other, photo = self.bubbles(wnd.room)
-                paint += [(wnd.rect, LINE), ((600, 160, 1000, 650), CHAT_BG)]  # grey chrome around the list
+                chrome = WHITE if getattr(self, "white_chrome", False) else LINE  # around the list
+                paint += [(wnd.rect, chrome), ((600, 160, 1000, 650), CHAT_BG)]
                 if len(wnd.room.own) > 1:
                     paint.append(((850, 300, 980, 330), YELLOW))
                 paint += [(r, c) for r, c in ((own, YELLOW), (other, WHITE), (photo, PHOTO)) if r]

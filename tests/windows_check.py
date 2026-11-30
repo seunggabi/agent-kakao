@@ -644,6 +644,15 @@ def test_leave_old_channels_stops_when_a_row_will_not_open():
     assert win.leave_old_channels(CUTOFF)["stopped"] == "could_not_open"
 
 
+def test_leave_old_channels_on_a_short_list_leaves_nothing():
+    """Known limit: with fewer channel rows than the view, End does not scroll and the bottom row is empty, so the
+    first double-click finds no room. Pinned so a fix is a deliberate change; nothing is left either way."""
+    rooms = [old("작년", datetime.date(2025, 1, 1))]
+    win, world, _ = make(rooms)
+    out = win.leave_old_channels(CUTOFF)
+    assert out["stopped"] == "could_not_open" and out["left"] == [] and world.rooms == rooms
+
+
 def test_leave_old_channels_stops_at_the_top_of_the_list():
     win, world, _ = make(long_list())
     out = win.leave_old_channels(datetime.datetime(2027, 1, 1), keep=tuple(r.title for r in world.rooms))
@@ -726,6 +735,21 @@ def test_bubble_menu_that_does_not_open_is_menu_not_found():
     real = world.click
     world.click = lambda x, y, right=False: None if right else real(x, y, right)
     assert code(lambda: win.edit_last(hwnd, "마지막 메시지", "y")) == "menu_not_found"
+
+
+def test_white_input_area_without_a_menu_is_never_clicked_as_one():
+    """A tall white input area is the tallest bright column when no menu opened; the real theme is unverified, so
+    pin the safe outcome: an error, the menu dismissed, no left click on a supposed item."""
+    room = Room("방", own=["원래 글"])
+    win, world, _ = make([room])
+    world.white_chrome = True
+    _, hwnd = chat(world)
+    real = world.click
+    world.click = lambda x, y, right=False: None if right else real(x, y, right)
+    assert code(lambda: win.edit_last(hwnd, "원래 글", "y")) in ("menu_not_found", "menu_unexpected")
+    clicks = [e for e in world.log if e[0] == "click"]
+    assert all(e[1:3] == win._background for e in clicks), "only the chat background was clicked"
+    assert room.own == ["원래 글"] and ("tap", VK_RETURN) not in world.log
 
 
 def test_bubble_menu_needs_the_chat_window_in_front():
@@ -983,7 +1007,6 @@ def test_screen_is_made_once_on_first_use():
     win, world, _ = make()
     del win._ui, win._scr
     made = []
-    real = windows.Win32._screen.__globals__
     from agent_kakao import ui
     saved = ui.Screen
     ui.Screen = lambda: made.append(1) or "screen"
@@ -991,7 +1014,6 @@ def test_screen_is_made_once_on_first_use():
         assert win._screen() == (ui, "screen") and win._screen() == (ui, "screen") and made == [1]
     finally:
         ui.Screen = saved
-    assert real
 
 
 def test_approve_dialog_is_yes_only_on_idyes():

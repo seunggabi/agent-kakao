@@ -205,6 +205,9 @@ def test_doctor_reports_korean_ocr():
         unknown = checks(lambda: (None, "unknown (OSError: x)"))["korean_ocr"]
         assert unknown["ok"] is True and unknown["detail"].startswith("unknown"), "a failed probe never fails doctor"
         assert "korean_ocr" not in checks(lambda: None), "no engine on this OS, no check"
+        with_pack = cli.doctor(c.b, korean=lambda: (True, "installed"))["ok"]
+        assert cli.doctor(c.b, korean=lambda: (False, "no pack"))["ok"] == with_pack, \
+            "OCR is optional: a missing pack is reported, not a failed doctor"
 
 
 def test_init_stops_unless_the_risk_is_accepted():

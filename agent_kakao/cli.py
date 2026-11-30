@@ -105,7 +105,8 @@ def doctor(bridge, korean=None):
     check("no_unconfirmed_sends", not state.get("unconfirmed"), f"{state.get('unconfirmed', 0)} in a row; run reset after checking")
     logs = list(bridge.data.glob("*.jsonl")) if bridge.data.exists() else []
     check("logs", True, f"{len(logs)} rooms logged, {sum(p.stat().st_size for p in logs) // 1024} KB")
-    return {"ok": all(c["ok"] for c in checks), "version": __version__, "checks": checks}
+    optional = {"korean_ocr"}  # reported; OCR is an extra, so it does not fail doctor
+    return {"ok": all(c["ok"] for c in checks if c["check"] not in optional), "version": __version__, "checks": checks}
 
 
 def init(bridge):
@@ -418,6 +419,11 @@ def stdout_closed(e):
         return False
     try:
         sys.stdout.flush()
+        # A line larger than the buffer goes straight to the pipe and is dropped when it fails (Python 3.11), so the
+        # flush can have nothing left to retry; an empty write still reaches the pipe.
+        raw = getattr(getattr(sys.stdout, "buffer", None), "raw", None)
+        if raw is not None:
+            raw.write(b"")
     except OSError:
         return True
     return False
