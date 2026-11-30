@@ -53,7 +53,7 @@ SELF_LIMITS = {"min_interval_s": 1, "max_per_minute": 20}
 TESTER_LIMITS = {"min_interval_s": 3, "max_per_minute": 10}
 GAP_MARGIN_S = 0.5
 TESTER_PREFIX = "[agent-kakao 테스트"  # every message to the tester starts with it (see tester_messages)
-TESTER_MAX_SENDS = 10  # an intro, five numbered instructions, three copy bubbles and one automatic reply
+TESTER_MAX_SENDS = 11  # an intro, six numbered instructions, three copy bubbles and one automatic reply
 SELF, TESTER = "me", "tester"
 OWN_SENDER = "(나)"  # how the macOS backend names your own messages (backends/macos.py)
 # Commands that send, or change a chat or the chat list. --no-send refuses them (send --dry-run stays allowed).
@@ -1305,18 +1305,18 @@ def tester_messages(s):
     head = TESTER_PREFIX
     copy = f"아래 말풍선을 그대로 복사해서 이 방에 보내 주세요 ({limit}초 안에)"
     return {
-        "intro": f"{head}] 지금부터 agent-kakao 자동 테스트를 시작합니다. 안내 5개가 차례로 와요. 3개는 안내 바로 아래 "
-                 f"말풍선을 그대로 복사해서 보내 주시면 되고, 1개는 사진과 파일을 보내 주시면 돼요. 이 메시지는 답장 필요 없음",
-        "ask": f"{head} 1/5] {copy}",
+        "intro": f"{head}] 지금부터 agent-kakao 자동 테스트를 시작합니다. 안내 6개가 차례로 와요. 3개는 안내 바로 아래 "
+                 f"말풍선을 그대로 복사해서 보내 주시면 되고, 2개는 사진 한 장, 파일 하나를 보내 주시면 돼요. 이 메시지는 답장 필요 없음",
+        "ask": f"{head} 1/6] {copy}",
         "ask_copy": f"ok {d}",
-        "ping": f"{head} 2/5] {copy}",
+        "ping": f"{head} 2/6] {copy}",
         "ping_copy": f"ping {d}",
-        "auto": f"{head} 3/5] {copy}. 보내면 자동 응답이 하나 와요",
+        "auto": f"{head} 3/6] {copy}. 보내면 자동 응답이 하나 와요",
         "auto_copy": f"auto {d}",
         "autoreply": f"{head} 자동응답] 자동 응답 확인 {d}. 답장 필요 없음",
-        "edit": f"{head} 4/5] 이 메시지는 곧 수정된 뒤 삭제됩니다. 답장 필요 없음",
-        "media": f"{head} 5/5] 지금 이 방에 사진 한 장을 보낸 다음, 아무 파일 하나를 보내 주세요 (각각 {limit}초 안에). "
-                 f"복사할 말풍선은 없어요",
+        "edit": f"{head} 4/6] 이 메시지는 곧 수정된 뒤 삭제됩니다. 답장 필요 없음",
+        "media": f"{head} 5/6] 지금 이 방에 사진 한 장만 보내 주세요 ({limit}초 안에). 복사할 말풍선은 없어요",
+        "file": f"{head} 6/6] 이제 아무 파일 하나만 보내 주세요 ({limit}초 안에). 복사할 말풍선은 없어요",
     }
 
 
@@ -1493,18 +1493,27 @@ def step_tester_media(s):
     need_go(s)
     tell_tester(s, "media")
 
-    def last_is(pattern):
-        msgs = s.last_messages(TESTER, 2)
-        return bool(msgs) and msgs[-1]["sender"] != OWN_SENDER and re.match(pattern, msgs[-1]["text"]) is not None
-    if not s.wait_for(lambda: last_is(r"^사진( \d+장)?$"), s.args.tester_timeout, 10):
+    def sent_since_instruction(pattern):
+        # the tester may send the photo and the file together, so look at every message after our last one
+        msgs = s.last_messages(TESTER, 8)
+        mine = [i for i, m in enumerate(msgs) if m["sender"] == OWN_SENDER]
+        after = msgs[mine[-1] + 1:] if mine else msgs
+        return any(re.match(pattern, m["text"]) for m in after)
+    if not s.wait_for(lambda: sent_since_instruction(r"^사진( \d+장)?$"), s.args.tester_timeout, 10):
         raise Skip("tester did not reply with a photo")
     shot = s.ok("photo", TESTER, "--ocr")
     assert pathlib.Path(shot["path"]).is_file() and ("ocr" in shot or "ocr_error" in shot)
-    if not s.wait_for(lambda: last_is(r"^파일: "), s.args.tester_timeout, 10):
+    if not sent_since_instruction(r"^파일: "):  # a file sent together with the photo needs no 6/6
+        tell_tester(s, "file")
+    if not s.wait_for(lambda: sent_since_instruction(r"^파일: "), s.args.tester_timeout, 10):
         raise Skip("tester did not send a file")
     if not s.files_dir:
         raise Skip("no download folder to list the tester's file in")
-    listed = s.ok("files", "-n", 10)["files"]
+    s.files_switch(True)  # the files step leaves the switch off
+    try:
+        listed = s.ok("files", "-n", 10)["files"]
+    finally:
+        s.files_switch(False)
     return {"photo_ocr": "ok" if "ocr" in shot else "error", "files_listed": len(listed)}
 
 
@@ -1739,7 +1748,7 @@ def self_check():
         assert m.startswith(TESTER_PREFIX), f"tester message {key} without the prefix"
         assert "답장 필요 없음" in m or ("보내 주세요" in m and "45초 안에" in m), f"tester message {key} is unclear"
         if key not in ("intro", "autoreply"):
-            assert re.search(r" \d/5\]", m), f"tester message {key} has no step number"
+            assert re.search(r" \d/6\]", m), f"tester message {key} has no step number"
     copier = Suite(parse_args(["--tester", "Kim"]))
     copier.tester_ok = copier.tester_go = True
     for argv, stdin in ((["send", TESTER, "--stdin"], "ping 123456"),):  # a bare text with no instruction before it
