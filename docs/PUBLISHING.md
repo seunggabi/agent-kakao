@@ -39,7 +39,7 @@ brew test agent-kakao
 brew audit --strict seunggabi/tap/agent-kakao
 ```
 
-Homebrew-installed copies update with `brew upgrade agent-kakao`; `self-update` does not work there because the formula's virtualenv has no pip. The formula has no Python `resource` blocks because agent-kakao uses only the standard library; add them if it ever gains a dependency.
+Homebrew-installed copies update with `brew upgrade agent-kakao`; there `self-update` returns `managed_by_homebrew`, because the formula's virtualenv has no pip. The formula has no Python `resource` blocks because agent-kakao uses only the standard library; add them if it ever gains a dependency.
 
 ## Official MCP Registry
 
