@@ -516,7 +516,7 @@ command = "agent-kakao"
 args = ["mcp"]
 ```
 
-Tool profiles (optional). By default the server lists every tool, as before (35 tools, about 19.6 KB of `tools/list`). To give an agent a smaller list and less context, pin a profile in the client config:
+Tool profiles (optional). By default the server lists every tool, as before (35 tools, a `tools/list` reply of about 20.0 KB). To give an agent a smaller list and less context, pin a profile in the client config:
 
 ```json
 { "mcpServers": { "agent-kakao": { "command": "agent-kakao", "args": ["mcp", "--tools", "read"] } } }
@@ -524,9 +524,9 @@ Tool profiles (optional). By default the server lists every tool, as before (35 
 
 | Profile | Tools | `tools/list` |
 |---|---|---|
-| `read` | `skills`, `status`, `doctor`, `rooms`, `folders`, `members`, `read`, `history`, `full`, `recent`, `missed`, `unread`, `search`, `digest`, `todos`, `stats`, `safe_mode` (17) | about 9.1 KB |
-| `send` | `read` plus `send`, `send_result`, `ask`, `wait`, `queue`, `cancel` (23) | about 11.7 KB |
-| `all` (default) | every MCP tool (35) | about 19.6 KB |
+| `read` | `skills`, `status`, `doctor`, `rooms`, `folders`, `members`, `read`, `history`, `full`, `recent`, `missed`, `unread`, `search`, `digest`, `todos`, `stats`, `safe_mode` (17) | about 9.6 KB |
+| `send` | `read` plus `send`, `send_result`, `ask`, `wait`, `queue`, `cancel` (23) | about 12.2 KB |
+| `all` (default) | every MCP tool (35) | about 20.0 KB |
 
 `"mcp_tools": "read"` in config.json does the same for every client; `--tools` wins over it. Calling a tool outside the profile returns error `tool_not_in_profile` (`retry: no`).
 

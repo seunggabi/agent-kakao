@@ -761,7 +761,7 @@ command = "agent-kakao"
 args = ["mcp"]
 ```
 
-도구 묶음(선택). 기본은 지금처럼 모든 도구를 내놓습니다(35개, `tools/list` 약 19.6KB). 에이전트 컨텍스트를 줄이고 싶으면 클라이언트 설정에서 묶음을 고정합니다.
+도구 묶음(선택). 기본은 지금처럼 모든 도구를 내놓습니다(35개, `tools/list` 응답 약 20.0KB). 에이전트 컨텍스트를 줄이고 싶으면 클라이언트 설정에서 묶음을 고정합니다.
 
 ```json
 { "mcpServers": { "agent-kakao": { "command": "agent-kakao", "args": ["mcp", "--tools", "read"] } } }
@@ -769,9 +769,9 @@ args = ["mcp"]
 
 | 묶음 | 도구 | `tools/list` |
 |---|---|---|
-| `read` | `skills`, `status`, `doctor`, `rooms`, `folders`, `members`, `read`, `history`, `full`, `recent`, `missed`, `unread`, `search`, `digest`, `todos`, `stats`, `safe_mode`(17개) | 약 9.1KB |
-| `send` | `read`에 `send`, `send_result`, `ask`, `wait`, `queue`, `cancel`을 더함(23개) | 약 11.7KB |
-| `all`(기본) | 모든 MCP 도구(35개) | 약 19.6KB |
+| `read` | `skills`, `status`, `doctor`, `rooms`, `folders`, `members`, `read`, `history`, `full`, `recent`, `missed`, `unread`, `search`, `digest`, `todos`, `stats`, `safe_mode`(17개) | 약 9.6KB |
+| `send` | `read`에 `send`, `send_result`, `ask`, `wait`, `queue`, `cancel`을 더함(23개) | 약 12.2KB |
+| `all`(기본) | 모든 MCP 도구(35개) | 약 20.0KB |
 
 config.json의 `"mcp_tools": "read"`는 모든 클라이언트에 같은 효과를 내고, `--tools`가 그보다 우선합니다. 묶음 밖의 도구를 부르면 `tool_not_in_profile` 오류(`retry: no`)가 납니다.
 

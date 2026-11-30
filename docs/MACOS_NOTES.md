@@ -384,8 +384,12 @@ a fresh environment) ships the backend and the agent guide, and its `doctor` pas
 
 Also run: `room <alias> read` on your own chat with nothing unread (nothing pressed, `already_read: true`).
 
-Not run on a real room: `room` read on an unread room, `room` hide, `ask`, `wait` and `watch` (they need someone to answer), and the
-queue while the screen is locked. `leave` raises `unsupported_on_macos`: `채팅방 나가기` has never been pressed,
+Run by the live suite ([LIVE_TESTS.md](LIVE_TESTS.md)) on 2026-12-01: `ask`, `wait`, `watch`, `missed` and
+`autoreply` against a real 1:1 room with a tester who answered (the `tester_ask`, `tester_watch`, `tester_missed` and
+`tester_autoreply` steps), and `watch` in your own chat (`watch_self`: no events, since your own messages are
+skipped).
+
+Not run on a real room: `room` read on an unread room, `room` hide, and the queue while the screen is locked. `leave` raises `unsupported_on_macos`: `채팅방 나가기` has never been pressed,
 and this app's `모두에게서 삭제` acts with no confirmation, so nothing may assume that leaving asks first.
 
 ## Still to inspect
@@ -402,6 +406,9 @@ With `--menus` it also prints menu-bar titles as they are; read that output befo
 - [ ] The filter chips above the chat list.
 - [ ] `저장하기` on a photo or file that can still be saved.
 - [ ] Whether KakaoTalk posts macOS notifications.
-- [ ] `CGSSessionScreenIsLocked` while locked, and AX while locked.
+- [x] `CGSSessionScreenIsLocked` while locked, and AX while locked. The live suite's preflight reads
+  `CGSSessionScreenIsLocked` from `ioreg` and stops on a locked screen. On a real locked screen the chat list could
+  not be reached through AX, which gave `chat_tab_unavailable` before #44; the chat-list paths now answer
+  `screen_locked` (retry `wait`) when `locked()` is true.
 - [ ] Keyboard shortcuts (search, close window).
 - [ ] Where a received file is saved.
