@@ -14,7 +14,7 @@ After this, `pipx install agent-kakao` and `uvx agent-kakao mcp` work without th
 
 ### From a tag with GitHub Actions (optional)
 
-`.github/workflows/release.yml` builds the sdist and wheel on every `v*` tag and uploads them with PyPI trusted publishing, so no token is stored in the repository. It needs a one-time setup by the maintainer, and until then the workflow's publish job fails without side effects:
+`.github/workflows/release.yml` first checks that the tag matches every version field (`pyproject.toml`, `agent_kakao/__init__.py` and both in `server.json`; `tests/docs_check.py` also checks that they agree), then builds the sdist and wheel on every `v*` tag and uploads them with PyPI trusted publishing, so no token is stored in the repository. It needs a one-time setup by the maintainer, and until then the workflow's publish job fails without side effects:
 
 1. On https://pypi.org/manage/account/publishing/ (or the project's Publishing page once it exists), add a GitHub trusted publisher: owner `seunggabi`, repository `agent-kakao`, workflow `release.yml`, environment `pypi`.
 2. In the repository settings, create the environment `pypi` (Settings, Environments). Adding required reviewers there makes each upload wait for approval.
@@ -31,7 +31,7 @@ The `homebrew-tap` job in `.github/workflows/release.yml` does this on every `v*
 gh secret set HOMEBREW_TAP_TOKEN -R seunggabi/agent-kakao
 ```
 
-Without the secret the job skips the bump and leaves a notice in the run summary. To bump by hand:
+Without the secret, or for a pre-release tag such as `v1.1.0-rc1`, the job skips the bump and leaves a notice in the run summary. To bump by hand:
 
 ```bash
 version=1.0.1   # the new tag without the v
@@ -47,7 +47,7 @@ brew test agent-kakao
 brew audit --strict seunggabi/tap/agent-kakao
 ```
 
-Homebrew-installed copies update with `brew upgrade agent-kakao`; there `self-update` returns `managed_by_homebrew`, because the formula's virtualenv has no pip. The formula has no Python `resource` blocks because agent-kakao uses only the standard library; add them if it ever gains a dependency.
+Homebrew-installed copies update with `brew upgrade agent-kakao`; there `self-update` returns `managed_by_homebrew`, because pip would overwrite the Homebrew-managed keg. The formula has no Python `resource` blocks because agent-kakao uses only the standard library; add them if it ever gains a dependency.
 
 ## Official MCP Registry
 

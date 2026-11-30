@@ -17,4 +17,15 @@ assert "docs/COMMANDS.md" in readme, "README links the command reference"
 for name, spec in cli.COMMANDS.items():
     if spec[1]:
         assert re.search(rf"agent-kakao {re.escape(name)}\b", guide), f"the agent guide does not show {name}"
+
+import json  # noqa: E402
+import tomllib  # noqa: E402
+
+import agent_kakao  # noqa: E402
+
+server = json.loads((ROOT / "server.json").read_text("utf-8"))
+versions = {"pyproject.toml": tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"],
+            "agent_kakao/__init__.py": agent_kakao.__version__, "server.json version": server["version"]}
+versions.update({f"server.json packages[{i}].version": p["version"] for i, p in enumerate(server["packages"])})
+assert len(set(versions.values())) == 1, f"versions disagree: {versions}"
 print("agent-kakao docs check ok")

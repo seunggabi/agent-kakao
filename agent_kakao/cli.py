@@ -128,7 +128,8 @@ def self_update():
     import importlib.util
     import os
     import subprocess
-    if "Cellar" in os.path.realpath(sys.prefix).split(os.sep):  # a Homebrew formula's virtualenv, which has no pip
+    parts = os.path.realpath(sys.prefix).split(os.sep)
+    if ("Cellar", "agent-kakao") in zip(parts, parts[1:]):  # the formula's virtualenv: pip would overwrite the Homebrew-managed keg
         raise KakaoError("managed_by_homebrew", "installed with Homebrew: run brew upgrade agent-kakao")
     if importlib.util.find_spec("pip") is None:
         raise KakaoError("update_failed", f"pip is not available for {sys.executable}; reinstall with pipx or pip")

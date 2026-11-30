@@ -13,8 +13,17 @@ fi
 
 installed=
 if command -v brew >/dev/null 2>&1; then
+    existing=$(command -v agent-kakao || true)
     if brew install seunggabi/tap/agent-kakao; then
         installed=brew
+        case "$existing" in
+            ""|"$(brew --prefix)"/*) ;;
+            *)
+                echo "Note: an earlier pip or pipx copy of agent-kakao is still at $existing."
+                echo "Whichever comes first on PATH runs. Remove the old one with"
+                echo "  pipx uninstall agent-kakao    (or: python3 -m pip uninstall agent-kakao)"
+                ;;
+        esac
     else
         echo "brew install failed; falling back to pipx or pip." >&2
     fi
@@ -34,7 +43,11 @@ if [ -z "$installed" ]; then
     if command -v pipx >/dev/null 2>&1; then
         pipx install --force "$source"
     else
-        python3 -m pip install --user --upgrade "$source"
+        if ! python3 -m pip install --user --upgrade "$source"; then
+            echo "pip install --user failed. An externally managed Python (PEP 668), such as Homebrew's, refuses it." >&2
+            echo "Install pipx (brew install pipx), then run this script again." >&2
+            exit 1
+        fi
         scripts=$(python3 -c "import sysconfig; print(sysconfig.get_path('scripts', 'posix_user'))")
         case ":$PATH:" in
             *":$scripts:"*) ;;
