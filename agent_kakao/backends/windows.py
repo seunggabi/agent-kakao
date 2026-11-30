@@ -691,8 +691,8 @@ class Win32:
             dialog = None
             for _ in range(50):
                 time.sleep(0.1)
-                if self._process_windows(hwnd, "#32770"):
-                    continue  # still the picker, or its own error box
+                if set(self._process_windows(hwnd, "#32770")) - pickers_before:
+                    continue  # still the picker, or its own error box; one left open elsewhere does not count
                 new = [h for h in self._process_windows(hwnd, CHAT_CLASS) if h not in before and self._owner(h) == hwnd]
                 if new:
                     dialog = new[0]
@@ -729,7 +729,10 @@ class Win32:
     def _list_menu(self, main, row_y):
         """Right-click a chat-list row and return (layout, groups in screen coordinates) or raise."""
         ui, scr = self._screen()
-        lst = self._rect(self._visible_child(main, LIST_CLASS, ROOM_LIST_ID))
+        handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)
+        if not handle:  # an empty rect would put the right-click at the screen's top-left corner
+            raise KakaoError("chat_tab_unavailable", "the chat list is not showing; no click was made")
+        lst = self._rect(handle)
         if not self._bring(main):
             raise KakaoError("focus_failed", "the KakaoTalk window lost the foreground; no click was made")
         x, y = lst.left + 120, lst.top + row_y
@@ -919,6 +922,8 @@ class Win32:
         if len(found) < 2:
             raise KakaoError("chips_not_found", "the chat list filter chips are not visible")
         index = pick(len(found))
+        if not 0 <= index < len(found):  # a chip remembered from a longer row; IndexError would escape the cleanup
+            raise KakaoError("chips_not_found", "that filter chip is not visible")
         left, right, _ = found[index]
         if any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 8, left + 20)):
             return left, right  # already selected; clicking again would turn it off
@@ -1040,8 +1045,7 @@ class Win32:
         finally:
             if chip_set:
                 try:
-                    self._reset_all_chip(main)  # back to 전체
-                    reset = True
+                    reset = self._reset_all_chip(main)  # back to 전체
                 except KakaoError:
                     reset = False
             scr.move(*cursor)
@@ -1191,14 +1195,15 @@ class Win32:
         return next((i for i, c in enumerate(chips) if c[2]), None)
 
     def _restore_chip(self, main, index):
-        """Back to the filter the person had: 전체, or the chip at index once the row is at its start."""
-        if not self._reset_all_chip(main):
-            return False
-        if index:
-            try:
-                self._select_chip(main, lambda n: index)
-            except KakaoError:
+        """Back to the filter the person had: 전체, or the chip at index once the row is at its start. Never raises: it
+        runs in finally blocks after rooms may already be left, and an error there would hide that result."""
+        try:
+            if not self._reset_all_chip(main):
                 return False
+            if index:
+                self._select_chip(main, lambda n: index)
+        except KakaoError:
+            return False
         return True
 
     def _row_y_from_bottom(self, main, k):
