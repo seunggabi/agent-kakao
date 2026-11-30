@@ -191,8 +191,10 @@ The code is `agent_kakao/backends/vision.py`; it follows kakaotalk-ax's `vision_
   `supportedRecognitionLanguagesAndReturnError:` is checked first; a missing language is `ocr_unavailable`.
 - The image is never handed to Vision as a file. The size is read first, from the PNG, JPEG or GIF header or from
   ImageIO's `CGImageSourceCopyPropertiesAtIndex` (no pixels decoded), and checked against 16384 px a side and 40 M
-  pixels; an unknown size is `image_unreadable`. ImageIO then decodes with `CGImageSourceCreateThumbnailAtIndex`
-  (`ThumbnailMaxPixelSize` 16384, EXIF orientation applied) and Vision gets that `CGImage` through
+  pixels; an unknown size is `image_unreadable`. ImageIO's size is authoritative: a PNG, JPEG or GIF header that
+  disagrees with it is refused. ImageIO then decodes with `CGImageSourceCreateThumbnailAtIndex`
+  (`ThumbnailMaxPixelSize` set to the checked longer side, EXIF orientation applied), the decoded width and
+  height must match the checked size, and Vision gets that `CGImage` through
   `initWithCGImage:options:`. JPEG and HEIC made from the fixture with `sips` read the same three lines.
 - Checked on macOS 27.2 (arm64): a 900×300 PNG rendered with the system font, three lines (two Korean, one English),
   read exactly with confidence 1.0 and correct boxes; about 0.2 s per call once Vision is warm, one observation of about

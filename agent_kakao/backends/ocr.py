@@ -172,16 +172,20 @@ def shape(found, engine):
 def recognize(path, engine=None, probe=None):
     """Recognized text of an image file as the shared result. engine=(name, fn) replaces the platform engine and
     probe the platform size reader. Fails closed: an image whose size cannot be read is image_unreadable, and the
-    size is checked before any engine decodes it."""
+    size is checked before any engine decodes it. Where a probe exists (macOS ImageIO) its size is the one the
+    decoder will use, so it is authoritative, and a header that disagrees with it is refused. Without one (Windows)
+    only PNG is decoded, by read_png, the same parser that read the size."""
     path = pathlib.Path(path).expanduser().resolve()
     if not path.is_file():
         raise KakaoError("file_not_found", str(path))
     if path.stat().st_size > MAX_BYTES:
         raise KakaoError("image_too_large", f"the file is over {MAX_BYTES // (1024 * 1024)} MB")
-    size = image_size(path)
-    if size is None:
-        probe = probe or (None if engine else size_probe())
-        size = probe(path) if probe else None
+    header = image_size(path)
+    probe = probe or (None if engine else size_probe())
+    size = probe(path) if probe else header
+    if probe and header and size and tuple(header) != tuple(size):
+        raise KakaoError("image_unreadable", f"the header says {header[0]}x{header[1]} but the decoder sees "
+                         f"{size[0]}x{size[1]}; it was not decoded")
     if size is None:
         raise KakaoError("image_unreadable", "the image's size could not be read, so it was not decoded")
     check_size(*size)

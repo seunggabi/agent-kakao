@@ -107,6 +107,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert code(lambda: ocr.recognize(tmp / name, engine=fake)) == "image_unreadable", name
         assert code(lambda: ocr.recognize(tmp / name, engine=fake, probe=lambda p: None)) == "image_unreadable"
     assert ocr.recognize(tmp / "d.heic", engine=fake, probe=lambda p: (100, 100))["text"] == "t", "the probe answers"
+    # A header that lies: the decoder's size is the one checked, and a disagreement is refused before any decode.
+    sizes = []
+    spy = ("x", lambda p, s: sizes.append(s) or [])
+    assert ocr.recognize(tmp / "a.jpg", engine=spy, probe=lambda p: (640, 480))["lines"] == [] and sizes == [(640, 480)]
+    for name, real in (("a.jpg", (9000, 9000)), ("c.gif", (20000, 10)), ("c.gif", (301, 200))):
+        assert code(lambda: ocr.recognize(tmp / name, engine=spy, probe=lambda p: real)) == "image_unreadable", (name, real)
+    assert sizes == [(640, 480)], "the engine never ran on a lying header"
     assert code(lambda: ocr.recognize(tmp / "d.heic", engine=fake, probe=lambda p: (20000, 10))) == "image_too_large"
     (tmp / "big.jpg").write_bytes(jpeg(20000, 300))
     assert code(lambda: ocr.recognize(tmp / "big.jpg", engine=fake)) == "image_too_large"
@@ -121,6 +128,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert ocr.image_size(tmp / "f.jpg") == (900, 300) and (not heic or vision.pixel_size(tmp / "f.heic") == (900, 300))
         for name in ("f.jpg", "f.heic") if heic else ("f.jpg",):
             assert ocr.recognize(tmp / name)["text"].splitlines() == EXPECTED, name
+        # The decode is checked against the size that was checked: a wrong one is refused, not read.
+        assert code(lambda: vision.recognize(FIXTURE, (800, 300))) == "image_unreadable"
+        assert code(lambda: vision.recognize(FIXTURE, None)) == "image_unreadable"
+        # A JPEG whose frame header was edited to claim another size: ImageIO and the header must agree.
+        lie = bytearray((tmp / "f.jpg").read_bytes())
+        at = next(i for i in range(2, len(lie) - 9) if lie[i] == 0xFF and lie[i + 1] in (0xC0, 0xC2))
+        lie[at + 5:at + 9] = struct.pack(">HH", 300, 20000)
+        (tmp / "lie.jpg").write_bytes(bytes(lie))
+        assert code(lambda: ocr.recognize(tmp / "lie.jpg")) in ("image_too_large", "image_unreadable")
 
 for bad in (b"GIF89a", png(1, 1, 3, [b"\x00\x00"]), ocr.PNG_SIGNATURE + b"\x00" * 30):
     assert code(lambda: ocr.read_png(bad)) == "ocr_failed"
@@ -177,6 +193,7 @@ with tempfile.TemporaryDirectory() as tmp:
     b.hwnd = lambda room: 1
     ocr.engine_for = lambda platform=None: ("fake", lambda p, size: engine_calls.append(p) or [("사진 속 글자", 0.9, None)])
     ocr.available = lambda: None
+    ocr.size_probe = lambda platform=None: None  # the fake images carry their size in the header only
     try:
         plain = b.screenshot("me")
         assert "ocr" not in plain and engine_calls == [], "no OCR unless asked"

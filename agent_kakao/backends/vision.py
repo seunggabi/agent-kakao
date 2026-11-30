@@ -139,12 +139,15 @@ def pixel_size(path):
         o.objc.objc_autoreleasePoolPop(pool)
 
 
-def _decode(o, path):
-    """A CGImage (the caller releases it) decoded by ImageIO at most MAX_SIDE pixels a side, EXIF orientation applied.
+def _decode(o, path, size):
+    """A CGImage (the caller releases it) decoded by ImageIO at most the checked size's longer side (never over
+    MAX_SIDE), EXIF orientation applied, and verified to have the checked size (either way round, for orientation).
     Vision gets this image instead of the file, so it never decodes more than the size check allowed."""
+    if not size:
+        raise KakaoError("image_unreadable", "no checked size; nothing was decoded")
     source = _source(o, path)
     try:
-        number = o.send(o.cls("NSNumber"), "numberWithLong:", MAX_SIDE, argtypes=(c_long,))
+        number = o.send(o.cls("NSNumber"), "numberWithLong:", min(max(size), MAX_SIDE), argtypes=(c_long,))
         yes = o.send(o.cls("NSNumber"), "numberWithBool:", True, argtypes=(c_bool,))
         keys = [o.key("kCGImageSourceCreateThumbnailFromImageAlways"), o.key("kCGImageSourceThumbnailMaxPixelSize"),
                 o.key("kCGImageSourceCreateThumbnailWithTransform")]
@@ -155,6 +158,11 @@ def _decode(o, path):
         o.CF.CFRelease(source)
     if not image:
         raise KakaoError("image_unreadable", "ImageIO could not decode this file")
+    got = (o.CG.CGImageGetWidth(image), o.CG.CGImageGetHeight(image))
+    if sorted(got) != sorted(size):
+        o.CF.CFRelease(image)
+        raise KakaoError("image_unreadable", f"the decoded image is {got[0]}x{got[1]}, not the checked "
+                         f"{size[0]}x{size[1]}")
     return image
 
 
@@ -166,7 +174,7 @@ def recognize(path, size, languages=LANGUAGES):
     pool = o.objc.objc_autoreleasePoolPush()
     image = None
     try:
-        image = _decode(o, path)
+        image = _decode(o, path, size)
         width, height = o.CG.CGImageGetWidth(image), o.CG.CGImageGetHeight(image)
         handler = o.new("VNImageRequestHandler", "initWithCGImage:options:", image,
                         o.send(o.cls("NSDictionary"), "dictionary"), argtypes=(P, P))
