@@ -398,6 +398,18 @@ def test_send_file_confirms_a_photo_identical_to_the_ones_before_it():
         assert c.b.send_file("a", str(other))["sent"] == "unknown"
 
 
+def test_send_file_does_not_take_one_more_loaded_photo_for_the_sent_one():
+    """Every loaded row is our photo and the next read loads one older row: the run grows, but nothing arrived."""
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[상대] [09:00] 글", "[나] [10:00] 사진", "[나] [10:00] 사진"]
+        c.b.sync("a")
+        c.win.lines.pop(0)  # the window now holds only our photos
+        pic = c.tmp / "d.jpg"
+        pic.write_bytes(b"x")
+        c.win.send_file = lambda hwnd, path: c.win.lines.insert(0, "[나] [10:00] 사진")
+        assert c.b.send_file("a", str(pic))["sent"] == "unknown", "an older photo loaded was taken as the sent one"
+
+
 # --- unread, selftest ---
 
 def test_unread_marks_which_rooms_may_be_read_and_clamps_the_count():

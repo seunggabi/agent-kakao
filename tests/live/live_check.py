@@ -456,7 +456,9 @@ class Suite:
         return json.loads(self.config_path.read_text("utf-8")) if self.config_path.exists() else {}
 
     def write_config(self, cfg):
-        self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+        tmp = self.config_path.with_name(self.config_path.name + ".tmp")  # a CLI reading it never sees half a file
+        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+        os.replace(tmp, self.config_path)
 
     def set_tester_send(self, on):
         cfg = self.config()
@@ -493,8 +495,8 @@ class Suite:
         the real sends at TESTER_MAX_SENDS."""
         cfg = self.config()
         room = cfg.get("rooms", {}).get(alias)
-        if room is None or room.get("max_sends") is None:
-            return self.probe(alias)
+        if room is None or room.get("max_sends") is None or any(p.poll() is None for p in self.procs):
+            return self.probe(alias)  # a watch or autoreply still running must never see the cap lifted
         cap = room["max_sends"]
         room["max_sends"] = None  # null turns the check off
         self.write_config(cfg)
@@ -1846,6 +1848,7 @@ def self_check():
     check_read({"untrusted": True, "messages": [], "has_more": True, "offset": 5, "next_offset": 5,
                 "coverage": {"rows": 0, "oldest": None, "newest": None, "truncated_before": {}, "complete": False,
                              "stop_reason": "limit"}}, 5)  # a later page goes on from its own offset
+    where = "no AssertionError raised"
     try:
         assert len(FIXTURE_LINES) == 0
     except AssertionError as e:
@@ -1921,6 +1924,18 @@ def self_check():
             capped.probes()
         assert probed == [(SELF, None), (TESTER, None)] * 2, f"the tester probe ran capped: {probed}"
         assert capped.config()["rooms"][TESTER]["max_sends"] == TESTER_MAX_SENDS, "the tester cap was not restored"
+
+        class Running:  # a watch or autoreply a step left running
+            def poll(self):
+                return None
+        capped.procs, probed[:] = [Running()], []
+        try:
+            capped.probes()
+        except Abort:
+            pass
+        capped.procs = []
+        assert probed == [(SELF, None), (TESTER, TESTER_MAX_SENDS)], f"cap lifted with a process running: {probed}"
+        assert not list(pathlib.Path(tmp).glob("*.tmp")), "write_config left its temp file"
 
         def failing_probe(alias=SELF):
             if alias == TESTER:

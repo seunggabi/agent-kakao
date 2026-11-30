@@ -1056,7 +1056,8 @@ class Bridge:
             return next((i for i, m in enumerate(reversed(msgs)) if not ours(m)), len(msgs))
         # Read by _gates right before the press. Photos in a row are identical messages (사진, ours, and a time the
         # chat may carry over from an earlier one), so the log cannot always tell the new one apart: one more of
-        # them at the bottom of the chat counts too.
+        # them at the bottom of the chat counts too, but only while a message that is not one of them bounds the
+        # run: when every loaded row is our photo, a read that loads one older row grows the run as well.
         before = run(self.current or [])
         for _ in range(15):
             self.sleep(0.6)
@@ -1066,7 +1067,7 @@ class Bridge:
                 continue
             # Only the newest message counts.
             last = fresh[-1] if fresh else None
-            if (last and ours(last)) or run(self.current) > before:
+            if (last and ours(last)) or before < run(self.current) < len(self.current):
                 state["unconfirmed"] = 0
                 self._save_state(state)
                 return {"sent": True, "verified": True, "file": str(path), "bytes": path.stat().st_size}
