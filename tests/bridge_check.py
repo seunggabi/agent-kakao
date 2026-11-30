@@ -380,6 +380,36 @@ def test_send_file_confirms_a_photo_album_and_rejects_a_missing_file():
         assert code(lambda: c.b.send_file("a", str(c.tmp / "없음.jpg"))) == "file_not_found"
 
 
+def test_send_file_confirms_a_photo_identical_to_the_ones_before_it():
+    """Live: a png, then a jpg. The png read 10:05 when it was confirmed, later as 10:00 (the chat carries the time
+    over), so the log and the chat disagree and the jpg, the same 사진 again, was never new to the log: unknown."""
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[상대] [09:00] 글", "[나] [10:00] 사진", "[나] [10:05] 사진"]
+        c.b.sync("a")
+        c.win.lines[-1] = "[나] [10:00] 사진"
+        pic = c.tmp / "b.jpg"
+        pic.write_bytes(b"x")
+        c.win.send_file = lambda hwnd, path: c.win.lines.append("[나] [10:00] 사진")
+        r = c.b.send_file("a", str(pic))
+        assert r["sent"] is True and r["verified"] is True, r
+        c.win.send_file = lambda hwnd, path: None  # nothing arrives: one more 사진 is still needed
+        other = c.tmp / "c.jpg"
+        other.write_bytes(b"x")
+        assert c.b.send_file("a", str(other))["sent"] == "unknown"
+
+
+def test_send_file_does_not_take_one_more_loaded_photo_for_the_sent_one():
+    """Every loaded row is our photo and the next read loads one older row: the run grows, but nothing arrived."""
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[상대] [09:00] 글", "[나] [10:00] 사진", "[나] [10:00] 사진"]
+        c.b.sync("a")
+        c.win.lines.pop(0)  # the window now holds only our photos
+        pic = c.tmp / "d.jpg"
+        pic.write_bytes(b"x")
+        c.win.send_file = lambda hwnd, path: c.win.lines.insert(0, "[나] [10:00] 사진")
+        assert c.b.send_file("a", str(pic))["sent"] == "unknown", "an older photo loaded was taken as the sent one"
+
+
 # --- unread, selftest ---
 
 def test_unread_marks_which_rooms_may_be_read_and_clamps_the_count():

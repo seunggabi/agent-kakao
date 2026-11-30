@@ -39,6 +39,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import uuid
 import zlib
 
@@ -169,8 +170,13 @@ def korean_png(folder, fixture=True):
     (cupsfilter text -> PDF, sips PDF -> JPEG, which flattens the transparent background OCR cannot read, -> PNG)."""
     if fixture and FIXTURE.is_file():
         return FIXTURE.read_bytes()
-    src, pdf, jpg, png = (folder / f"render.{e}" for e in ("txt", "pdf", "jpg", "png"))
-    src.write_text("\n".join(FIXTURE_LINES) + "\n", "utf-8")
+    return rendered_png(folder, FIXTURE_LINES)
+
+
+def rendered_png(folder, lines, stem="render"):
+    """A PNG of these text lines in a real font, made with macOS tools (see korean_png)."""
+    src, pdf, jpg, png = (folder / f"{stem}.{e}" for e in ("txt", "pdf", "jpg", "png"))
+    src.write_text("\n".join(lines) + "\n", "utf-8")
     with pdf.open("wb") as f:
         subprocess.run(["cupsfilter", "-i", "text/plain", "-m", "application/pdf", str(src)], stdout=f,
                        stderr=subprocess.DEVNULL, timeout=60, check=True)
@@ -179,6 +185,15 @@ def korean_png(folder, fixture=True):
     subprocess.run(["sips", "-s", "format", "png", str(jpg), "--out", str(png)], capture_output=True, timeout=60,
                    check=True)
     return png.read_bytes()
+
+
+def token_image(folder, text):
+    """The run token for the ocr step, in a real font. Vision misreads the blocky 5x7 GLYPHS now and then (6 as 5,
+    a 0 or 8 dropped: about 6 tokens in 14 measured), so token_png is only the fallback when the macOS tools fail."""
+    try:
+        return rendered_png(folder, [text], stem="token")
+    except (OSError, subprocess.SubprocessError):
+        return token_png(text)
 
 
 LOCKED_MESSAGE = "the screen is locked: unlock it and keep it unlocked during the run"
@@ -441,7 +456,9 @@ class Suite:
         return json.loads(self.config_path.read_text("utf-8")) if self.config_path.exists() else {}
 
     def write_config(self, cfg):
-        self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+        tmp = self.config_path.with_name(self.config_path.name + ".tmp")  # a CLI reading it never sees half a file
+        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+        os.replace(tmp, self.config_path)
 
     def set_tester_send(self, on):
         cfg = self.config()
@@ -471,13 +488,33 @@ class Suite:
             raise Abort(f"composer probe in {alias} failed: {code}")
         raise Abort(f"composer probe in {alias} kept hitting rate_limited")
 
+    def probe_uncapped(self, alias):
+        """probe with the room's max_sends lifted for the dry run. A dry run counts for nothing, but it passes the
+        same gates as a send, and max_sends comes before the composer check: once the tester room's cap is used up
+        (every tester message went out) the probe would be refused and the composer never checked. guard still caps
+        the real sends at TESTER_MAX_SENDS."""
+        cfg = self.config()
+        room = cfg.get("rooms", {}).get(alias)
+        if room is None or room.get("max_sends") is None or any(p.poll() is None for p in self.procs):
+            return self.probe(alias)  # a watch or autoreply still running must never see the cap lifted
+        cap = room["max_sends"]
+        room["max_sends"] = None  # null turns the check off
+        self.write_config(cfg)
+        try:
+            return self.probe(alias)
+        finally:
+            cfg = self.config()
+            if alias in cfg.get("rooms", {}):
+                cfg["rooms"][alias]["max_sends"] = cap
+                self.write_config(cfg)
+
     def probes(self):
         if not self.config().get("send_enabled"):
             return
         self.probe(SELF)
         if self.tester_send_on:
             try:
-                self.probe(TESTER)
+                self.probe_uncapped(TESTER)
             except Abort as e:
                 code = str(e).rsplit(": ", 1)[-1]
                 if code not in ("room_not_found", "room_not_open"):
@@ -601,7 +638,7 @@ class Suite:
         out["png"] = png
         token = folder / f"live_token_{self.run_id}.png"
         if not token.exists():
-            token.write_bytes(token_png(f"LIVE {self.digits}"))
+            token.write_bytes(token_image(folder, f"LIVE {self.digits}"))
         out["token"] = token
         for fmt, ext in (("jpeg", "jpg"), ("heic", "heic")):
             path = folder / f"live_ko_{self.run_id}.{ext}"
@@ -650,19 +687,19 @@ def step_config_commands(s):
     title = f"no such room {s.run_id}"
     assert s.ok("add", dummy, title) == {"title": title, "send": True}, "add: sending is the default since 1.2.0"
     assert s.ok("add", dummy, title, "--read-only")["send"] is False, "add --read-only still allows sending"
-    assert s.config()["rooms"][dummy]["send"] is False
+    assert s.config()["rooms"][dummy]["send"] is False, "add --read-only: the room still has send true"
     s.ok("add", dummy, title, "--send")
     assert s.config()["rooms"][dummy]["send"] is True, "add --send did not set send"
     s.err("invalid_args", "add", dummy, title, "--send", "--read-only")
-    assert s.ok("remove", dummy) == {"removed": dummy}
+    assert s.ok("remove", dummy) == {"removed": dummy}, "remove: wrong answer"
     s.err("room_not_allowed", "remove", dummy)
     try:
-        assert s.ok("allow-any") == {"read_any": True, "send_any": False, "send_enabled": True}
-        assert s.ok("allow-any", "--send")["send_any"] is True
+        assert s.ok("allow-any") == {"read_any": True, "send_any": False, "send_enabled": True}, "allow-any: wrong answer"
+        assert s.ok("allow-any", "--send")["send_any"] is True, "allow-any --send: send_any is not true"
     finally:
         off = s.ok("allow-any", "--off")
-    assert off == {"read_any": False, "send_any": False, "send_enabled": True}
-    assert "unconfirmed_before" in s.ok("reset")
+    assert off == {"read_any": False, "send_any": False, "send_enabled": True}, f"allow-any --off: {off}"
+    assert "unconfirmed_before" in s.ok("reset"), "reset: no unconfirmed_before"
     windows = s.ok("open-windows")
     assert isinstance(windows, list), "open-windows: not a list"
     rooms = s.ok("rooms")
@@ -709,7 +746,7 @@ def step_folders(s):
 @step("read", ["unread", "unread -n", "unread --folder"])
 def step_unread(s):
     data = s.ok("unread", "-n", 5)
-    assert isinstance(data["rooms"], list) and len(data["rooms"]) <= 5
+    assert isinstance(data["rooms"], list) and len(data["rooms"]) <= 5, "unread -n 5: not a list of at most 5 rooms"
     data = s.ok("unread", "--folder", "안읽음", "-n", 20)
     assert all(r.get("unread") for r in data["rooms"]), "unread --folder: a room without unread"
     return {"unread_rooms": len(data["rooms"])}
@@ -728,7 +765,9 @@ def check_read(data, n):
     assert cov["rows"] == len(msgs), "read: coverage.rows differs from messages"
     assert cov["complete"] is False, "read: coverage claims the whole history"
     if data["has_more"]:
-        assert cov["truncated_before"] is not None and data["next_offset"] == len(msgs)
+        assert cov["truncated_before"] is not None, "read: has_more but coverage.truncated_before is null"
+        want = data.get("offset", 0) + len(msgs)  # a later page goes on from its own offset
+        assert data["next_offset"] == want, f"read: next_offset {data['next_offset']}, expected {want}"
 
 
 @step("read", ["read", "read -n"])
@@ -745,7 +784,8 @@ def step_paging(s):
     s.err("invalid_args", "read", SELF, "-n", 5, "--offset", 5)
     second = s.ok("read", SELF, "-n", 5, "--offset", first["next_offset"], "--snapshot", first["snapshot"])
     check_read(second, 5)
-    assert second["offset"] == 5 and second["snapshot"] == first["snapshot"]
+    assert second["offset"] == 5, f"read --offset 5: offset {second['offset']}"
+    assert second["snapshot"] == first["snapshot"], "read --snapshot: the second page has another snapshot"
     ten = s.ok("read", SELF, "-n", 10)["messages"]
     key = [[m["date"], m["time"], m["text"]] for m in second["messages"] + first["messages"]]
     assert key == [[m["date"], m["time"], m["text"]] for m in ten][-len(key):], "pages do not join up"
@@ -758,27 +798,27 @@ def step_history(s):
         raise Skip("--quick: history scrolls the whole room")
     data = s.ok("history", SELF, timeout=900)
     assert data["coverage"]["complete"] is False, "history claims complete"
-    assert data["messages"] >= data["coverage"]["rows"] >= 0
+    assert data["messages"] >= data["coverage"]["rows"] >= 0, "history: messages fewer than coverage.rows"
     return {"messages": data["messages"], "stop_reason": data["coverage"]["stop_reason"]}
 
 
 @step("read", ["full"])
 def step_full_last(s):
     data = s.ok("full", SELF)
-    assert data["message"]["text_exact"] is True and "coverage" in data
+    assert data["message"]["text_exact"] is True and "coverage" in data, "full: text_exact is not true or no coverage"
 
 
 @step("read", ["recent", "recent --minutes", "recent --rooms", "recent --open"])
 def step_recent(s):
     data = s.ok("recent", "--minutes", 600, "--rooms", SELF, "--open")
-    assert data.get("untrusted") is True
+    assert data.get("untrusted") is True, "recent: untrusted is not true"
     s.ok("recent")
 
 
 @step("read", ["missed", "missed --room", "missed --peek", "missed --all"])
 def step_missed(s):
     data = s.ok("missed", "--room", SELF, "--peek")
-    assert SELF not in data["rooms"] or data["rooms"][SELF]["count"] >= 0
+    assert SELF not in data["rooms"] or data["rooms"][SELF]["count"] >= 0, "missed --peek: a negative count"
     s.ok("missed", "--peek", "--all")
     s.ok("missed", "--room", SELF)
 
@@ -786,8 +826,8 @@ def step_missed(s):
 @step("read", ["search", "search --room", "search --context", "search --rank"])
 def step_search_none(s):
     data = s.ok("search", f"zz-no-hit-{s.run_id}", "--room", SELF, "--context", 1)
-    assert data["total"] == 0
-    assert s.ok("search", f"zz-no-hit-{s.run_id}", "--rank")["total"] == 0
+    assert data["total"] == 0, "search: hits for a text never sent"
+    assert s.ok("search", f"zz-no-hit-{s.run_id}", "--rank")["total"] == 0, "search --rank: hits for a text never sent"
 
 
 @step("read", ["stats", "stats --room"])
@@ -800,12 +840,12 @@ def step_stats(s):
 @step("read", ["export", "export --from", "export --to", "export --format"])
 def step_export(s):
     md = s.ok("export", SELF, "--format", "md")
-    assert pathlib.Path(md["path"]).is_file() and md["path"].endswith(".md")
+    assert pathlib.Path(md["path"]).is_file() and md["path"].endswith(".md"), "export --format md: no .md file"
     today = datetime.date.today()
     js = s.ok("export", SELF, "--from", (today - datetime.timedelta(days=30)).isoformat(), "--to", today.isoformat(),
               "--format", "jsonl")
     lines = pathlib.Path(js["path"]).read_text("utf-8").splitlines()
-    assert len(lines) == js["messages"] and all(json.loads(x) for x in lines)
+    assert len(lines) == js["messages"] and all(json.loads(x) for x in lines), "export --format jsonl: line count differs from messages"
     s.err("invalid_args", "export", SELF, "--from", "2026/01/01")
 
 
@@ -819,7 +859,7 @@ def step_digest(s):
 def step_todos(s):
     s.ok("todos", "--days", 3)
     data = s.ok("todos", "--room", SELF, "--ics")
-    assert pathlib.Path(data["ics"]["path"]).is_file()
+    assert pathlib.Path(data["ics"]["path"]).is_file(), "todos --ics: no .ics file"
 
 
 @step("read", ["style"])
@@ -839,7 +879,7 @@ def step_screenshot(s):
     data = s.ok("screenshot", SELF, "--ocr")
     assert "ocr" in data or "ocr_error" in data, "screenshot --ocr: no ocr result"
     if "ocr" in data:
-        assert data["ocr"]["text_exact"] is False
+        assert data["ocr"]["text_exact"] is False, "screenshot --ocr: text_exact is not false"
     return {"ocr": "ok" if "ocr" in data else data["ocr_error"]["code"]}
 
 
@@ -879,7 +919,7 @@ def step_files(s):
     s.files_switch(True)
     try:
         data = s.ok("files", "-n", 5)
-        assert len(data["files"]) <= 5 and data["folder"] == str(folder)
+        assert len(data["files"]) <= 5 and data["folder"] == str(folder), "files -n 5: more than 5 files, or another folder"
         s.ok("files", "--kind", "image")
     finally:
         s.files_switch(False)
@@ -970,7 +1010,8 @@ def step_mcp(s):
     try:
         init = server.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                           "clientInfo": {"name": "live-check", "version": "1"}})["result"]
-        assert init["serverInfo"]["name"] == "agent-kakao" and init["protocolVersion"] == "2025-06-18"
+        assert init["serverInfo"]["name"] == "agent-kakao" and init["protocolVersion"] == "2025-06-18", \
+            "mcp initialize: wrong server name or protocol version"
         tools = [t["name"] for t in server.call("tools/list")["result"]["tools"]]
         assert len(tools) >= 35, f"mcp: {len(tools)} tools, expected 35 or more"
         assert "kakao_selftest" not in tools and "kakao_channels" not in tools, "mcp lists a CLI-only command"
@@ -989,9 +1030,9 @@ def step_mcp(s):
             elif expected != "any":
                 assert not out["ok"] and out["error"]["code"] == expected, f"{name}: expected {expected}"
         out, is_error = server.tool("kakao_read", {})
-        assert is_error and out["error"]["code"] == "invalid_args"
+        assert is_error and out["error"]["code"] == "invalid_args", "mcp kakao_read without arguments: not invalid_args"
         out, err = server.tool("kakao_nope", {})
-        assert out is None and err["code"] == -32602
+        assert out is None and err["code"] == -32602, "mcp: an unknown tool is not JSON-RPC error -32602"
         out, is_error = server.tool("kakao_safe_mode", {"action": "off"})
         assert is_error and out["error"]["code"] == "safe_mode", "an agent lowered safe mode over MCP"
     finally:
@@ -1033,7 +1074,7 @@ def step_mcp(s):
 def step_send_dry_run(s):
     text = s.text("dry run")
     data = s.ok("send", SELF, text, "--dry-run")
-    assert data["dry_run"] is True and data["sent"] is False and data["would_send"] == text
+    assert data["dry_run"] is True and data["sent"] is False and data["would_send"] == text, "send --dry-run: sent, or would_send differs"
 
 
 @step("send", ["send", "send --op-id", "send --stdin", "send-result", "search", "unsend"])
@@ -1041,7 +1082,7 @@ def step_send_op(s):
     op = f"live-{s.run_id}"
     text, data = s.send_text(SELF, "op send", "--op-id", op)
     assert data.get("op_id") == op and data.get("verified") is True, "send --op-id: not verified"
-    assert s.ok("send-result", op)["sent"] is True
+    assert s.ok("send-result", op)["sent"] is True, "send-result: the op is not sent"
     again = s.ok("send", SELF, "--stdin", "--op-id", op, stdin=text)
     assert again.get("duplicate_op") is True, "same op-id and text sent again"
     s.err("op_id_conflict", "send", SELF, "--stdin", "--op-id", op, stdin=text + " other")
@@ -1080,7 +1121,7 @@ def step_full_long(s):
     text = f"{PREFIX}full {s.run_id} {body}"
     try:
         data = s.ok("send", SELF, "--stdin", stdin=text)
-        assert data["sent"] is True
+        assert data["sent"] is True, "send (long): not sent"
         s.pending[SELF] = text.strip()
         data = s.ok("full", SELF)
         if not data["full"]:
@@ -1104,7 +1145,7 @@ def step_todos_dated(s):
         mine = [i for i in items if s.digits in json.dumps(i, ensure_ascii=False)]
         assert mine and mine[0].get("due"), "todos: the dated message was not found with a date"
         s.ok("style", SELF)
-        assert s.ok("stats", "--room", SELF)["rooms"][SELF]
+        assert s.ok("stats", "--room", SELF)["rooms"][SELF], "stats --room: no entry for the self chat"
         s.ok("digest", "--minutes", 30)  # a message without a readable date line is left out of a time window
         s.unsend(SELF)
     finally:
@@ -1127,23 +1168,24 @@ def step_safe_mode(s):
     png = s.images()["png"]  # made before safe mode goes on, so a file error cannot strand it
     s.safe_touched = True
     try:
-        assert s.ok("safe-mode", "on")["level"] == "on"
-        assert s.ok("status")["safe_mode_level"] == "on"
+        assert s.ok("safe-mode", "on")["level"] == "on", "safe-mode on: wrong level"
+        assert s.ok("status")["safe_mode_level"] == "on", "status: safe_mode_level is not on"
         s.err("safe_mode", "edit", SELF, s.text("x"))
         s.err("safe_mode", "unsend", SELF)
         s.err("safe_mode", "schedule", SELF, s.text("x"), "--at", "2099-01-01T09:00")
         s.err("safe_mode", "selftest", SELF)
         s.err("safe_mode", "send-file", SELF, png)
-        assert s.ok("safe-mode", "strict")["level"] == "strict"
+        assert s.ok("safe-mode", "strict")["level"] == "strict", "safe-mode strict: wrong level"
         s.err("safe_mode", "send", SELF, "--stdin", "--op-id", f"strict-{s.run_id}", stdin=s.text("strict"))
         s.err("safe_mode", "ask", SELF, "--stdin", "--timeout", 5, stdin=s.text("strict ask"))
         s.err("safe_mode", "flush")
         s.err("safe_mode", "run", "--once")
-        assert s.ok("send", SELF, "--stdin", "--dry-run", stdin=s.text("strict dry"))["sent"] is False
-        assert s.ok("safe-mode", "status")["level"] == "strict"
+        assert s.ok("send", SELF, "--stdin", "--dry-run", stdin=s.text("strict dry"))["sent"] is False, \
+            "send --dry-run in strict mode: sent is not false"
+        assert s.ok("safe-mode", "status")["level"] == "strict", "safe-mode status: not strict"
     finally:
         assert s.ok("safe-mode", "off")["level"] == "off", "safe mode could not be turned off"
-    assert s.ok("status")["safe_mode"] is False
+    assert s.ok("status")["safe_mode"] is False, "status: safe mode still on after the step"
 
 
 
@@ -1169,7 +1211,8 @@ def step_room_actions(s):
     after = s.self_row()
     assert after and after.get("muted") == row["muted"], "mute was not restored"
     if "muted" in first:
-        assert first["muted"] != row["muted"] and second.get("muted", row["muted"]) == row["muted"]
+        assert first["muted"] != row["muted"] and second.get("muted", row["muted"]) == row["muted"], \
+            "room mute: the first toggle did not change it or the second did not bring it back"
     return {"pinned": row.get("pinned"), "mute_restored": True, "room_read": read_result}
 
 
@@ -1181,8 +1224,8 @@ def step_schedule(s):
     try:
         s.err("invalid_args", "schedule", SELF, s.text("past"), "--at", "2001-01-01T09:00")
         later = s.ok("schedule", SELF, "--stdin", "--at", "2099-01-01T09:00", stdin=s.text("cancel me"))
-        assert any(q["id"] == later["id"] for q in s.ok("queue")["items"])
-        assert s.ok("cancel", later["id"]) == {"cancelled": later["id"]}
+        assert any(q["id"] == later["id"] for q in s.ok("queue")["items"]), "schedule: the item is not in the queue"
+        assert s.ok("cancel", later["id"]) == {"cancelled": later["id"]}, "cancel: wrong answer"
         s.err("not_found", "cancel", later["id"])
         if s.args.quick:
             raise Skip("--quick: schedule, queue and cancel checked; not waiting about a minute for one to go out")
@@ -1197,7 +1240,7 @@ def step_schedule(s):
         if sent and sent[0].get("sent") is True:
             s.pending[SELF] = text
         assert sent and sent[0].get("sent") is True, f"run --once did not send it: {sent}"
-        assert s.last_messages(SELF, 3)[-1]["text"] == text
+        assert s.last_messages(SELF, 3)[-1]["text"] == text, "run --once: the scheduled text is not the last message"
         s.unsend(SELF)
     finally:
         s.empty_queue()
@@ -1229,7 +1272,7 @@ def watch_self(s, with_webhook):
         # Own messages are never events (bridge.watch skips sender == me; macOS always knows "me"), so the self
         # chat must give none; the tester room checks that a message from someone else gives exactly one.
         assert not events, f"watch: {len(events)} events for own messages, expected 0"
-        assert envelope["data"].get("events", 0) == 0
+        assert envelope["data"].get("events", 0) == 0, "watch: the final envelope counts events for own messages"
         if sink:
             hook = envelope["data"]["webhook"]
             assert hook["failed"] == 0 and hook["delivered"] == 0 and not sink.posts, "webhook: own message was POSTed"
@@ -1288,7 +1331,7 @@ def step_send_files(s):
             assert hits, "photo --ocr: no fixture line was read"
             out["photo_ocr"] = f"{len(hits)}/3 lines"
         if label == "jpg":
-            assert pathlib.Path(s.ok("photo", SELF)["path"]).is_file()
+            assert pathlib.Path(s.ok("photo", SELF)["path"]).is_file(), "photo: no PNG for the jpg"
         out[label] = "sent"
     if s.files_dir:
         s.ok("files", "-n", 10)
@@ -1370,7 +1413,7 @@ def step_tester_missed(s):
         assert members["data"].get("memberCount") in (None, 1, 2), "members: a 1:1 room with more than two members"
     if TESTER not in data["rooms"]:
         raise Skip("no message from the tester in the log")
-    assert data["rooms"][TESTER]["count"] >= 1
+    assert data["rooms"][TESTER]["count"] >= 1, "missed: no message counted for the tester room"
 
 
 def need_go(s):
@@ -1428,12 +1471,13 @@ def step_tester_watch(s):
         assert len(pings) == 1, (f"watch: {len(pings)} ping events, expected exactly 1 ({len(events)} events in all; "
                                  f"read errors in the watch: {problems or 'none'})")
         e = pings[0]
-        assert e["room"] == TESTER and e["untrusted"] is True and e["sender"] == sender and e["sender"] != OWN_SENDER
+        assert e["room"] == TESTER and e["untrusted"] is True and e["sender"] == sender and e["sender"] != OWN_SENDER, \
+            "watch: wrong room, untrusted or sender on the ping event"
         assert hook_out.exists() and "ping" in hook_out.read_text("utf-8").lower(), "watch --hook got no event"
         assert envelope["data"]["webhook"]["delivered"] >= 1 and sink.posts, "webhook: nothing delivered"
         for headers, body in sink.posts:
             assert verify_signature(secret, headers, body), "webhook: HMAC over <timestamp>.<body> does not verify"
-            assert not verify_signature(secret + "x", headers, body)
+            assert not verify_signature(secret + "x", headers, body), "webhook: the signature verifies with a wrong secret"
         rerun = s.ok("watch", "--rooms", TESTER, "--cursor", cursor, "--keywords", "ping", "--interval", 5,
                      "--duration", 6, timeout=120)
         assert rerun["events"] == [], "watch rerun replayed the tester message"
@@ -1462,7 +1506,7 @@ def step_tester_autoreply(s):
         first = data["replies"][0] if data["replies"] else {}
         raise Skip("tester did not reply" if not first else
                    f"no reply sent: {first.get('skipped') or first.get('error') or 'unknown'}")
-    assert sent[0]["reply"] == reply
+    assert sent[0]["reply"] == reply, "autoreply: replied with another text"
     assert key in sent[0].get("to", ""), "autoreply answered something other than the tester's auto text"
     s.pending[TESTER] = reply
 
@@ -1502,7 +1546,7 @@ def step_tester_media(s):
     if not s.wait_for(lambda: sent_since_instruction(r"^사진( \d+장)?$"), s.args.tester_timeout, 10):
         raise Skip("tester did not reply with a photo")
     shot = s.ok("photo", TESTER, "--ocr")
-    assert pathlib.Path(shot["path"]).is_file() and ("ocr" in shot or "ocr_error" in shot)
+    assert pathlib.Path(shot["path"]).is_file() and ("ocr" in shot or "ocr_error" in shot), "tester photo: no PNG, or neither ocr nor ocr_error"
     if not sent_since_instruction(r"^파일: "):  # a file sent together with the photo needs no 6/6
         tell_tester(s, "file")
     if not s.wait_for(lambda: sent_since_instruction(r"^파일: "), s.args.tester_timeout, 10):
@@ -1799,6 +1843,17 @@ def self_check():
     except SystemExit:
         pass
     # generated files
+    with tempfile.TemporaryDirectory() as tmp:  # no folder to render in: the glyph PNG
+        assert token_image(pathlib.Path(tmp) / "missing", "LIVE 1") == token_png("LIVE 1"), "token fallback"
+    check_read({"untrusted": True, "messages": [], "has_more": True, "offset": 5, "next_offset": 5,
+                "coverage": {"rows": 0, "oldest": None, "newest": None, "truncated_before": {}, "complete": False,
+                             "stop_reason": "limit"}}, 5)  # a later page goes on from its own offset
+    where = "no AssertionError raised"
+    try:
+        assert len(FIXTURE_LINES) == 0
+    except AssertionError as e:
+        where = failed_assert(e)
+    assert "self_check" in where and "len(FIXTURE_LINES) == 0" in where, f"a bare assert reported as {where!r}"
     png = token_png("LIVE 012345")
     assert png[:8] == b"\x89PNG\r\n\x1a\n" and zlib.crc32(png[12:29]) & 0xFFFFFFFF == struct.unpack(">I", png[29:33])[0]
     assert png_with_text(FIXTURE.read_bytes(), "k", "v")[37:41] == b"tEXt"
@@ -1851,6 +1906,47 @@ def self_check():
                 assert gone.config()["rooms"][TESTER]["send"] is False, "sending to the lost tester room stays on"
             except Abort:
                 assert not lost, "a lost tester room aborted the whole run"
+        # every tester message went out: the dry-run probe still checks the composer, with the cap lifted only for it
+        capped = Suite(parse_args(["--tester", "Kim"]))
+        capped.home = pathlib.Path(tmp)
+        capped.write_config({"send_enabled": True, "rooms": {TESTER: {"title": "Kim", "send": True,
+                                                                         "max_sends": TESTER_MAX_SENDS}}})
+        capped.tester_send_on = True
+        probed = []
+
+        def capped_probe(alias=SELF):
+            cap = capped.config()["rooms"].get(alias, {}).get("max_sends")
+            probed.append((alias, cap))
+            if cap is not None:  # what the product answers once the room's count reached its cap
+                raise Abort(f"composer probe in {alias} failed: max_sends")
+        capped.probe = capped_probe
+        for _ in range(2):
+            capped.probes()
+        assert probed == [(SELF, None), (TESTER, None)] * 2, f"the tester probe ran capped: {probed}"
+        assert capped.config()["rooms"][TESTER]["max_sends"] == TESTER_MAX_SENDS, "the tester cap was not restored"
+
+        class Running:  # a watch or autoreply a step left running
+            def poll(self):
+                return None
+        capped.procs, probed[:] = [Running()], []
+        try:
+            capped.probes()
+        except Abort:
+            pass
+        capped.procs = []
+        assert probed == [(SELF, None), (TESTER, TESTER_MAX_SENDS)], f"cap lifted with a process running: {probed}"
+        assert not list(pathlib.Path(tmp).glob("*.tmp")), "write_config left its temp file"
+
+        def failing_probe(alias=SELF):
+            if alias == TESTER:
+                raise Abort("the tester composer holds a draft; fix it")
+        capped.probe = failing_probe
+        try:
+            capped.probes()
+            raise AssertionError("a tester draft did not stop the run")
+        except Abort:
+            pass
+        assert capped.config()["rooms"][TESTER]["max_sends"] == TESTER_MAX_SENDS, "cap not restored after an abort"
     assert watch_diagnostics(pathlib.Path(tmp) / "missing") == []
     # --rerun: failed and skipped steps plus what they need; each result keeps the old status and history
     with tempfile.TemporaryDirectory() as tmp:
@@ -2122,6 +2218,16 @@ def cleanup(s):
 
 
 
+def failed_assert(e):
+    """Where an assert without a message failed: its line in this file and its source, so the report says what was
+    expected."""
+    here = [f for f in traceback.extract_tb(e.__traceback__) if f.filename == __file__] or traceback.extract_tb(e.__traceback__)
+    if not here:
+        return "assertion failed"
+    f = here[-1]
+    return f"assertion failed in {f.name} (line {f.lineno}): {f.line}"
+
+
 def run_steps(s, args):
     aborted = None
     for st in selected(args, s.previous if args.rerun else None):
@@ -2158,7 +2264,7 @@ def run_steps(s, args):
             entry.update(status="fail", reason=str(e))
             aborted = str(e)
         except (AssertionError, Refused) as e:
-            entry.update(status="fail", reason=str(e) or "assertion failed")
+            entry.update(status="fail", reason=str(e) or failed_assert(e))
         except Exception as e:  # noqa: BLE001 - one broken step must not end the run without cleanup
             entry.update(status="fail", reason=f"{type(e).__name__}: {e}")
         entry["seconds"] = round(time.monotonic() - t0, 1)
