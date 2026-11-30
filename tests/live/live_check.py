@@ -1493,14 +1493,17 @@ def step_tester_media(s):
     need_go(s)
     tell_tester(s, "media")
 
-    def last_is(pattern):
-        msgs = s.last_messages(TESTER, 2)
-        return bool(msgs) and msgs[-1]["sender"] != OWN_SENDER and re.match(pattern, msgs[-1]["text"]) is not None
-    if not s.wait_for(lambda: last_is(r"^사진( \d+장)?$"), s.args.tester_timeout, 10):
+    def sent_since_instruction(pattern):
+        # the tester may send the photo and the file together, so look at every message after our last one
+        msgs = s.last_messages(TESTER, 8)
+        mine = [i for i, m in enumerate(msgs) if m["sender"] == OWN_SENDER]
+        after = msgs[mine[-1] + 1:] if mine else msgs
+        return any(re.match(pattern, m["text"]) for m in after)
+    if not s.wait_for(lambda: sent_since_instruction(r"^사진( \d+장)?$"), s.args.tester_timeout, 10):
         raise Skip("tester did not reply with a photo")
     shot = s.ok("photo", TESTER, "--ocr")
     assert pathlib.Path(shot["path"]).is_file() and ("ocr" in shot or "ocr_error" in shot)
-    if not s.wait_for(lambda: last_is(r"^파일: "), s.args.tester_timeout, 10):
+    if not s.wait_for(lambda: sent_since_instruction(r"^파일: "), s.args.tester_timeout, 10):
         raise Skip("tester did not send a file")
     if not s.files_dir:
         raise Skip("no download folder to list the tester's file in")
