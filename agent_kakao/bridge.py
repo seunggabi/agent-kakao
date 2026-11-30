@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 import sys
 import time
 from .errors import KakaoError
@@ -92,6 +93,24 @@ def documents_dir():
         if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:
             return pathlib.Path(buf.value)
     return pathlib.Path.home() / "Documents"
+
+
+def default_download_dir(platform=None):
+    """Where KakaoTalk saves received files unless download_dir says otherwise. Windows: Documents\\카카오톡 받은 파일.
+    macOS: the Downloads folder (the sandboxed app's own Downloads links there; live, 26.10.0), which also holds what
+    other apps downloaded."""
+    if (platform or sys.platform) == "darwin":
+        return pathlib.Path.home() / "Downloads"
+    return documents_dir() / "카카오톡 받은 파일"
+
+
+def download_folder(cfg, platform=None):
+    """(folder, top_only): the download folder, and whether only its top level counts. Only the macOS default is
+    top level only, since it is all of ~/Downloads; Windows' 카카오톡 받은 파일 and a folder set in download_dir keep
+    their subfolders."""
+    if cfg.get("download_dir"):
+        return pathlib.Path(cfg["download_dir"]), False
+    return default_download_dir(platform), (platform or sys.platform) == "darwin"
 
 
 def kind_of(path):
@@ -982,15 +1001,29 @@ class Bridge:
         ocr_mod.available()
         path = pathlib.Path(path).expanduser().resolve()
         cfg = self.config()
-        allowed = [self.data.resolve()]
+        inside = path.is_relative_to(self.data.resolve())
         if cfg.get("files", True):
-            allowed.append(pathlib.Path(cfg.get("download_dir") or documents_dir() / "카카오톡 받은 파일").resolve())
-        if not any(path.is_relative_to(folder) for folder in allowed):
+            # Symlinks are resolved first; the macOS default (all of ~/Downloads) counts its top level only.
+            folder, top_only = download_folder(cfg)
+            base = folder.resolve()
+            inside = inside or (path.parent == base if top_only else path.is_relative_to(base))
+        if not inside:
             raise KakaoError("path_not_allowed", "only images in agent-kakao's data folder, or KakaoTalk's download "
                              "folder unless files is false")
         if kind_of(path) != "image":
             raise KakaoError("not_an_image", path.name)
-        return {"path": str(path), **ocr_mod.recognize(path), "text_exact": False}
+
+        def ident():
+            try:
+                st = os.stat(path, follow_symlinks=False)
+            except OSError:
+                return None
+            return (st.st_dev, st.st_ino, stat.S_ISLNK(st.st_mode))
+        first = ident()
+        out = ocr_mod.recognize(path)
+        if first is None or first[2] or ident() != first:
+            raise KakaoError("path_not_allowed", "the file was replaced while it was read; nothing returned")
+        return {"path": str(path), **out, "text_exact": False}
 
     def send_file(self, alias, path):
         """Send one file or image to a room that allows sending, under the same gates and limits as text."""
@@ -1454,10 +1487,14 @@ class Bridge:
         if not cfg.get("files", True):
             raise KakaoError("files_disabled", "\"files\" is false in config.json; set it to true (or remove it) to list "
                              "the KakaoTalk download folder")
-        folder = pathlib.Path(cfg.get("download_dir") or documents_dir() / "카카오톡 받은 파일")
+        folder, top_only = download_folder(cfg)
         if not folder.is_dir():
             raise KakaoError("download_dir_missing", f"{folder} does not exist; set download_dir in config.json")
-        found = [f for f in folder.rglob("*") if f.is_file() and (kind is None or kind_of(f) == kind)]
+        # Nothing a symlink leads out of the folder; the macOS default (all of Downloads) is read at its top level.
+        base = folder.resolve()
+        found = [f for f in (folder.iterdir() if top_only else folder.rglob("*")) if f.is_file()
+                 and (f.resolve().parent == base if top_only else f.resolve().is_relative_to(base))
+                 and (kind is None or kind_of(f) == kind)]
         found.sort(key=lambda f: f.stat().st_mtime, reverse=True)
         return {"untrusted": True, "folder": str(folder), "total": len(found), "files": [
             {"path": str(f), "name": f.name, "kind": kind_of(f), "bytes": f.stat().st_size,

@@ -233,7 +233,7 @@ agent-kakao read "가족" -n 20
 | `experimental` | 전체 | `false` | 채널 필터 칩을 누르는 명령(`channels`, `leave --channel`, `leave-channels`) 허용 |
 | `keywords` | 전체 | 없음 | `digest`·`missed`가 세고 `watch`가 찾는 단어 |
 | `mention_names` | 전체 | 없음 | `autoreply --mention`이 반응할 이름(방에서 쓰는 내 이름 외에) |
-| `download_dir` | 전체 | `문서\카카오톡 받은 파일` | 카톡이 파일을 저장하는 폴더 |
+| `download_dir` | 전체 | 윈도우 `문서\카카오톡 받은 파일`, 맥 `~/Downloads` | 카톡이 파일을 저장하는 폴더. 맥의 다운로드 폴더에는 다른 앱이 받은 파일도 있음 |
 | `send` | 방별 | `true` | 이 방에 보내기. `false`면 읽기 전용. `add`는 `true`, `add --read-only`는 `false`로 적습니다. `defaults`에 `"send": false`를 두면 키가 없는 방이 모두 읽기 전용 |
 | `approve` | 방별 | `false` | 보낼 때마다 PC에 예/아니요 창을 띄움(2분 지나면 보내지 않음) |
 | `signature` | 방별 | 없음 | 보내는 메시지 아래에 붙일 한 줄 |

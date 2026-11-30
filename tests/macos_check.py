@@ -429,6 +429,22 @@ not_chat = El("AXWindow", El("AXScrollArea", El("AXTable")), AXTitle="설정")
 app.rooms.append(type("R", (), {"window": not_chat})())
 assert "설정" not in win.chat_windows(), "a window without input and 전송 is not a chat window"
 app.rooms.pop()
+# Scrolled up when a message arrives: a new-message preview (profile, name, a text area in its own scroll area) lies
+# over the bottom of the message list (live). It is not a second input: the window stays a chat window.
+peek = Room("미리보기 방", [("안녕", False, "오전 9:00")])
+view = peek.window.kids[1]
+view.pos, peek.table.a["AXParent"] = (100, 100, 800, 400), view
+peek.input.pos = (110, 560, 780, 60)
+overlay = [El("AXButton", AXDescription="프로필", frame=(230, 470, 24, 24)), text("갑"),
+           El("AXScrollArea", El("AXTextArea", AXValue="새 글", frame=(300, 472, 50, 16)), frame=(300, 472, 50, 16))]
+peek.window.kids[2:2] = overlay
+parts = mac._parts(peek.window)
+assert parts and parts["input"] is peek.input, "the preview over the list is not the input"
+app.rooms.append(peek)
+assert "미리보기 방" in win.chat_windows()
+app.rooms.pop()
+peek.table.a["AXParent"] = None  # without frames two candidate inputs stay ambiguous: not a chat window
+assert mac._parts(peek.window) is None
 space = App(room, other, space=True)
 assert sorted(backend(space).chat_windows()) == ["방"], "on another Space only the focused window is found"
 assert code(lambda: backend(App(room, main_title="로그인"))) == "kakao_not_running", "signed out"
@@ -830,8 +846,28 @@ assert asked == ["room"] and chat.pressed == [], "asked before any menu opens"
 assert w.list_action("열 방", "mute") == {"room": "열 방", "action": "mute", "kind": "chat", "muted": True}
 assert w.list_action("열 방", "pin")["pinned"] is True
 assert w.list_action("열 방", "read")["unread"] == 0
-assert code(lambda: w.list_action("열 방", "read")) == "menu_not_found", "읽음 처리 is disabled with nothing unread"
-assert chat.menu.done == ["AXCancel"]
+# Nothing unread: 읽음 처리 is disabled (live), so the room is already read; the menu is cancelled, nothing pressed.
+pressed = list(chat.pressed)
+assert w.list_action("열 방", "read") == {"room": "열 방", "action": "read", "kind": "chat", "unread": 0,
+                                         "already_read": True}
+assert chat.menu.done == ["AXCancel"] and chat.pressed == pressed
+# A message that comes in while the menu is open: the row read again shows it, so already_read is not claimed.
+w3, chat3 = lister(["조용한 방"])
+real_menu = chat3._menu
+
+
+def menu_then_message(cell, info):
+    real_menu(cell, info)  # built while nothing is unread: 읽음 처리 disabled
+    info["unread"] = 1
+    chat3._render(info)
+chat3._menu = menu_then_message
+assert code(lambda: w3.list_action("조용한 방", "read")) == "menu_not_found" and chat3.pressed == []
+assert chat3.menu.done == ["AXCancel"]
+# A disabled 읽음 처리 next to an unread count is not that case: refused as before.
+w2, chat2 = lister([{"title": "새 방", "unread": 2}])
+chat2.disabled.add("읽음 처리")
+assert code(lambda: w2.list_action("새 방", "read")) == "menu_not_found" and chat2.pressed == []
+assert chat2.menu.done == ["AXCancel"]
 # mute toggles: the muted room turns its notifications back on through the same item.
 assert w.list_action("조용", "mute")["muted"] is False and chat.pressed[-1] == "알림"
 assert w.list_action("조용", "mute")["muted"] is True, "and off again: two toggles end where they started"
@@ -1038,6 +1074,8 @@ class Board:
         self.txt, self.f, self.k, self.log = b"saved text", None, ["string", "Unicode text"], []
         self.change_on_second_read = False
         self.reads = 0
+        self.empty_reads = 0  # live: right after a set, a read can find the pasteboard empty for a moment
+        self.lost_puts = 0  # puts that osascript reports as done but that never show
 
     only_non_text = staticmethod(mac.macboard.only_non_text)
 
@@ -1055,12 +1093,18 @@ class Board:
     def put_file(self, path):
         self.log.append(("file", path))
         self.f, self.txt = path, b""
+        if self.lost_puts:
+            self.lost_puts -= 1
+            self.f = None
         return True
 
     def file(self):
         self.reads += 1
         if self.change_on_second_read and self.reads >= 2:
             self.f = None  # someone copied something else meanwhile
+        if self.empty_reads:
+            self.empty_reads -= 1
+            return None
         return self.f
 
 
@@ -1171,6 +1215,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code(lambda: d.backend.send_file(d.h, path)) == "picker_unexpected"
     assert d.paste_item.done == [] and d.untouched(), "the pasteboard changed between put and paste: no paste"
 
+    # A read-back that finds the pasteboard empty for a moment is waited out; a put that never shows is put once more.
+    d = FileDesk()
+    d.board.empty_reads = 3
+    d.backend.send_file(d.h, path)
+    assert d.send.done == ["AXPress"] and d.untouched() and d.board.log == [("file", path), ("text", b"saved text")]
+    d = FileDesk()
+    d.board.lost_puts = 1
+    d.backend.send_file(d.h, path)
+    assert d.send.done == ["AXPress"] and d.board.log == [("file", path), ("file", path), ("text", b"saved text")]
+    d = FileDesk()
+    d.board.lost_puts = 2
+    assert code(lambda: d.backend.send_file(d.h, path)) == "picker_unexpected"
+    assert d.paste_item.done == [] and d.untouched() and len(d.board.log) == 3, d.board.log
+
     d = FileDesk(focus_ok=False)
     assert code(lambda: d.backend.send_file(d.h, path)) == "focus_failed" and d.paste_item.done == [] and d.untouched()
 
@@ -1243,6 +1301,8 @@ def fake_run(argv, **kw):
     envs.append(kw.get("env") or {})
     if argv[0] == "/usr/bin/pbpaste":
         return Ran(b"text")
+    if argv[0] == "/usr/bin/osascript" and "writeObjects" in argv[2]:
+        return Ran(b"false\n" if argv[-1] == "/tmp/refused" else b"true\n")
     if argv[0] == "/usr/bin/osascript" and "furl" in argv[2]:
         return Ran("/tmp/a b\"; rm.pdf\n".encode())
     if argv[0] == "/usr/bin/osascript" and "clipboard info" in argv[2]:
@@ -1258,6 +1318,7 @@ mb = mac.macboard
 weird = '/tmp/a b"; rm.pdf'
 assert mb.text(fake_run) == b"text" and mb.put_text(b"x", fake_run) and calls[-1] == (["/usr/bin/pbcopy"], b"x")
 assert mb.put_file(weird, fake_run) and calls[-1][0][-1] == weird and weird not in calls[-1][0][2]
+assert not mb.put_file("/tmp/refused", fake_run), "a write the pasteboard refused is not taken for a put"
 assert mb.file(fake_run) == weird and mb.kinds(fake_run) == ["«class furl»", "string"]
 assert mb.only_non_text(["«class furl»"]) and not mb.only_non_text([]) and not mb.only_non_text(["string"])
 assert mb.only_non_text(["«class furl»", "string"]) and mb.only_non_text(["«class PNGf»", "string"])
@@ -1373,9 +1434,23 @@ for opens in ("none", "two", "chat", "plain"):
     left = list(d.opened)
     assert code(lambda: d.backend.newest_photo(d.h)) == "viewer_not_found", opens
     assert d.fronts == [True] and d.shots == [] and all(not w.stale for w in d.opened), "nothing closed: " + opens
+# Blocked once while another window comes up: the retry takes the window list again, so that window is not taken
+# for one the click opened, and the viewer is still found and closed.
+d = PhotoDesk("viewer")
+stray = Room("다른 창").window
+first_click = d.backend.click
+
+
+def blocked_by_stray(*a, **k):
+    if stray not in d.opened:
+        d.opened.append(stray)
+        raise KakaoError("click_blocked", "another window")
+    first_click(*a, **k)
+d.backend.click = blocked_by_stray
+assert d.backend.newest_photo(d.h)[0] == 864 and d.opened == [stray] and not stray.stale
 d = PhotoDesk()
 d.opens = "viewer"
-d.backend.run = lambda cmd, **kw: (_ for _ in ()).throw(subprocess.SubprocessError("no"))
+d.backend.run =lambda cmd, **kw: (_ for _ in ()).throw(subprocess.SubprocessError("no"))
 assert code(lambda: d.backend.newest_photo(d.h)) == "capture_failed" and d.opened == [] and d.fronts == [True]
 
 # Through Bridge.photo: the PNG passes through unchanged.
@@ -1434,6 +1509,19 @@ for opens in ("none", "two", "plain", "nocaption"):
 d = full_desk()
 d.backend.click = lambda *a, **k: (_ for _ in ()).throw(KakaoError("click_blocked", "no"))
 assert code(lambda: d.backend.open_full(d.h)) == "click_blocked" and d.fronts == [True]
+# Blocked once (another window over the point): the chat is brought to the front again and the click tried once more.
+d = full_desk()
+real_click, blocks = d.backend.click, []
+
+
+def blocked_once(*a, **k):
+    if not blocks:
+        blocks.append(1)
+        raise KakaoError("click_blocked", "another window")
+    real_click(*a, **k)
+d.backend.click = blocked_once
+raises = len(d.room.window.done)
+assert d.backend.open_full(d.h) == FULL and len(d.clicks) == 1 and d.room.window.done.count("AXRaise") == raises + 2
 # Closing fails: the text is still returned (Windows closes its viewer without checking either).
 d = full_desk()
 real_click = d.backend.click

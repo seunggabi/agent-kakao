@@ -266,9 +266,34 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [f["name"] for f in r["files"]] == ["d.xyz", "c.JPG", "b.m4a", "a.pdf"], "newest first"
     assert [f["kind"] for f in r["files"]] == ["other", "image", "audio", "document"]
     assert [f["name"] for f in b.files(kind="audio")["files"]] == ["b.m4a"] and len(b.files(limit=1)["files"]) == 1
+    # Subfolders count (Windows' folder, or one set in download_dir), but nothing a symlink leads out of the folder.
+    (folder / "하위").mkdir()
+    (folder / "하위" / "deep.pdf").write_bytes(b"x")
+    outside = pathlib.Path(tmp) / "outside.pdf"
+    outside.write_bytes(b"x")
+    try:
+        (folder / "link.pdf").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pass  # Windows without the symlink privilege: the rest is still checked
+    assert sorted(f["name"] for f in b.files()["files"]) == ["a.pdf", "b.m4a", "c.JPG", "d.xyz", "deep.pdf"]
+    # The macOS default is all of ~/Downloads: its top level only.
+    import agent_kakao.bridge as bridge_mod
+    real_folder = bridge_mod.download_folder
+    bridge_mod.download_folder = lambda cfg, platform=None: (folder, True)
+    try:
+        assert sorted(f["name"] for f in b.files()["files"]) == ["a.pdf", "b.m4a", "c.JPG", "d.xyz"]
+    finally:
+        bridge_mod.download_folder = real_folder
     cfg["download_dir"] = str(folder / "없음")
     b.config_path.write_text(json.dumps(cfg), "utf-8")
     assert code(lambda: b.files()) == "download_dir_missing"
+# Without download_dir: KakaoTalk for Mac saves to Downloads, the Windows app to Documents\카카오톡 받은 파일.
+from agent_kakao.bridge import default_download_dir  # noqa: E402
+assert default_download_dir("darwin") == pathlib.Path.home() / "Downloads"
+assert default_download_dir("win32").name == "카카오톡 받은 파일"
+from agent_kakao.bridge import download_folder  # noqa: E402
+assert download_folder({}, "darwin") == (pathlib.Path.home() / "Downloads", True)
+assert download_folder({}, "win32")[1] is False and download_folder({"download_dir": "/x"}, "darwin") == (pathlib.Path("/x"), False)
 print("agent-kakao files check ok")
 
 with tempfile.TemporaryDirectory() as tmp:

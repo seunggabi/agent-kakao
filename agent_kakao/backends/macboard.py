@@ -12,7 +12,12 @@ import os
 import subprocess
 
 TIMEOUT_S = 10
-_PUT_FILE = "on run argv\nset the clipboard to (POSIX file (item 1 of argv))\nend run"
+# NSPasteboard writeObjects with a file NSURL, as Finder's copy puts a file: the URL is written at once and the
+# result says whether it was. `set the clipboard to POSIX file` sometimes left the pasteboard empty (live).
+_PUT_FILE = ('use framework "AppKit"\non run argv\n'
+             "set pb to current application's NSPasteboard's generalPasteboard()\npb's clearContents()\n"
+             "set u to current application's NSURL's fileURLWithPath:(item 1 of argv)\n"
+             "return (pb's writeObjects:{u}) as boolean\nend run")
 _GET_FILE = 'try\nreturn POSIX path of (the clipboard as «class furl»)\non error\nreturn ""\nend try'
 _KINDS = 'set out to ""\nrepeat with k in (clipboard info)\nset out to out & ((item 1 of k) as text) & linefeed\n' \
          'end repeat\nreturn out'
@@ -44,8 +49,9 @@ def put_text(data, run=None):
 
 
 def put_file(path, run=None):
-    """Put one file on the pasteboard, as Finder's copy does. True when osascript took it."""
-    return _run(run, ["/usr/bin/osascript", "-e", _PUT_FILE, str(path)]) is not None
+    """Put one file on the pasteboard, as Finder's copy does. True when the pasteboard says it took it."""
+    out = _run(run, ["/usr/bin/osascript", "-e", _PUT_FILE, str(path)])
+    return out is not None and out.stdout.strip() == b"true"
 
 
 def file(run=None):
