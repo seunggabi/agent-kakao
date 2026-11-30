@@ -838,6 +838,10 @@ cmd /c "python -m agent_kakao.reference > docs\COMMANDS.md"
 
 macOS 지원은 [#5](https://github.com/seunggabi/agent-kakao/issues/5)에서 관리합니다.
 
+## 스타 추이
+
+[![Star History Chart](https://api.star-history.com/svg?repos=seunggabi/agent-kakao&type=Date)](https://star-history.com/#seunggabi/agent-kakao&Date)
+
 ## 라이선스
 
 MIT
