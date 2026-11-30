@@ -195,6 +195,19 @@ def screen_is_locked(ioreg_text=None):
     return re.search(r'"CGSSessionScreenIsLocked"\s*=\s*Yes', ioreg_text) is not None
 
 
+def watch_diagnostics(err_path):
+    """The JSON lines a watch --ndjson wrote to stderr (errors per room, webhook trouble, the final envelope)."""
+    out = []
+    for line in err_path.read_text("utf-8", "replace").splitlines() if err_path.exists() else []:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            out.append(item)
+    return out
+
+
 def norm(text):
     return re.sub(r"\s+", "", text or "")
 
@@ -302,6 +315,7 @@ class Suite:
         self.tester_ok = False  # validated 1:1 room
         self.tester_go = False  # set once the tester room is validated (--tester is the permission)
         self.tester_send_on = False
+        self.tester_lost = None  # why the tester room stopped answering mid-run, if it did
         self.procs = []
         self.mute_toggles = 0
         self.queued = set()
@@ -452,7 +466,16 @@ class Suite:
             return
         self.probe(SELF)
         if self.tester_send_on:
-            self.probe(TESTER)
+            try:
+                self.probe(TESTER)
+            except Abort as e:
+                code = str(e).rsplit(": ", 1)[-1]
+                if code not in ("room_not_found", "room_not_open"):
+                    raise
+                # The tester room cannot be opened again: stop sending there, keep the rest of the run.
+                self.tester_lost = f"the tester room could not be reached again ({code})"
+                self.set_tester_send(False)
+                self.notes.append(self.tester_lost)
 
     # ---- helpers shared by steps ----
 
@@ -1267,7 +1290,12 @@ def step_tester_unread(s):
 @step("tester", ["missed --room", "members"])
 def step_tester_missed(s):
     data = s.ok("missed", "--room", TESTER, "--peek")
-    s.err("member_list_unavailable", "members", TESTER)
+    # A 1:1 room may or may not show a member list on macOS (live run 2: it did); both answers are fine, nothing else.
+    members = s.run("members", TESTER)
+    member_result = "ok" if members["ok"] else members["error"]["code"]
+    assert member_result in ("ok", "member_list_unavailable"), f"members on the 1:1 room: {member_result}"
+    if members["ok"]:
+        assert members["data"].get("memberCount") in (None, 1, 2), "members: a 1:1 room with more than two members"
     if TESTER not in data["rooms"]:
         raise Skip("no message from the tester in the log")
     assert data["rooms"][TESTER]["count"] >= 1
@@ -1314,12 +1342,17 @@ def step_tester_watch(s):
             s.stop(proc, err)
             raise Skip("tester did not reply")
         sender = waited["messages"][-1]["sender"]
-        s.wait_for(lambda: out.exists() and "ping" in out.read_text("utf-8"), 30, 2)
+        # Up to three polls after the reply is in (interval 5), plus room for a slow read.
+        s.wait_for(lambda: out.exists() and "ping" in out.read_text("utf-8").lower(), 45, 2)
         code, envelope = s.stop(proc, err)
         assert code == 0 and envelope and envelope["ok"], "watch: unclean stop"
         events = [json.loads(x) for x in out.read_text("utf-8").splitlines() if x.strip()]
         pings = [e for e in events if e.get("type") == "message" and "ping" in e.get("text", "").lower()]
-        assert len(pings) == 1, f"watch: {len(pings)} ping events, expected exactly 1"
+        # The watch reports each room it could not read on stderr ({"type": "error", "code": ...}); name them, so
+        # "0 events" tells a watch that never saw the room apart from one that saw it and filtered the message out.
+        problems = sorted({e.get("code") for e in watch_diagnostics(err) if e.get("type") == "error"})
+        assert len(pings) == 1, (f"watch: {len(pings)} ping events, expected exactly 1 ({len(events)} events in all; "
+                                 f"read errors in the watch: {problems or 'none'})")
         e = pings[0]
         assert e["room"] == TESTER and e["untrusted"] is True and e["sender"] == sender and e["sender"] != OWN_SENDER
         assert hook_out.exists() and "ping" in hook_out.read_text("utf-8").lower(), "watch --hook got no event"
@@ -1646,6 +1679,26 @@ def self_check():
         t0 = time.monotonic()
         paced.pace(SELF)
         assert time.monotonic() - t0 < 0.1, "no wait once the gap has passed"
+    # a tester room that cannot be reached again stops the tester steps, not the run; other probe failures still abort
+    with tempfile.TemporaryDirectory() as tmp:
+        for failure, lost in (("composer probe in tester failed: room_not_found", True),
+                              ("the tester composer is editing a message (edit mode); fix it", False)):
+            gone = Suite(parse_args(["--tester", "Kim"]))
+            gone.home = pathlib.Path(tmp)
+            gone.write_config({"send_enabled": True, "rooms": {TESTER: {"title": "Kim", "send": True}}})
+            gone.tester_send_on = True
+
+            def fake_probe(alias=SELF, failure=failure):
+                if alias == TESTER:
+                    raise Abort(failure)
+            gone.probe = fake_probe
+            try:
+                gone.probes()
+                assert lost and gone.tester_lost and not gone.tester_send_on, "tester room loss not handled"
+                assert gone.config()["rooms"][TESTER]["send"] is False, "sending to the lost tester room stays on"
+            except Abort:
+                assert not lost, "a lost tester room aborted the whole run"
+    assert watch_diagnostics(pathlib.Path(tmp) / "missing") == []
     quick = [st["name"] for st in selected(parse_args(["--quick"]))]
     assert "history" in quick and "schedule" in quick, "--quick keeps the steps; they skip their long waits"
     assert parse_args([]).tester_timeout == 45
@@ -1868,6 +1921,9 @@ def run_steps(s, args):
             continue
         if st["kind"] == "tester" and args.quick and not (args.tester or os.environ.get("AGENT_KAKAO_TESTER")):
             s.results.append({"step": st["name"], "status": "skip", "reason": "--quick without --tester", "seconds": 0})
+            continue
+        if st["kind"] == "tester" and s.tester_lost:
+            s.results.append({"step": st["name"], "status": "skip", "reason": s.tester_lost, "seconds": 0})
             continue
         if st["kind"] == "tester" and not s.tester_title:
             s.results.append({"step": st["name"], "status": "skip", "reason": "no tester", "seconds": 0})
