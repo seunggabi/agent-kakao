@@ -1,6 +1,7 @@
 """Run: python tests/coverage_check.py. How much a read covers: coverage, paging over a snapshot, sender_source and
 text_exact, on a fake window (and the macOS transcript builder on synthetic rows). Never reaches KakaoTalk."""
 import datetime
+import json
 
 from fakes import ROOM, FakeWin, code, room, run_all  # noqa: F401  (fakes first: it fixes HOME)
 from agent_kakao import bridge, cli
@@ -23,20 +24,21 @@ class MetaWin(FakeWin):
         raw = super().read_raw(hwnd)
         n = len(parse(raw))
         self.last_meta = {"sender_source": self.sources[:n] if self.sources else ["grouped"] * n,
-                          "skipped": self.skipped, "older_hidden": self.older_hidden, "split": self.split}
+                          "skipped": self.skipped, "older_hidden": self.older_hidden, "split": self.split,
+                          "unreadable": self.unreadable, "time_from": (self.time_from or ["own"] * n)[:n]}
         return raw
 
     def read_all(self, hwnd):
         raw = super().read_all(hwnd)
         self.last_meta = {"sender_source": ["explicit"] * len(parse(raw)), "skipped": self.skipped,
-                          "older_hidden": False, "split": False}
+                          "older_hidden": False, "split": False, "time_from": ["own"] * len(parse(raw))}
         self.last_load = {"stop_reason": self.stop_reason}
         return raw
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.sources, self.skipped, self.older_hidden, self.stop_reason = None, 0, True, "end_of_list"
-        self.split = False
+        self.split, self.unreadable, self.time_from = False, 0, None
 
 
 def test_read_keeps_its_fields_and_adds_coverage():
@@ -88,6 +90,11 @@ def test_paging_over_a_snapshot():
         assert cli.RETRY["snapshot_changed"] == "safe"
         assert code(lambda: c.b.read("a", 3, offset=3)) == "invalid_args", "an offset needs its snapshot"
         assert code(lambda: c.b.read("a", 3, offset=-1, snapshot="x")) == "invalid_args"
+        fresh = c.b.read("a", 3)["snapshot"]
+        for n in (0, -1):  # nothing per page would page forever
+            assert code(lambda: c.b.read("a", n, offset=3, snapshot=fresh)) == "invalid_args"
+            assert code(lambda: c.b.read("a", n, snapshot=fresh)) == "invalid_args"
+        assert c.b.read("a", -1)["messages"], "without paging, -n keeps its old meaning"
 
 
 def test_macos_meta_gives_sources_and_completeness():
@@ -164,6 +171,16 @@ def test_recent_coverage_per_room():
         c.win.split = True
         assert c.b.recent(60, ["a"])["coverage"]["a"]["complete"] is False, \
             "a 지난 대화 보기 row between messages: the range may have a hole"
+        c.win.split, c.win.unreadable = False, 1
+        assert c.b.recent(60, ["a"])["coverage"]["a"]["complete"] is False, "an unreadable bubble between messages"
+        c.win.unreadable = 0
+        c.win.time_from = ["previous", "own"]  # 옛날's time came from an earlier message: it may be newer
+        cov = c.b.recent(60, ["a"])["coverage"]["a"]
+        assert cov["complete"] is False and cov["undated"] == 1
+        c.win.time_from = ["own", "previous"]  # inside the range already: it is returned, nothing is missing
+        assert c.b.recent(60, ["a"])["coverage"]["a"]["complete"] is True
+        c.win.time_from = ["next", "own"]  # a later bound is safe: the message is no newer than its time
+        assert c.b.recent(60, ["a"])["coverage"]["a"]["complete"] is True
 
 
 def test_search_coverage_is_never_complete():
@@ -176,6 +193,15 @@ def test_search_coverage_is_never_complete():
         assert cov["complete"] is False and cov["stop_reason"] == "limit" and cov["omitted"] == 3
         assert cov["truncated_before"]["time"] == "오후 2:03"
         assert c.b.search("글3", "a")["coverage"]["stop_reason"] == "end_of_log"
+    with room({"a": ROOM, "b": {"title": "둘", "send": False}}) as c:
+        c.win.lines = lines(3)
+        c.b.read("a")
+        (c.b.data / "b.jsonl").write_text("".join(
+            json.dumps({"date": "2026년 11월 30일", "time": f"오전 9:0{i}", "sender": "을", "text": f"글 b{i}"},
+                       ensure_ascii=False) + "\n" for i in range(3)), "utf-8")
+        out = c.b.search("글", limit=2)
+        assert out["total"] == 6 and out["coverage"]["omitted"] == 4
+        assert out["coverage"]["truncated_before"] is None, "hits from several logs are in room order, not time order"
         c.win.lines = [DAY] + [f"[상대] [오후 2:0{i}] 회의 일정 {i}" for i in range(5)]
         c.b.read("a")
         ranked = c.b.search("회의", "a", limit=2, rank=True)["coverage"]
@@ -205,6 +231,8 @@ def test_missed_coverage_anchored_in_the_window():
         assert c.b.missed("a", peek=True)["rooms"]["a"]["coverage"]["complete"] is False, "a gap inside the window"
         c.win.split, c.win.skipped = False, 1
         assert c.b.missed("a", peek=True)["rooms"]["a"]["coverage"]["complete"] is False, "a skipped row"
+        c.win.skipped, c.win.unreadable = 0, 2
+        assert c.b.missed("a", peek=True)["rooms"]["a"]["coverage"]["complete"] is False, "an unreadable bubble"
 
 
 def test_missed_without_anchor_is_not_complete():

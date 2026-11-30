@@ -445,7 +445,7 @@ assert [(x["sender"], x["time"], x["text"]) for x in got] == [
     ("(알 수 없음)", "오전 9:00", "안녕"), ("(나)", "오후 2:01", "첫 줄\n둘째 줄"), ("(나)", "오후 2:01", "같은 분")], got
 assert got[-1]["date"] == "2026년 11월 29일"
 assert win.last_meta == {"sender_source": [None, "self_position", "self_position"], "skipped": 0, "older_hidden": False,
-                         "split": False}, \
+                         "split": False, "unreadable": 0, "time_from": ["own", "next", "own"]}, \
     "coverage: one sender_source per message (no profile row: unknown), nothing skipped, no 지난 대화 보기 row"
 assert code(lambda: win.read_raw(found["다른 방"][0])) == "empty_transcript"
 
@@ -484,12 +484,32 @@ assert [x["text"] for x in parse(hwin.read_all(hh))] == ["옛날", "최근"] and
 assert hwin.last_load == {"stop_reason": "no_new_rows"} and hwin.last_meta["older_hidden"] is True, \
     "a press that adds nothing is not proof of the start: the gap row is still there"
 assert hwin.last_meta["split"] is False, "a gap above every message does not split the window"
+# The overall budget ending the wait is a timeout, not a press that added nothing.
+slow = Room("느린 방", [("최근", False, "오후 3:00")])
+slow.table.kids.insert(0, gap_row({"AXPress": lambda button: None}))
+budget, mac.HISTORY_BUDGET_S = mac.HISTORY_BUDGET_S, 1.0
+try:
+    swin2 = backend(App(slow), Clock())
+    swin2.read_all(swin2.chat_windows()["느린 방"][0])
+finally:
+    mac.HISTORY_BUDGET_S = budget
+assert swin2.last_load == {"stop_reason": "timeout"}, swin2.last_load
 mid = Room("중간", [("앞", False, "오전 1:00")])
 mid.table.kids.append(gap_row({}))
 mid.add("뒤", own=False, clock="오전 2:00")
 mwin = backend(App(mid))
 mwin.read_raw(mwin.chat_windows()["중간"][0])
 assert mwin.last_meta["split"] is True and mwin.last_meta["older_hidden"] is True, "a gap between messages splits it"
+# A bubble it cannot read (an expired file: a 파일 group with no name; a kind it does not know) between messages is
+# counted, so no reader claims an unbroken window. One before the first message or after the last is not between.
+odd = Room("모름", [("앞", False, "오전 1:00")])
+odd.table.kids.insert(0, El("AXRow", El("AXCell", El("AXGroup", AXDescription="파일"))))
+odd.table.kids.append(El("AXRow", El("AXCell", El("AXGroup", AXDescription="파일"))))
+odd.add("뒤", own=False, clock="오전 2:00")
+odd.table.kids.append(El("AXRow", El("AXCell", El("AXGroup", AXDescription="파일"))))
+owin2 = backend(App(odd))
+assert [x["text"] for x in parse(owin2.read_raw(owin2.chat_windows()["모름"][0]))] == ["앞", "뒤"]
+assert owin2.last_meta["unreadable"] == 1 and owin2.last_meta["split"] is False, owin2.last_meta
 
 # --- draft guard ---
 room.input.a["AXValue"] = "쓰는 중"

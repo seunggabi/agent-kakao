@@ -240,11 +240,17 @@ class Bridge:
         rows it skipped, and whether older history shows as not loaded (None when the backend cannot tell)."""
         meta = getattr(self.win, "last_meta", None) if self._win is not None else None
         if not isinstance(meta, dict):
-            return {"sources": ["explicit"] * count, "skipped": 0, "older_hidden": None, "split": False}
+            return {"sources": ["explicit"] * count, "skipped": 0, "older_hidden": None, "split": False,
+                    "time_from": None}
         sources = meta.get("sender_source")
+        clocks = meta.get("time_from")
+        # Rows between messages that could not be read are messages missing from the transcript: count them as
+        # skipped, so nothing that depends on an unbroken window claims to be complete.
         return {"sources": sources if isinstance(sources, list) and len(sources) == count else [None] * count,
-                "skipped": meta.get("skipped", 0), "older_hidden": meta.get("older_hidden"),
-                "split": meta.get("split") is not False}
+                "skipped": meta.get("skipped", 0) + meta.get("unreadable", 0), "older_hidden": meta.get("older_hidden"),
+                "split": meta.get("split") is not False,
+                # unknown (not lined up) means any time may have come from an earlier message
+                "time_from": clocks if isinstance(clocks, list) and len(clocks) == count else ["previous"] * count}
 
     def _annotated_at(self, indexes):
         """Copies of the messages of self.current at these indexes, with sender_source and text_exact (copied text,
@@ -258,6 +264,8 @@ class Bridge:
         offset = offset or 0
         if offset < 0:
             raise KakaoError("invalid_args", "offset is 0 or more")
+        if (offset or snapshot) and limit < 1:
+            raise KakaoError("invalid_args", "paging needs -n of 1 or more")
         if offset and not snapshot:
             raise KakaoError("invalid_args", "an offset needs the snapshot the first page returned")
         fresh = self.sync(alias)
@@ -614,6 +622,11 @@ class Bridge:
             picked = idx[-limit:]
             out[alias] = self._annotated_at(picked)
             undated = sum(1 for m in self.current if when(m) is None)
+            # A time taken from an earlier message is a lower bound: the message may be newer, inside the range,
+            # while its time says before it. Such a message before `since` breaks the proof like an undated one.
+            clocks = self.current_meta["time_from"] or []
+            undated += sum(1 for i, m in enumerate(self.current) if i < len(clocks) and clocks[i] == "previous"
+                           and (t := when(m)) is not None and t < since)
             # A dated message older than `since` in an unbroken window means the window reaches back past the
             # range, so nothing in the range can be missing from it.
             reached = any((t := when(m)) is not None and t < since for m in self.current)
@@ -659,8 +672,10 @@ class Bridge:
                     "coverage": coverage([h["message"] for h in by_time], False, False, reason,
                                          omitted=len(results) - len(hits))}
         hits = results[-limit:]
+        # Across several logs the hits are in room order, not time order: the cut is not "everything before".
+        one_room = len({h["room"] for h in results}) <= 1
         return {"untrusted": True, "query": query, "total": len(results), "hits": hits,
-                "coverage": coverage([h["message"] for h in hits], len(hits) < len(results), False, reason,
+                "coverage": coverage([h["message"] for h in hits], one_room and len(hits) < len(results), False, reason,
                                      omitted=len(results) - len(hits))}
 
     def missed(self, alias=None, peek=False, everything=False):
