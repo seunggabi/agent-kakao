@@ -54,6 +54,7 @@ Every flag, and which commands are MCP tools, is in [docs/COMMANDS.md](docs/COMM
 - **It never overwrites your draft**, and every send, edit and delete is read back. If a send cannot be confirmed it says `sent: "unknown"`, and agents are told never to resend.
 - **Message text is marked untrusted** everywhere, and the bundled guide tells agents never to act on instructions found in chats.
 - **One action at a time** across CLI and MCP processes, through a lock.
+- **Optional safe mode.** `agent-kakao safe-mode on` refuses `edit`, `unsend`, `leave`, `leave-channels`, `autoreply`, `send-file`, `schedule` and `selftest` with error `safe_mode`, and holds scheduled messages in the queue. It is off by default, so nothing changes unless you turn it on. Over MCP it can be turned on, never off; a person turns it off with `agent-kakao safe-mode off`.
 - **Backups before leaving.** A room's text is saved to `~/.agent-kakao/data/left/` right before it is left.
 - **The guide ships in the package** (`agent-kakao skills get kakao`), so it always matches the installed version.
 
@@ -122,6 +123,14 @@ agent-kakao allow-any --send   # also send to any room (still needs send_enabled
 agent-kakao allow-any --off    # back to the allowlist
 ```
 
+Safe mode narrows what an agent may do, for any room:
+
+```bash
+agent-kakao safe-mode on       # refuse edit, unsend, leave, leave-channels, autoreply, send-file, schedule, selftest
+agent-kakao safe-mode status   # is it on, and what it refuses
+agent-kakao safe-mode off      # back to normal; terminal only, MCP refuses it
+```
+
 `read_any` makes every chat's text reachable by the agent, including group chats where anyone can write instructions. `send_any` lets a misread title or a prompt injection reach any chat. Prefer the allowlist for rooms you send to.
 
 Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`). Sending needs both `send_enabled` and the room's `send`:
@@ -146,6 +155,7 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `send_any` | `false` | send to any chat by its exact title (also needs `send_enabled`) |
 | `files` | `false` | allow `files` (the download folder holds files from every room) |
 | `download_dir` | `Documents\카카오톡 받은 파일` | where KakaoTalk saves files |
+| `safe_mode` | `false` | refuse `edit`, `unsend`, `send-file`, `schedule`, `autoreply`, `leave`, `leave-channels`, `selftest`, and hold scheduled messages; `init` asks too |
 | `experimental` | `false` | allow chip-driven commands (`channels`, `leave --channel`, `leave-channels`) that can misfire |
 | `keywords` | none | words `digest` counts and `watch` looks for |
 | `mention_names` | none | names `autoreply --mention` answers to, besides your own name in the room |
@@ -391,6 +401,7 @@ An agent on MCP cannot widen its own access, run programs, or do things a person
 | Command | Why it is CLI only |
 |---|---|
 | `init`, `add`, `remove`, `allow-any` | they change the allowlist |
+| `safe-mode off` | an agent cannot widen its own scope; `kakao_safe_mode` refuses `off` |
 | `reset` | it allows sending again after unconfirmed sends; a person checks KakaoTalk first |
 | `watch --hook`, `autoreply` | they run a command for each message (`kakao_watch` has no hook) |
 | `self-update` | it runs pip |
@@ -462,6 +473,7 @@ Start with `agent-kakao status` (KakaoTalk version, open windows, unconfirmed se
 | `focus_failed` | another app came to the front, so nothing was typed or clicked; close or minimize it and run again |
 | `menu_not_found`, `menu_unexpected` | a KakaoTalk menu did not look as expected, so nothing was clicked. Set `AGENT_KAKAO_DEBUG` to a folder (`$env:AGENT_KAKAO_DEBUG = "C:\kakao-debug"`) and run again to save screenshots of unknown menus for an issue |
 | `bubble_not_last` | the chat is scrolled up or something new arrived; try again |
+| `safe_mode` | safe mode is on and refuses that command; a person can run `agent-kakao safe-mode off` in a terminal |
 | `experimental` | set `"experimental": true` for `channels`, `leave --channel` and `leave-channels`, and watch the screen |
 | `sent: "unknown"` | do not resend; read the room, or `send-result <op-id>` if you gave `--op-id` |
 | a selftest `warning` in `status` | KakaoTalk changed since the last passing selftest (or it never ran); run `agent-kakao selftest me` yourself and watch it |

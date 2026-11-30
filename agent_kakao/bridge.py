@@ -35,6 +35,10 @@ DEFAULTS = {
 }
 TESTED_KAKAO = ("26.10.0",)  # KakaoTalk versions this release was tried against
 
+# Refused while the config's "safe_mode" is on: they change or remove what is already in a chat, leave rooms,
+# send files, or send later without anyone watching. selftest edits and unsends its own message.
+SAFE_MODE_BLOCKS = ("edit", "unsend", "send-file", "schedule", "autoreply", "leave", "leave-channels", "selftest")
+
 UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
@@ -127,6 +131,12 @@ class Bridge:
         if not self.config_path.exists():
             return {"send_enabled": False, "rooms": {}}
         return json.loads(self.config_path.read_text("utf-8"))
+
+    def _safe(self, action):
+        """Refuse a higher-risk action while safe mode is on. Only a person at a terminal turns it off."""
+        if self.config().get("safe_mode"):
+            raise KakaoError("safe_mode", f"{action} is refused in safe mode. A person can turn it off in a terminal "
+                             "with `agent-kakao safe-mode off`")
 
     def var(self, room, key):
         for source in (room, self.config().get("defaults", {}), DEFAULTS):
@@ -423,6 +433,7 @@ class Bridge:
         self._save_state(state)
 
     def edit(self, alias, text):
+        self._safe("edit")
         room = self.room(alias)
         text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not text:
@@ -456,6 +467,7 @@ class Bridge:
         return {"edited": "unknown", "verified": False, "note": "could not confirm the edit. Do not retry; check the window"}
 
     def unsend(self, alias, everyone=False):
+        self._safe("unsend")
         room = self.room(alias)
         last = self._last_own(alias, room)
         if self.var(room, "approve"):
@@ -731,6 +743,7 @@ class Bridge:
 
     def send_file(self, alias, path):
         """Send one file or image to a room that allows sending, under the same gates and limits as text."""
+        self._safe("send-file")
         path = pathlib.Path(path).expanduser().resolve()
         if not path.is_file():
             raise KakaoError("file_not_found", str(path))
@@ -783,6 +796,7 @@ class Bridge:
     def schedule(self, alias, text, at):
         """Send text at a local time (YYYY-MM-DDTHH:MM). Checked now against the room's switches, sent by `run`."""
         import datetime
+        self._safe("schedule")
         try:
             due = datetime.datetime.fromisoformat(at)
         except ValueError:
@@ -826,7 +840,8 @@ class Bridge:
                     break
                 state = self.state()
                 now = datetime.datetime.now()
-                due = sorted((q for q in state.get("queue", []) if not q["at"] or datetime.datetime.fromisoformat(q["at"]) <= now),
+                held = self.config().get("safe_mode")  # scheduled items wait in the queue while safe mode is on
+                due = sorted((q for q in state.get("queue", []) if not q["at"] or not held and datetime.datetime.fromisoformat(q["at"]) <= now),
                              key=lambda q: q["at"] or "")
                 if not due:
                     break
@@ -864,6 +879,7 @@ class Bridge:
         A rule: {"room": alias, "keywords": [...], "mention": bool, "every_s": 60, "approve": true}.
         Mention matches @name for the names in the config's mention_names or my name in that room.
         """
+        self._safe("autoreply")
         rooms = [r["room"] for r in rules]
         names = self.config().get("mention_names", [])
         last_reply = {}
@@ -948,6 +964,7 @@ class Bridge:
 
     def leave_channel(self, title, yes=False, full_backup=False):
         """Leave a channel (business) room by its exact title. Asks a person first unless yes (CLI only)."""
+        self._safe("leave")
         self._experimental("leave --channel")
         if not self.config().get("send_enabled"):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
@@ -976,6 +993,7 @@ class Bridge:
         """Leave many channel rooms in one pass (CLI only, experimental). No dialogs: the caller already chose.
         older_than (days) leaves only rooms whose newest message is older than that, oldest first."""
         import datetime
+        self._safe("leave-channels")
         self._experimental("leave-channels")
         if not self.config().get("send_enabled"):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
@@ -987,6 +1005,7 @@ class Bridge:
 
     def leave(self, alias, yes=False, full_backup=False):
         """Click leave for a room. Always asks a person first; KakaoTalk then asks them to confirm."""
+        self._safe("leave")
         room = self.room(alias)
         if not self.config().get("send_enabled") or not self.var(room, "send"):
             raise KakaoError("send_disabled", "leaving needs the room's send switch, like sending")
@@ -1018,6 +1037,7 @@ class Bridge:
         """Send, read, edit and delete one message in the given room (use your own chat) to check that this KakaoTalk
         version still works with agent-kakao. Records the result; status warns when KakaoTalk changes."""
         import datetime
+        self._safe("selftest")  # it edits and unsends; refused before its test message goes out
         room = self.room(alias)
         version = self.win.kakao_version()
         stamp = datetime.datetime.now().strftime("%H%M%S")
@@ -1082,6 +1102,19 @@ class Bridge:
         cfg["read_any"], cfg["send_any"] = bool(read or send), bool(send)
         self.write_config(cfg)
         return {"read_any": cfg["read_any"], "send_any": cfg["send_any"], "send_enabled": bool(cfg.get("send_enabled"))}
+
+    def safe_mode(self, action="status", cli=False):
+        """on, off or status. Turning it off is for a person at the CLI: an agent may narrow its scope, never widen it."""
+        cfg = self.config()
+        if action == "off" and not cli:
+            raise KakaoError("safe_mode", "an agent cannot turn safe mode off. A person can, in a terminal: "
+                             "`agent-kakao safe-mode off`")
+        if action in ("on", "off"):
+            cfg["safe_mode"] = action == "on"
+            self.write_config(cfg)
+        elif action != "status":
+            raise KakaoError("invalid_args", "action is on, off or status")
+        return {"safe_mode": bool(cfg.get("safe_mode")), "refuses": list(SAFE_MODE_BLOCKS)}
 
     def remove_room(self, alias):
         cfg = self.config()
