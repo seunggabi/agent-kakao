@@ -56,8 +56,9 @@ def status(bridge):
     return out
 
 
-def doctor(bridge):
-    """Checks for a bug report or a first run. Room titles, names and paths are left out, so it is safe to paste."""
+def doctor(bridge, korean=None):
+    """Checks for a bug report or a first run. Room titles, names and paths are left out, so it is safe to paste.
+    korean replaces the Korean OCR probe (backends.ocr.korean)."""
     import platform
     import subprocess
     checks = []
@@ -95,6 +96,11 @@ def doctor(bridge):
               if history else "")
     for name, ok, detail in backends.health(TESTED_KAKAO):
         check(name, ok, detail)
+    if korean is None:
+        from .backends.ocr import korean
+    found = korean()
+    if found:  # unknown is reported, not failed
+        check("korean_ocr", found[0] is not False, found[1])
     state = bridge.state()
     check("no_unconfirmed_sends", not state.get("unconfirmed"), f"{state.get('unconfirmed', 0)} in a row; run reset after checking")
     logs = list(bridge.data.glob("*.jsonl")) if bridge.data.exists() else []
@@ -156,7 +162,7 @@ FOLDER = ("--folder", {"type": "string"}, "a chat-list folder by name, e.g. ì•ˆì
 COMMANDS = {
     "doctor": ("health checks safe to paste in a bug report (no room titles or paths)",
                "Run health checks: Windows, Python, config switches, KakaoTalk running, tested version, KakaoTalk.exe "
-               "signed by Kakao Corp., clipboard history, unconfirmed sends. Leaves out room titles and paths.",
+               "signed by Kakao Corp., clipboard history, Korean OCR, unconfirmed sends. Leaves out room titles and paths.",
                [], lambda b, a: doctor(b)),
     "selftest": ("send, read, edit and delete one test message in your own chat to check this KakaoTalk version",
                  None,  # CLI only: it sends, and uses the real mouse
@@ -402,9 +408,23 @@ def on_watch_event(event, hook, ndjson=False, webhook=None):
             print(json.dumps({"event": "hook_error", "error": str(e)}), file=sys.stderr if ndjson else sys.stdout, flush=True)
 
 
+def stdout_closed(e):
+    """Whether e means the reader of stdout went away: a broken pipe, or EINVAL (how Windows reports a closed pipe)
+    when a second flush fails too. Any other OSError is a real failure."""
+    import errno
+    if isinstance(e, BrokenPipeError) or e.errno == errno.EPIPE:
+        return True
+    if e.errno != errno.EINVAL:
+        return False
+    try:
+        sys.stdout.flush()
+    except OSError:
+        return True
+    return False
+
+
 def run_watch(bridge, a):
     """The CLI watch: events on stdout as they come, an optional webhook, and a clean stop on Ctrl+C or SIGTERM."""
-    import errno
     import os
     import signal
     from . import stream
@@ -437,7 +457,7 @@ def run_watch(bridge, a):
     except KeyboardInterrupt:
         result = {"untrusted": True, "stopped": "signal"}
     except OSError as e:
-        if not isinstance(e, BrokenPipeError) and e.errno not in (errno.EPIPE, errno.EINVAL):
+        if not stdout_closed(e):
             raise
         # The reader went away (watch ... | head -1). Point stdout at devnull so the final flush stays quiet.
         devnull = os.open(os.devnull, os.O_WRONLY)

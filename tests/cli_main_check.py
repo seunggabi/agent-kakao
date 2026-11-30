@@ -195,6 +195,18 @@ def test_doctor_leaves_out_room_titles():
         assert "비밀 방" not in json.dumps(values, ensure_ascii=False)
 
 
+def test_doctor_reports_korean_ocr():
+    with room({}) as c:
+        def checks(probe):
+            return {x["check"]: x for x in cli.doctor(c.b, korean=probe)["checks"]}
+        missing = checks(lambda: (False, "no Korean OCR language pack"))["korean_ocr"]
+        assert missing["ok"] is False and "language pack" in missing["detail"]
+        assert checks(lambda: (True, "installed"))["korean_ocr"]["ok"] is True
+        unknown = checks(lambda: (None, "unknown (OSError: x)"))["korean_ocr"]
+        assert unknown["ok"] is True and unknown["detail"].startswith("unknown"), "a failed probe never fails doctor"
+        assert "korean_ocr" not in checks(lambda: None), "no engine on this OS, no check"
+
+
 def test_init_stops_unless_the_risk_is_accepted():
     with room({}, send_enabled=False) as c:
         answers = iter(["n"])
