@@ -324,8 +324,15 @@ def locked(bridge, command, fn):
         return fn
 
     def run():
-        with bridge.lock():
-            return fn()
+        bridge.deferred_ocr = []  # capture under the lock, recognize after it, so OCR never makes others wait
+        try:
+            with bridge.lock():
+                out = fn()
+            for result, path in bridge.deferred_ocr:
+                bridge.add_ocr(result, path)
+            return out
+        finally:
+            bridge.deferred_ocr = None
     return run
 
 

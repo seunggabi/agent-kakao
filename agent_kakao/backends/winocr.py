@@ -149,7 +149,7 @@ def recognize(path, size, language=LANGUAGE, sleep=time.sleep, clock=time.monoto
         limit = c_uint32()
         check(com.call(engines, 6, c_int32, (byref(limit),), (POINTER(c_uint32),)), "MaxImageDimension")
         if max(width, height) > limit.value:
-            raise KakaoError("ocr_failed", f"the image is larger than Windows OCR reads ({limit.value} px)")
+            raise KakaoError("image_too_large", f"the image is larger than Windows OCR reads ({limit.value} px a side)")
 
         buffers = com.factory("Windows.Storage.Streams.Buffer", IID_BUFFER_FACTORY)
         buffer = com.out(buffers, 6, "Buffer", len(bgra), argtypes=(c_uint32,))  # IBufferFactory::Create

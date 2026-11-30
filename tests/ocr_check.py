@@ -41,6 +41,34 @@ lazy = subprocess.run([sys.executable, "-c", (
     cwd=ROOT, capture_output=True, text=True)
 assert lazy.returncode == 0, lazy.stderr
 
+# --- Vision's language check asks respondsToSelector first: an unknown selector would abort the process ---
+from agent_kakao.backends import vision  # noqa: E402 - importing loads nothing
+
+
+class FakeObjC:
+    def __init__(self, responds, langs=("ko-KR", "en-US")):
+        self.ok, self.langs, self.sent = responds, langs, []
+
+    def responds(self, receiver, selector):
+        return self.ok
+
+    def send(self, receiver, selector, *args, **kw):
+        self.sent.append(selector)
+        return self.langs
+
+    def items(self, value):
+        return list(value)
+
+    def text(self, value):
+        return value
+
+
+old_mac = FakeObjC(False)
+assert code(lambda: vision.check_languages(old_mac, "req", vision.LANGUAGES)) == "ocr_unavailable"
+assert old_mac.sent == [], "the missing selector was never sent"
+assert vision.check_languages(FakeObjC(True), "req", vision.LANGUAGES) is None
+assert code(lambda: vision.check_languages(FakeObjC(True, ("en-US",)), "req", vision.LANGUAGES)) == "ocr_unavailable"
+
 # --- shared result ---
 out = ocr.shape([("  둘째   줄 ", 0.5, (10, 40, 50, 10)), ("", 1.0, (0, 0, 5, 5)), ("first", 0.91234, (10, 10, 50, 10)),
                  ("오른쪽", None, (80, 42, 30, 10)), (None, None, None)], "fake")
@@ -227,6 +255,23 @@ with tempfile.TemporaryDirectory() as tmp:
         before = sorted((tmp / "d" / "screens").iterdir())
         assert code(lambda: b.screenshot("me", ocr=True)) == "ocr_unsupported"
         assert sorted((tmp / "d" / "screens").iterdir()) == before, "nothing was captured"
+        # Through the CLI the capture runs under the UI lock and recognition after it is released.
+        ocr.available = lambda: None
+        held, during = [], []
+
+        class Lock:
+            def __enter__(self):
+                held.append(True)
+
+            def __exit__(self, *exc):
+                held.pop()
+        b.lock = Lock
+        ocr.engine_for = lambda platform=None: ("fake", lambda p, s: during.append(bool(held)) or [("글", None, None)])
+        for name in ("screenshot", "photo"):
+            out = cli.locked(b, name, lambda: cli.COMMANDS[name][3](b, {"alias": "me", "ocr": True}))()
+            assert out["ocr"]["text"] == "글" and during[-1] is False, (name, during)
+        assert b.deferred_ocr is None, "the queue is gone after the command"
+        assert len(during) == 2 and b.screenshot("me", ocr=True)["ocr"]["text"] == "글", "a direct call recognizes inline"
     finally:
         ocr.engine_for = real_engine_for
         import importlib
@@ -255,6 +300,11 @@ if sys.platform in ("darwin", "win32"):
         else:
             print(f"agent-kakao ocr check: windows_ocr en-US read {english['text']!r}")
             assert "Hello OCR test 2026" in english["text"], english
+            # Wider than the engine's MaxImageDimension (well under 16000): refused before the bitmap is made.
+            with tempfile.TemporaryDirectory() as tmp:
+                wide = pathlib.Path(tmp) / "wide.png"
+                wide.write_bytes(png_bytes(16000, 1, b"\xff" * 64000))
+                assert code(lambda: winocr.recognize(wide, (16000, 1), language="en-US")) == "image_too_large"
     else:
         got = [line["text"] for line in real["lines"]]
         print(f"agent-kakao ocr check: {real['engine']} read {got}")

@@ -188,6 +188,9 @@ The code is `agent_kakao/backends/vision.py`; it follows kakaotalk-ax's `vision_
   Intel). The box is normalised with the origin bottom left and is turned into pixels from the top left.
 - Objects are created inside `objc_autoreleasePoolPush`/`Pop` and autoreleased, so nothing leaks per call.
 - Settings: accurate level, languages `ko-KR` then `en-US`, language correction off (it changes names and slang).
+- `supportedRecognitionLanguagesAndReturnError:` exists from macOS 12 only. An unknown selector raises an Objective-C
+  exception that ctypes cannot catch (the process aborts), so `respondsToSelector:` is asked first and its absence
+  is `ocr_unavailable`. Every other selector used is macOS 10.15 or older, like the class itself.
   `supportedRecognitionLanguagesAndReturnError:` is checked first; a missing language is `ocr_unavailable`.
 - The image is never handed to Vision as a file. The size is read first, from the PNG, JPEG or GIF header or from
   ImageIO's `CGImageSourceCopyPropertiesAtIndex` (no pixels decoded), and checked against 16384 px a side and 40 M

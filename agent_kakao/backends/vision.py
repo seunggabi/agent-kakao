@@ -69,6 +69,11 @@ class _ObjC:
             self._protos[key] = ctypes.CFUNCTYPE(restype, P, P, *argtypes)(address)
         return self._protos[key](receiver, self.objc.sel_registerName(selector.encode()), *args)
 
+    def responds(self, receiver, selector):
+        """[receiver respondsToSelector:], so a selector newer than this macOS is never sent."""
+        return bool(self.send(receiver, "respondsToSelector:", self.objc.sel_registerName(selector.encode()),
+                              restype=c_bool, argtypes=(P,)))
+
     def new(self, name, init="init", *args, argtypes=()):
         """An autoreleased [[name alloc] init...]: the pool around the call frees it."""
         ref = self.send(self.send(self.cls(name), "alloc"), init, *args, argtypes=argtypes)
@@ -166,6 +171,19 @@ def _decode(o, path, size):
     return image
 
 
+def check_languages(o, request, languages):
+    """ocr_unavailable unless this Vision reads every language. The selector exists from macOS 12 only: an unknown
+    selector raises an Objective-C exception that ctypes cannot catch and the process aborts, so ask first."""
+    selector = "supportedRecognitionLanguagesAndReturnError:"
+    if not o.responds(request, selector):
+        raise KakaoError("ocr_unavailable", "this macOS cannot list Vision's languages; Korean needs macOS 13 or later")
+    error = P()
+    supported = {o.text(s) for s in o.items(o.send(request, selector, ctypes.byref(error), argtypes=(P,)))}
+    missing = [lang for lang in languages if lang not in supported]
+    if missing:
+        raise KakaoError("ocr_unavailable", f"Vision on this Mac cannot read {', '.join(missing)}")
+
+
 def recognize(path, size, languages=LANGUAGES):
     """[(text, confidence, box)] for an image ImageIO can open (PNG, JPEG, HEIC ...). The box is in pixels of the
     decoded image with the origin top left; Vision's own box is normalised with the origin bottom left. size is
@@ -184,11 +202,7 @@ def recognize(path, size, languages=LANGUAGES):
         o.send(request, "setRecognitionLevel:", ACCURATE, restype=None, argtypes=(c_long,))
         o.send(request, "setUsesLanguageCorrection:", False, restype=None, argtypes=(c_bool,))
         error = P()
-        supported = {o.text(s) for s in o.items(o.send(request, "supportedRecognitionLanguagesAndReturnError:",
-                                                       ctypes.byref(error), argtypes=(P,)))}
-        missing = [lang for lang in languages if lang not in supported]
-        if missing:
-            raise KakaoError("ocr_unavailable", f"Vision on this Mac cannot read {', '.join(missing)}")
+        check_languages(o, request, languages)
         o.send(request, "setRecognitionLanguages:", o.array([o.string(lang) for lang in languages]),
                restype=None, argtypes=(P,))
         if not o.send(handler, "performRequests:error:", o.array([request]), ctypes.byref(error),

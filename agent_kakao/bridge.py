@@ -63,6 +63,7 @@ def kind_of(path):
 
 
 class Bridge:
+    deferred_ocr = None  # a list while the CLI holds the UI lock: OCR of captures then runs after it is released
     def __init__(self, win=None, approve=approve_dialog, data=DATA, config=CONFIG, now=time.time, sleep=time.sleep):
         self._win, self.approve, self.data, self.config_path = win, approve, pathlib.Path(data), pathlib.Path(config)
         self.now, self.sleep = now, sleep
@@ -732,15 +733,24 @@ class Bridge:
         path.write_bytes(px if bytes(px[:8]) == b"\x89PNG\r\n\x1a\n" else ui.png_bytes(width, height, px))
         return self._with_ocr({"path": str(path), "width": width, "height": height, "untrusted": True}, path, ocr)
 
+    def _with_ocr(self, out, path, ocr):
+        """Add the recognized text to a saved PNG's result, or, while deferred_ocr is a list (the CLI holds the UI
+        lock), queue it so the CLI runs it after the lock is released: recognition never needs KakaoTalk."""
+        if not ocr:
+            return out
+        if self.deferred_ocr is not None:
+            self.deferred_ocr.append((out, path))
+            return out
+        return self.add_ocr(out, path)
+
     @staticmethod
-    def _with_ocr(out, path, ocr):
-        """Add the recognized text to a saved PNG's result. The PNG is kept when recognition fails: the failure
-        goes in ocr_error instead of failing the command that captured it."""
-        if ocr:
-            try:
-                out["ocr"] = ocr_mod.recognize(path)
-            except KakaoError as e:
-                out["ocr_error"] = {"code": e.code, "message": str(e).split(": ", 1)[-1], "retry": "no"}
+    def add_ocr(out, path):
+        """Put the recognized text in out["ocr"]. The PNG is kept when recognition fails: the failure goes in
+        out["ocr_error"] instead of failing the command that captured it."""
+        try:
+            out["ocr"] = ocr_mod.recognize(path)
+        except KakaoError as e:
+            out["ocr_error"] = {"code": e.code, "message": str(e).split(": ", 1)[-1], "retry": "no"}
         return out
 
     def ocr(self, path):
