@@ -262,7 +262,7 @@ def test_init_writes_own_chat_and_switches():
             rc, env, _ = main(c, "init")
         cfg = json.loads(c.b.config_path.read_text("utf-8"))
         assert rc == 0 and cfg["rooms"]["me"] == {"title": "내 채팅", "send": True}
-        assert cfg["send_enabled"] is True and cfg["files"] is False and cfg["safe_mode"] is False
+        assert cfg["send_enabled"] is True and cfg["files"] is True and cfg["safe_mode"] is False
         assert env["data"]["rooms"] == ["me"]
 
 

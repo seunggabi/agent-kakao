@@ -27,7 +27,7 @@ Every command prints one JSON envelope. **MCP** shows the tool name when the com
 | `screenshot` | `kakao_screenshot` | save a PNG of the room's chat window (photos, emoticons) and print its path |
 | `photo` | `kakao_photo` | save the room's newest photo as a PNG through KakaoTalk's photo viewer and print its path |
 | `ocr` | `kakao_ocr` | text recognized in a saved screenshot or photo (Korean and English), line by line |
-| `files` | `kakao_files` | list files KakaoTalk saved to its download folder (needs files: true in config) |
+| `files` | `kakao_files` | list files KakaoTalk saved to its download folder (off when config sets files: false) |
 | `open-windows` | CLI only | titles of chat windows open right now |
 
 ### status
@@ -235,10 +235,10 @@ agent-kakao send <alias> [text] [--dry-run] [--op-id OP_ID] [--stdin]
 ```
 
 - `alias`: room alias from the allowlist, or an exact chat title when read_any is on
-- `text`: message text; use --stdin to keep it out of process arguments
+- `text`: message text
 - `--dry-run`: show the room, last speaker and last 3 messages; send nothing (it still reads the room, opening it if closed)
 - `--op-id`: an id of your choice; the same id never sends twice (see send-result)
-- `--stdin`: read the message text from stdin
+- `--stdin`: read the message text from stdin, keeping it out of process arguments
 
 ### send-result
 
@@ -264,9 +264,9 @@ agent-kakao ask <alias> [text] [--timeout TIMEOUT] [--stdin]
 ```
 
 - `alias`: room alias from the allowlist, or an exact chat title when read_any is on
-- `text`: message text; use --stdin to keep it out of process arguments
+- `text`: message text
 - `--timeout`: seconds to wait (default reply_wait_s or 60)
-- `--stdin`: read the message text from stdin
+- `--stdin`: read the message text from stdin, keeping it out of process arguments
 
 ### wait
 
@@ -284,8 +284,8 @@ agent-kakao edit <alias> [text] [--stdin]
 ```
 
 - `alias`: room alias from the allowlist, or an exact chat title when read_any is on
-- `text`: message text; use --stdin to keep it out of process arguments
-- `--stdin`: read the message text from stdin
+- `text`: message text
+- `--stdin`: read the message text from stdin, keeping it out of process arguments
 
 ### unsend
 
@@ -303,9 +303,9 @@ agent-kakao schedule <alias> [text] [--at AT] [--stdin]
 ```
 
 - `alias`: room alias from the allowlist, or an exact chat title when read_any is on
-- `text`: message text; use --stdin to keep it out of process arguments
+- `text`: message text
 - `--at`: local time, e.g. 2026-11-30T09:00
-- `--stdin`: read the message text from stdin
+- `--stdin`: read the message text from stdin, keeping it out of process arguments
 
 ### queue
 
@@ -355,7 +355,7 @@ agent-kakao watch [--rooms ROOMS] [--keywords KEYWORDS] [--interval INTERVAL] [-
 - `--hook`: command to run per event; it gets the event JSON on stdin
 - `--ndjson`: stdout gets only events, one flat JSON object per line; diagnostics and the final envelope go to stderr
 - `--webhook`: POST each event as JSON to this URL (https, or http to localhost/127.0.0.1 only); with --since-last the cursor moves only past delivered events
-- `--webhook-secret`: sign each POST with HMAC-SHA256 (X-Agent-Kakao-Signature); env AGENT_KAKAO_WEBHOOK_SECRET keeps it out of the process list
+- `--webhook-secret`: sign each POST: X-Agent-Kakao-Signature is sha256=<hex HMAC-SHA256 of "<X-Agent-Kakao-Timestamp>.<body>">; env AGENT_KAKAO_WEBHOOK_SECRET keeps it out of the process list
 
 ### autoreply
 
@@ -447,10 +447,11 @@ agent-kakao init
 ### add
 
 ```text
-agent-kakao add <alias> <title> [--send]
+agent-kakao add <alias> <title> [--read-only] [--send]
 ```
 
-- `--send`: also allow sending to this room (default: read only)
+- `--read-only`: read only: never send to this room (default: sending allowed)
+- `--send`: accepted for compatibility; sending is already the default
 
 ### remove
 
@@ -464,7 +465,7 @@ agent-kakao remove <alias>
 agent-kakao allow-any [--send] [--off]
 ```
 
-- `--send`: also allow sending to any room (still needs send_enabled)
+- `--send`: also allow sending to any room (unless send_enabled is false)
 - `--off`: back to allowlisted rooms only
 
 ### safe-mode

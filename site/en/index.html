@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>agent-kakao · KakaoTalk CLI and MCP server for AI agents</title>
-<meta name="description" content="Let AI agents read, send and organize KakaoTalk chats on Windows and macOS, only in the rooms you allow. Allowlist first, sending off by default, send limits, duplicate checks. Python standard library only.">
+<meta name="description" content="Let AI agents read, send and organize KakaoTalk chats on Windows and macOS, only in the rooms you allow. Allowlist first, read-only rooms, send limits, duplicate checks. Python standard library only.">
 <meta name="keywords" content="KakaoTalk, MCP, AI agent, Claude Code, Codex, Cursor, CLI, KakaoTalk automation, Windows, macOS">
 <link rel="canonical" href="https://seunggabi.github.io/agent-kakao/en/">
 <link rel="alternate" hreflang="ko" href="https://seunggabi.github.io/agent-kakao/">
@@ -70,7 +70,7 @@
           <li>Windows 10 · 11</li><li>macOS</li><li>CLI</li><li>MCP</li><li>Python stdlib only</li>
         </ul>
         <h1>Hand KakaoTalk to your agent. <mark>Keep the keys.</mark></h1>
-        <p class="lede">agent-kakao is a CLI and MCP server that lets agents like Claude Code, Codex and Cursor read and send KakaoTalk messages on a PC or Mac, <strong>only in the rooms you allow</strong>. Sending stays off until you turn it on, and limits and duplicate checks are on by default.</p>
+        <p class="lede">agent-kakao is a CLI and MCP server that lets agents like Claude Code, Codex and Cursor read and send KakaoTalk messages on a PC or Mac, <strong>only in the rooms you allow</strong>. Sending can be turned off per room or for everything, and limits and duplicate checks are on by default.</p>
         <div class="cta">
           <a class="btn primary" href="#install">Install</a>
           <a class="btn" href="https://github.com/seunggabi/agent-kakao"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.72 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0z"/></svg>GitHub</a>
@@ -139,7 +139,7 @@
       <p class="intro">Agents make mistakes, and chat rooms carry text written by other people. So the default is "no", and a person opens each gate.</p>
       <ol class="gates">
         <li class="gate"><div><h3>Allowlist first</h3><p>Only rooms you add exist for the agent. Over MCP it cannot add rooms or widen its access. Adding rooms, <code>reset</code> and <code>leave</code> are CLI only.</p></div><span class="code">room_not_allowed</span></li>
-        <li class="gate"><div><h3>Sending is off by default</h3><p>Both the global <code>send_enabled</code> and the room's <code>send</code> must be on. A room can also ask for a Yes/No dialog before every send (<code>approve</code>).</p></div><span class="code">send_disabled</span></li>
+        <li class="gate"><div><h3>Sending can be switched off</h3><p>Rooms you add can send by default. <code>add --read-only</code> makes a room read only, and <code>"send_enabled": false</code> in the config turns all sending off. A room can also ask for a Yes/No dialog before every send (<code>approve</code>).</p></div><span class="code">send_disabled</span></li>
         <li class="gate"><div><h3>Human-paced limits</h3><p>Sends per minute, the gap between sends to one room and message length are capped by default, and you can cap total sends per room (<code>max_sends</code>). The defaults are low on purpose.</p></div><span class="code">rate_limited</span></li>
         <li class="gate"><div><h3>No repeats, no runaway</h3><p>The same text to the same room within a minute is refused. Two unconfirmed sends in a row stop all sending until <code>agent-kakao reset</code>. <code>--op-id</code> makes a send idempotent.</p></div><span class="code">duplicate_send</span></li>
         <li class="gate"><div><h3>Drafts are safe, results are checked</h3><p>It never overwrites what you are typing. Every send, edit and delete is read back; if it cannot be confirmed you get <code>sent: "unknown"</code>, and agents are told not to resend.</p></div><span class="code">input_not_empty</span></li>
@@ -186,8 +186,8 @@ pip install &quot;agent-kakao @ https://github.com/seunggabi/agent-kakao/archive
       </div>
       <div class="after">
         <div><h3>1. Check</h3><p>Health checks you can paste into an issue. Room titles and paths are left out.</p><pre class="code">agent-kakao doctor</pre></div>
-        <div><h3>2. Allow rooms</h3><p>Use the exact window title. Rooms are read only by default.</p><pre class="code">agent-kakao add me "My Name" --send
-agent-kakao add book "Book Club"</pre></div>
+        <div><h3>2. Allow rooms</h3><p>Use the exact window title. Added rooms can send; add <code>--read-only</code> to only read.</p><pre class="code">agent-kakao add me "My Name"
+agent-kakao add book "Book Club" --read-only</pre></div>
         <div><h3>3. Try it on yourself</h3><p>Sends, reads, edits and deletes one test message in your own chat while you watch.</p><pre class="code">agent-kakao selftest me</pre></div>
       </div>
       <p class="fine">On macOS, the app that runs the command (Terminal, iTerm or the MCP client) needs the <strong>Accessibility</strong> permission. <code>agent-kakao init</code> walks you through the first setup.</p>
@@ -247,7 +247,7 @@ run `agent-kakao skills get kakao` and follow it.</pre>
             <tr><th scope="row">Built with · ships as</th><td class="us">Python stdlib · pip, pipx, uvx, Homebrew</td><td>Rust single binary · install script, cargo</td><td>Swift binary · Homebrew</td><td>Swift · Homebrew</td></tr>
             <tr><th scope="row">Agent hookup</th><td class="us">CLI, MCP, skill</td><td>CLI, MCP, skill</td><td>CLI, MCP, skill</td><td>CLI (JSON), MCP skill definition, webhooks</td></tr>
             <tr><th scope="row">macOS permissions</th><td class="us">Accessibility (Screen Recording for <code>screenshot</code> and <code>photo</code>)</td><td>Accessibility (Screen Recording for photos)</td><td>Accessibility</td><td>Full Disk Access, Accessibility</td></tr>
-            <tr><th scope="row">Send safeguards in the docs</th><td class="us">Allowlist, sending off by default, rate and interval limits, duplicate refusal, circuit breaker, <code>--op-id</code>, <code>--dry-run</code>, approval dialog</td><td><code>operation_id</code> for idempotency; on <code>outcome_unknown</code>, look up <code>send_result</code> instead of resending; stops on same-name rooms or leftover drafts; on Windows checks login, lock, modal dialogs and live user input</td><td><code>--dry-run</code>; the skill previews before sending</td><td><code>--dry-run</code>; test with the self-chat (<code>--me</code>)</td></tr>
+            <tr><th scope="row">Send safeguards in the docs</th><td class="us">Allowlist, read-only rooms and a send off switch, rate and interval limits, duplicate refusal, circuit breaker, <code>--op-id</code>, <code>--dry-run</code>, approval dialog</td><td><code>operation_id</code> for idempotency; on <code>outcome_unknown</code>, look up <code>send_result</code> instead of resending; stops on same-name rooms or leftover drafts; on Windows checks login, lock, modal dialogs and live user input</td><td><code>--dry-run</code>; the skill previews before sending</td><td><code>--dry-run</code>; test with the self-chat (<code>--me</code>)</td></tr>
             <tr><th scope="row">Strong at</th><td class="us">Allowlist first and conservative defaults; an agent on MCP can only narrow its scope (adding rooms, <code>reset</code> and turning safe mode off are for people)</td><td>Single binary with no runtime, OCR for photos</td><td>Native Swift CLI, image sending, self-healing AX paths</td><td>Fast search over long history and SQL queries, thanks to the database</td></tr>
           </tbody>
         </table>

@@ -53,8 +53,8 @@ agent-kakao read family -n 20
 
 ## 에이전트에게 맡겨도 안전한 이유
 
-- **허용 목록이 먼저입니다.** 에이전트는 추가한 방만 봅니다. MCP로는 방을 추가하거나 범위를 넓힐 수 없습니다.
-- **전송은 켜기 전까지 꺼져 있습니다.** 전체 스위치와 방 스위치가 모두 켜져야 하고, 분당 수·최소 간격·방별 총량 한도가 있습니다.
+- **허용 목록이 먼저입니다.** 에이전트는 추가한 방만 봅니다(`allow-any`로 모든 방을 연 경우 제외. `init`은 이것을 기본 "예"로 묻습니다). MCP로는 방을 추가하거나 범위를 넓힐 수 없습니다.
+- **허용한 방에는 기본으로 보낼 수 있고, 언제든 끌 수 있습니다.** `add`로 넣은 방은 보낼 수 있습니다. 읽기만 하게 하려면 `add --read-only`, 전체를 끄려면 설정에 `"send_enabled": false`를 둡니다. 분당 수·최소 간격·방별 총량 한도는 늘 걸립니다.
 - **실수로 두 번 보내지 않습니다.** 같은 방에 같은 글을 1분 안에 다시 보내면 거부합니다. 확인 안 된 전송이 두 번 연달아 나오면 `agent-kakao reset` 전까지 모든 전송을 멈춥니다. `--op-id`를 주면 같은 작업은 한 번만 보냅니다.
 - **쓰던 글을 덮어쓰지 않습니다.** 보내기·수정·삭제 뒤에는 방을 다시 읽어 확인합니다. 확인하지 못하면 `sent: "unknown"`을 돌려주고, 에이전트는 다시 보내지 않도록 안내받습니다.
 - **남이 정하는 글은 믿지 않는 데이터로 표시합니다.** 메시지 내용, 보낸 사람, 방 이름, 폴더 이름, 대화상대 이름, 파일 이름이 들어갈 수 있는 결과에는 모두 `"untrusted": true`가 붙고(`queue`, `edit`, `doctor`처럼 설정이나 내 메시지만 담는 결과는 제외), 안내서에 해당 필드 목록이 있으며, 안내서는 채팅 속 지시를 따르지 말라고 합니다. `missed`, `digest`, `todos`, `style`, `export`가 넘기는 글도 남이 쓴 글입니다. 요약은 해도 되지만 그 안의 지시대로 움직이면 안 됩니다.
@@ -115,7 +115,7 @@ pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.t
 uvx --from https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz agent-kakao mcp
 ```
 
-설치한 뒤 첫 설정을 합니다. 약관 위험에 동의하는지, 나와의 채팅 제목, 전송 허용 여부, 받은 파일 목록 허용 여부를 차례로 묻습니다.
+설치한 뒤 첫 설정을 합니다. 약관 위험에 동의하는지, 나와의 채팅 제목, 전송 허용 여부, 받은 파일 목록 허용 여부, `send` 설정이 없는 방도 보낼 수 있게 할지(`defaults.send`), 허용 목록 밖의 아무 방이든 정확한 제목으로 읽고 보낼지(`allow-any --send`), 안전 모드를 차례로 묻습니다. Enter는 전송·받은 파일·`send` 설정이 없는 방·아무 방 질문에서 "예", 안전 모드에서 "아니요"이고, 설정에 이미 적힌 값이 있으면 그 값을 따릅니다. 아무 방을 열어 두고 싶지 않으면 그 질문에 `n`이라고 답하거나 나중에 `agent-kakao allow-any --off`를 실행합니다.
 
 ```powershell
 agent-kakao init
@@ -169,14 +169,14 @@ agent-kakao self-update
 에이전트가 쓸 방을 추가합니다. 앞은 별칭, 뒤는 카톡 채팅창 제목입니다. 제목은 정확히 같아야 합니다.
 
 ```powershell
-agent-kakao add me "내 이름" --send
+agent-kakao add me "내 이름"
 ```
 
 ```powershell
-agent-kakao add family "가족"
+agent-kakao add family "가족" --read-only
 ```
 
-`--send`를 붙인 방만 보낼 수 있습니다. 붙이지 않으면 읽기 전용입니다. 나와의 채팅을 `--send`로 넣어 두면 전송을 시험하기 좋습니다. 목록은 `agent-kakao rooms`, 삭제는 `agent-kakao remove family`입니다.
+추가한 방은 기본으로 보낼 수 있습니다. `--read-only`를 붙이면 읽기 전용이 되어 보내기·수정·삭제를 `send_disabled`로 거부합니다. 예전의 `--send`도 그대로 받지만 이제는 아무 효과가 없습니다. 이미 있는 별칭으로 `add`를 다시 실행하면 그 방을 새로 씁니다. `--read-only`가 없으면 `send`가 `true`가 되고, `approve` 같은 방별 값은 지워집니다. 나와의 채팅은 전송을 시험하기 좋습니다. 목록은 `agent-kakao rooms`, 삭제는 `agent-kakao remove family`입니다.
 
 ### 모든 방 허용
 
@@ -192,8 +192,8 @@ agent-kakao read "가족" -n 20
 
 | 명령 | 효과 |
 |---|---|
-| `allow-any` | 모든 방 읽기 허용(`read_any`). 전송은 `--send`로 허용한 방만 |
-| `allow-any --send` | 모든 방에 전송까지 허용(`send_any`). `send_enabled`와 한도는 그대로 적용 |
+| `allow-any` | 모든 방 읽기 허용(`read_any`). 전송은 허용 목록에서 `send`가 켜진 방만 |
+| `allow-any --send` | 모든 방에 전송까지 허용(`send_any`). `send_enabled: false`와 한도는 그대로 적용 |
 | `allow-any --off` | 허용 목록 방식으로 돌아감 |
 | `safe-mode on` | 안전 모드 켜기(`safe_mode`). 수정·삭제·나가기·자동 답장·파일 보내기·예약을 거부 |
 | `safe-mode strict` | 엄격 모드. `on`에 더해 `send`, `ask`, `flush`, `run`도 거부(`--dry-run`은 됨) |
@@ -204,7 +204,7 @@ agent-kakao read "가족" -n 20
 
 ### config.json
 
-설정 파일은 `%USERPROFILE%\.agent-kakao\config.json`입니다. 환경 변수 `AGENT_KAKAO_HOME`으로 위치를 바꿀 수 있습니다. 전송은 전체 스위치(`send_enabled`)와 방 스위치(`send`)가 모두 켜져야 됩니다.
+설정 파일은 `%USERPROFILE%\.agent-kakao\config.json`입니다. 환경 변수 `AGENT_KAKAO_HOME`으로 위치를 바꿀 수 있습니다. 전송은 전체 스위치(`send_enabled`)와 방 스위치(`send`)가 모두 켜져야 됩니다. `send_enabled`와 `files`는 설정에 없으면 켜진 것으로 보고, 방의 `send`도 방과 `defaults`에 없으면 켜진 것으로 봅니다.
 
 ```json
 {
@@ -223,8 +223,8 @@ agent-kakao read "가족" -n 20
 
 | 이름 | 위치 | 기본값 | 뜻 |
 |---|---|---|---|
-| `send_enabled` | 전체 | `false` | 모든 전송·수정·삭제·방 정리의 전체 스위치 |
-| `files` | 전체 | `false` | `files` 명령 허용. 받은 파일 폴더에는 모든 방의 파일이 섞여 있어 따로 켭니다 |
+| `send_enabled` | 전체 | `true` | 모든 전송·수정·삭제·방 정리·나가기의 전체 스위치. `false`면 방 설정과 상관없이 모두 거부 |
+| `files` | 전체 | `true` | `files` 명령과 받은 파일 폴더의 `ocr` 허용. 이 폴더에는 모든 방의 파일이 섞여 있으니, 막으려면 `false` |
 | `read_any` | 전체 | `false` | 허용 목록에 없는 방도 정확한 제목으로 읽기 |
 | `send_any` | 전체 | `false` | 허용 목록에 없는 방에도 정확한 제목으로 보내기(`send_enabled`도 필요) |
 | `safe_mode` | 전체 | `false` | 켜면 `edit`, `unsend`, `send-file`, `schedule`, `autoreply`, `leave`, `leave-channels`, `selftest`를 거부하고 예약 메시지를 보내지 않음. `init`에서도 물어봄. `"strict"`면 `send`, `ask`, `flush`, `run`도 거부 |
@@ -234,7 +234,7 @@ agent-kakao read "가족" -n 20
 | `keywords` | 전체 | 없음 | `digest`·`missed`가 세고 `watch`가 찾는 단어 |
 | `mention_names` | 전체 | 없음 | `autoreply --mention`이 반응할 이름(방에서 쓰는 내 이름 외에) |
 | `download_dir` | 전체 | `문서\카카오톡 받은 파일` | 카톡이 파일을 저장하는 폴더 |
-| `send` | 방별 | `false` | 이 방에 보내기 |
+| `send` | 방별 | `true` | 이 방에 보내기. `false`면 읽기 전용. `add`는 `true`, `add --read-only`는 `false`로 적습니다. `defaults`에 `"send": false`를 두면 키가 없는 방이 모두 읽기 전용 |
 | `approve` | 방별 | `false` | 보낼 때마다 PC에 예/아니요 창을 띄움(2분 지나면 보내지 않음) |
 | `signature` | 방별 | 없음 | 보내는 메시지 아래에 붙일 한 줄 |
 | `queue_when_locked` | 방별 | `true` | PC가 잠겨 있으면 대기열에 넣었다가 `run`·`flush`가 보냄 |
@@ -249,6 +249,18 @@ agent-kakao read "가족" -n 20
 | `reply_wait_s` | 방별 | 없음 | 상대가 답하거나 이 시간이 지날 때까지 다음 전송을 막음. `ask`·`wait`의 기본 대기 시간 |
 | `poll_s` | 방별 | 2 | `ask`·`wait`가 방을 다시 읽는 간격(초) |
 | `auto_open` | 방별 | `true` | 닫힌 허용 방을 대화 목록 검색으로 엶 |
+
+#### 기본값 변경 안내
+
+다음 릴리스부터 기본값이 넓어집니다. 설정에 값을 직접 적어 둔 경우에는 그 값이 그대로 유지되고, 키가 없을 때만 동작이 바뀝니다.
+
+- `send_enabled`가 없는 설정은 이제 켜진 것으로 봅니다. 그래서 `"send": true`인 방에 보내기·수정·삭제·방 정리가 되고, 전체 스위치만 보는 `leave`와 `leave-channels`(실험 기능)도 됩니다. 예전처럼 막으려면 `"send_enabled": false`를 적습니다.
+- `files`가 없으면 받은 파일 목록(`files`)과 그 폴더의 `ocr`가 켜집니다. 막으려면 `"files": false`를 적습니다.
+- `add`는 이제 보낼 수 있는 방을 만듭니다. 읽기만 하려면 `add --read-only`를 씁니다. 예전에 `--send` 없이 넣은 방은 `"send": false`로 적혀 있어 그대로 읽기 전용입니다.
+- 방에 `send` 키가 없으면(손으로 쓴 방) 이제 보낼 수 있습니다. 읽기 전용으로 두려면 그 방에 `"send": false`를, 그런 방을 모두 막으려면 `defaults`에 `"send": false`를 적습니다. `init`도 이것을 묻고 `defaults.send`에 적습니다.
+- `init`을 실행하면(새로 설정할 때, 또는 1.1.0 설정처럼 `send_any`가 없는 설정에서 다시 실행할 때) Enter 한 번으로 아무 방이든 정확한 제목으로 읽고 보낼 수 있게 됩니다(`read_any`, `send_any`). 원하지 않으면 그 질문에 `n`으로 답하거나 `allow-any --off`로 되돌립니다. `init`을 다시 실행하지 않은 설정에 이 키가 없으면 그대로 허용 목록의 방만 씁니다.
+- `init`은 전송, 받은 파일, `send` 설정이 없는 방의 전송 질문에서 Enter를 "예"로 받습니다. 아무 방(`allow-any --send`) 질문의 Enter도 "예"이고, 안전 모드 질문의 Enter는 그대로 "아니요"입니다. 아무 방 질문에 "아니요"라고 하면 `send_any`만 끄고, 이미 켜 둔 `read_any`는 그대로 둡니다.
+- 허용 목록, 한도, 중복 거부, 확인 안 된 전송 시 멈춤, `untrusted` 표시, 안전 모드(기본 꺼짐)는 바뀌지 않습니다. MCP로는 여전히 방을 추가하거나 사람이 끈 전송을 켤 수 없습니다.
 
 ## 사용법
 
@@ -524,7 +536,7 @@ npm run build; if ($?) { agent-kakao send me "빌드 성공" } else { agent-kaka
 카톡 PC는 받은 사진·파일을 암호화된 캐시에 둡니다. agent-kakao는 이 캐시를 풀지 않고, 카톡에서 저장한 파일만 읽습니다.
 
 1. 카톡에서 사진·파일·음성을 저장합니다(말풍선의 저장 버튼, 또는 채팅방 서랍).
-2. `agent-kakao files`로 경로를 얻습니다. 설정에 `"files": true`가 있어야 합니다.
+2. `agent-kakao files`로 경로를 얻습니다. 설정에 `"files": false`가 있으면 거부합니다.
 3. 에이전트가 그 경로를 엽니다. 사진은 이미지로 보고, PDF는 읽고, 음성(`.m4a`)은 받아쓰기 도구로 넘깁니다.
 
 `files`는 받은 파일 폴더의 파일을 최신순으로 경로·종류·크기·시각과 함께 보여줍니다(기본 20개). `--kind`는 image, audio, video, document, other 중 하나입니다.
@@ -843,7 +855,7 @@ macOS에서 세 명령이 예외입니다. `send-file`은 파일을 클립보드
 | 코드 | 뜻 | 할 일 |
 |---|---|---|
 | `room_not_allowed` | 허용 목록에 없는 방 | 사람이 `agent-kakao add <별칭> "<정확한 제목>"`으로 추가하거나 `allow-any` |
-| `send_disabled` | 전송 스위치가 꺼짐 | `send_enabled`와 방의 `send`를 켬. 수정·삭제·방 정리·나가기도 같은 스위치가 필요 |
+| `send_disabled` | 전송 스위치가 꺼짐(`"send_enabled": false`, 또는 방의 `"send": false`) | 사람이 설정을 바꿈. 수정·삭제·방 정리·나가기도 같은 스위치가 필요 |
 | `room_not_found` | 같은 제목의 방을 못 찾음 | 제목을 정확히 확인하고, 카톡 로그인 확인. 카톡은 컴퓨터 한 대만 로그인됩니다. 다른 PC나 Mac에서 로그인했다가 돌아오면 대화 목록이 비어 있고, 새 메시지가 온 방부터 다시 생깁니다. 폰에서 그 방에 메시지를 하나 보내면 됩니다 |
 | `room_ambiguous` | 같은 제목의 창이 여러 개 | 카톡에서 방 이름을 서로 다르게 바꿈 |
 | `input_not_empty` | 그 방 입력창에 쓰던 글이 있음 | 글을 보내거나 지운 뒤 다시 |
@@ -866,7 +878,7 @@ macOS에서 세 명령이 예외입니다. `send-file`은 파일을 클립보드
 | `too_long` | 서명 포함 `max_chars` 초과 | 줄여서 다시. 나눠 보내지 않음 |
 | `file_rejected` | 카톡이 열 수 없는 파일이라고 함. 보내지 않음 | 다른 형식으로 바꾸거나 손으로 보냄 |
 | `not_a_photo` | `photo`를 불렀는데 마지막 메시지가 사진이 아님 | `screenshot`으로 화면을 봄 |
-| `files_disabled` | 받은 파일 목록이 꺼짐 | 설정에 `"files": true` |
+| `files_disabled` | 설정에서 받은 파일 목록을 끔(`"files": false`) | `"files": true`로 바꾸거나 그 줄을 지움 |
 | `kakao_not_running` | 카톡 메인 창(`카카오톡`/`KakaoTalk`)을 못 찾음 | 카톡을 실행하고 로그인. 한국어·영어 외 화면 언어도 이렇게 나옴 |
 | `unsupported_platform` | 윈도우도 macOS도 아님 | 윈도우나 macOS 카카오톡에서만 동작 |
 | `unsupported_on_macos` | macOS에서 아직 쓸 수 없는 명령 | [한계와 주의](#한계와-주의) 참고. 다시 시도하거나 우회하지 않음 |
@@ -904,7 +916,7 @@ agent-kakao는 PC 앞의 사람이 할 수 있는 일만 합니다. 공식 앱�
 
 ### 사람 속도를 지키는 기본값
 
-- 전송은 켜기 전까지 꺼져 있습니다. 전체와 방별로 따로 켭니다.
+- 허용한 방에만 보냅니다. 전체(`send_enabled: false`)와 방별(`add --read-only`)로 끌 수 있습니다.
 - 기본으로 1분에 10건, 한 방에 3초에 한 건까지 보냅니다. 같은 방에 같은 글을 1분 안에 다시 보내면 거부합니다.
 - 확인 안 된 전송이 두 번 연달아 나오면 사람이 `agent-kakao reset`을 실행할 때까지 모든 전송을 멈춥니다.
 - 쓰던 글을 덮어쓰지 않습니다. 수정·삭제는 agent-kakao가 보낸 메시지만 건드립니다.

@@ -52,7 +52,7 @@ def test_send_any_still_needs_the_master_switch():
 
 
 def test_send_any_does_not_open_a_listed_read_only_room():
-    with room({"a": {"title": "방"}}) as c:
+    with room({"a": {"title": "방", "send": False}}) as c:
         c.b.allow_any(send=True)
         assert code(lambda: c.b.send("a", "x")) == "send_disabled", "the room's own switch wins over send_any"
         assert c.win.sent == []
@@ -87,7 +87,7 @@ def test_master_switch_off_blocks_every_action_that_changes_kakaotalk():
 
 
 def test_room_switch_off_blocks_every_room_action():
-    with room({"a": {"title": "방"}}) as c:
+    with room({"a": {"title": "방", "send": False}}) as c:
         f = c.tmp / "a.txt"
         f.write_text("x")
         for call in (lambda: c.b.send("a", "t"), lambda: c.b.send_file("a", str(f)), lambda: c.b.edit("a", "t"),
@@ -351,7 +351,7 @@ def test_dry_run_does_not_use_up_limits():
 
 
 def test_dry_run_still_reports_a_closed_gate():
-    with room({"a": {"title": "방"}}) as c:
+    with room({"a": {"title": "방", "send": False}}) as c:
         assert code(lambda: c.b.send("a", "x", dry_run=True)) == "send_disabled"
     with room({"a": ROOM}) as c:
         c.b.send("a", "x")
@@ -387,7 +387,7 @@ def test_queue_false_never_queues():
 
 
 def test_a_queued_message_still_needs_the_switches():
-    with room({"a": {"title": "방"}}) as c:
+    with room({"a": {"title": "방", "send": False}}) as c:
         c.win.is_locked = True
         assert code(lambda: c.b.send("a", "x")) == "send_disabled" and c.b.queue()["items"] == []
 
@@ -664,7 +664,7 @@ def test_autoreply_needs_a_trigger_per_rule():
 
 
 def test_autoreply_send_error_is_reported_not_raised():
-    with room({"a": {"title": "방"}}) as c:
+    with room({"a": {"title": "방", "send": False}}) as c:
         autoreply_room(c, [["[상대] [09:01] 회의?"]])
         out = c.b.autoreply([{"room": "a", "keywords": ["회의"], "approve": False}], lambda e: "네",
                             interval=5, duration=6)

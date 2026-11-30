@@ -238,13 +238,15 @@ def test_pre_release_tags_never_bump_package_managers():
     for tag in ("v1.1.0rc1", "v1.1.0a1", "v1.1.0b2", "v1.1.0.dev3", "v1.1.0-rc1", "v1.1.0-dev", "v1.1.0.rc1",
                 "v1.1.0-beta", "v2.0.0.post1", "v1.2"):
         assert run(kind, GITHUB_REF_NAME=tag)["stable"] == "false", tag
-    # Homebrew and Scoop both follow it, and skip without their token.
+    # Homebrew and Scoop both follow the build job's "newest" (stable and the highest vX.Y.Z tag, see
+    # tests/release_check.py), so neither a pre-release nor a backport bumps them, and skip without their token.
     decide = step_scripts("decide whether to bump")
     assert len(decide) == 2, "the Homebrew and Scoop jobs"
     for script, token in zip(decide, ("HOMEBREW_TAP_TOKEN", "SCOOP_BUCKET_TOKEN")):
-        assert run(script, TAG="v1.2.0", STABLE="true", **{token: "x"})["go"] == "true", token
-        assert run(script, TAG="v1.2.0rc1", STABLE="false", **{token: "x"})["go"] == "false", token
-        assert run(script, TAG="v1.2.0", STABLE="true", **{token: ""})["go"] == "false", token
+        assert run(script, TAG="v1.2.0", NEWEST="true", **{token: "x"})["go"] == "true", token
+        assert run(script, TAG="v1.2.0rc1", NEWEST="false", **{token: "x"})["go"] == "false", token
+        assert run(script, TAG="v1.1.1", NEWEST="false", **{token: "x"})["go"] == "false", token
+        assert run(script, TAG="v1.2.0", NEWEST="true", **{token: ""})["go"] == "false", token
 
 
 run_all(globals(), "followups")
