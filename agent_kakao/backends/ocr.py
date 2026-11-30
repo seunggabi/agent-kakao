@@ -35,13 +35,40 @@ def engine_for(platform=None):
     raise KakaoError("ocr_unsupported", "text recognition works on macOS and Windows only")
 
 
+def size_probe(platform=None):
+    """A platform reader of (width, height) for formats image_size does not parse (HEIC, WebP, TIFF ...), or None.
+    macOS asks ImageIO for the header properties without decoding the pixels."""
+    if (platform or sys.platform) == "darwin":
+        from .vision import pixel_size
+        return pixel_size
+    return None
+
+
 def image_size(path):
-    """(width, height) from a PNG header, or None for another format."""
+    """(width, height) from a PNG, JPEG or GIF header without decoding, or None for another or a damaged format."""
     with open(path, "rb") as f:
-        head = f.read(24)
-    if head[:8] != PNG_SIGNATURE or head[12:16] != b"IHDR":
-        return None
-    return struct.unpack(">II", head[16:24])
+        head = f.read(64 * 1024)
+    if head[:8] == PNG_SIGNATURE:
+        return struct.unpack(">II", head[16:24]) if head[12:16] == b"IHDR" and len(head) >= 24 else None
+    if head[:6] in (b"GIF87a", b"GIF89a") and len(head) >= 10:
+        return struct.unpack("<HH", head[6:10])
+    if head[:2] == b"\xff\xd8":
+        pos = 2
+        while pos + 9 <= len(head):  # markers up to the first frame header (SOF0..SOF15 but DHT, JPG and DAC)
+            if head[pos] != 0xFF:
+                return None
+            marker = head[pos + 1]
+            if marker == 0xFF:
+                pos += 1
+                continue
+            length = struct.unpack(">H", head[pos + 2:pos + 4])[0]
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                height, width = struct.unpack(">HH", head[pos + 5:pos + 9])
+                return width, height
+            if marker == 0xDA or length < 2:  # image data before any frame header
+                return None
+            pos += 2 + length
+    return None
 
 
 def check_size(width, height):
@@ -142,15 +169,21 @@ def shape(found, engine):
             "text": "\n".join(line["text"] for line in lines)}
 
 
-def recognize(path, engine=None):
-    """Recognized text of an image file as the shared result. engine=(name, fn) replaces the platform engine."""
+def recognize(path, engine=None, probe=None):
+    """Recognized text of an image file as the shared result. engine=(name, fn) replaces the platform engine and
+    probe the platform size reader. Fails closed: an image whose size cannot be read is image_unreadable, and the
+    size is checked before any engine decodes it."""
     path = pathlib.Path(path).expanduser().resolve()
     if not path.is_file():
         raise KakaoError("file_not_found", str(path))
     if path.stat().st_size > MAX_BYTES:
         raise KakaoError("image_too_large", f"the file is over {MAX_BYTES // (1024 * 1024)} MB")
     size = image_size(path)
-    if size:
-        check_size(*size)
+    if size is None:
+        probe = probe or (None if engine else size_probe())
+        size = probe(path) if probe else None
+    if size is None:
+        raise KakaoError("image_unreadable", "the image's size could not be read, so it was not decoded")
+    check_size(*size)
     name, fn = engine or engine_for()
     return shape(fn(path, size), name)

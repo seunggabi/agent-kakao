@@ -189,7 +189,11 @@ The code is `agent_kakao/backends/vision.py`; it follows kakaotalk-ax's `vision_
 - Objects are created inside `objc_autoreleasePoolPush`/`Pop` and autoreleased, so nothing leaks per call.
 - Settings: accurate level, languages `ko-KR` then `en-US`, language correction off (it changes names and slang).
   `supportedRecognitionLanguagesAndReturnError:` is checked first; a missing language is `ocr_unavailable`.
-- `initWithURL:options:` reads the PNG straight from disk; JPEG and HEIC work too.
+- The image is never handed to Vision as a file. The size is read first, from the PNG, JPEG or GIF header or from
+  ImageIO's `CGImageSourceCopyPropertiesAtIndex` (no pixels decoded), and checked against 16384 px a side and 40 M
+  pixels; an unknown size is `image_unreadable`. ImageIO then decodes with `CGImageSourceCreateThumbnailAtIndex`
+  (`ThumbnailMaxPixelSize` 16384, EXIF orientation applied) and Vision gets that `CGImage` through
+  `initWithCGImage:options:`. JPEG and HEIC made from the fixture with `sips` read the same three lines.
 - Checked on macOS 27.2 (arm64): a 900×300 PNG rendered with the system font, three lines (two Korean, one English),
   read exactly with confidence 1.0 and correct boxes; about 0.2 s per call once Vision is warm, one observation of about
   20 s for the first call of the session while the model loaded. `tests/ocr_check.py` repeats this on CI with

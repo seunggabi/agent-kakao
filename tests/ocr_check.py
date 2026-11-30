@@ -88,6 +88,40 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(huge, "wb") as f:
         f.truncate(ocr.MAX_BYTES + 1)
     assert code(lambda: ocr.recognize(huge, engine=("x", lambda p, s: []))) == "image_too_large"
+# Other formats: the size comes from the header (JPEG frame header, GIF screen) or the platform probe, else refused.
+def jpeg(width, height, app=b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"):
+    return b"\xff\xd8" + app + b"\xff\xc2" + struct.pack(">HBHHB", 11, 8, height, width, 1) + b"\x01\x11\x00\xff\xd9"
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = pathlib.Path(tmp)
+    cases = {"a.jpg": (jpeg(640, 480), (640, 480)), "b.jpg": (jpeg(3, 2, app=b""), (3, 2)),
+             "c.gif": (b"GIF89a" + struct.pack("<HH", 300, 200) + b"\x00" * 8, (300, 200)),
+             "d.heic": (b"\x00\x00\x00\x18ftypheic" + b"\x00" * 40, None), "e.jpg": (b"\xff\xd8\xff\xda\x00\x02", None)}
+    for name, (data, size) in cases.items():
+        (tmp / name).write_bytes(data)
+        assert ocr.image_size(tmp / name) == size, (name, ocr.image_size(tmp / name))
+    fake = ("x", lambda p, s: [("t", None, None)])
+    assert ocr.recognize(tmp / "a.jpg", engine=fake)["text"] == "t"
+    for name in ("d.heic", "e.jpg"):  # unknown size: fail closed, the engine never sees it
+        assert code(lambda: ocr.recognize(tmp / name, engine=fake)) == "image_unreadable", name
+        assert code(lambda: ocr.recognize(tmp / name, engine=fake, probe=lambda p: None)) == "image_unreadable"
+    assert ocr.recognize(tmp / "d.heic", engine=fake, probe=lambda p: (100, 100))["text"] == "t", "the probe answers"
+    assert code(lambda: ocr.recognize(tmp / "d.heic", engine=fake, probe=lambda p: (20000, 10))) == "image_too_large"
+    (tmp / "big.jpg").write_bytes(jpeg(20000, 300))
+    assert code(lambda: ocr.recognize(tmp / "big.jpg", engine=fake)) == "image_too_large"
+    (tmp / "wide.gif").write_bytes(b"GIF89a" + struct.pack("<HH", 9000, 9000) + b"\x00" * 8)
+    assert code(lambda: ocr.recognize(tmp / "wide.gif", engine=fake)) == "image_too_large", "over the pixel budget"
+    if sys.platform == "darwin":  # ImageIO reads the size of formats the header parser does not know
+        from agent_kakao.backends import vision
+        assert vision.pixel_size(FIXTURE) == (900, 300) and vision.pixel_size(tmp / "d.heic") is None
+        subprocess.run(["sips", "-s", "format", "heic", str(FIXTURE), "--out", str(tmp / "f.heic")], capture_output=True)
+        subprocess.run(["sips", "-s", "format", "jpeg", str(FIXTURE), "--out", str(tmp / "f.jpg")], capture_output=True)
+        heic = (tmp / "f.heic").is_file()  # a runner without an HEVC encoder writes no HEIC
+        assert ocr.image_size(tmp / "f.jpg") == (900, 300) and (not heic or vision.pixel_size(tmp / "f.heic") == (900, 300))
+        for name in ("f.jpg", "f.heic") if heic else ("f.jpg",):
+            assert ocr.recognize(tmp / name)["text"].splitlines() == EXPECTED, name
+
 for bad in (b"GIF89a", png(1, 1, 3, [b"\x00\x00"]), ocr.PNG_SIGNATURE + b"\x00" * 30):
     assert code(lambda: ocr.read_png(bad)) == "ocr_failed"
 
@@ -165,7 +199,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert code(lambda: b.ocr(tmp / "d" / ".." / "elsewhere.png")) == "path_not_allowed", "no escape through .."
         downloads = tmp / "dl"
         downloads.mkdir()
-        (downloads / "a.jpg").write_bytes(b"jpeg")
+        (downloads / "a.jpg").write_bytes(jpeg(640, 480))
         (downloads / "notes.txt").write_text("x")
         assert code(lambda: b.ocr(downloads / "a.jpg")) == "path_not_allowed"
         cfg.write_text(json.dumps({"rooms": {"me": {"title": "나"}}, "files": True, "download_dir": str(downloads)}), "utf-8")

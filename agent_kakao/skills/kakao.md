@@ -145,6 +145,7 @@ If you have a shell, still never run `leave` or `leave-channels` unless the user
 | `no_accessibility` | | macOS only: the app running agent-kakao has no Accessibility permission | tell the user to grant it in System Settings, Privacy & Security, Accessibility |
 | `ocr_unavailable` | | no OCR engine for Korean here (Windows: language pack missing) | tell the user; look at the PNG instead |
 | `image_too_large` | | `ocr`: the image is over 16384 px a side, 40 M pixels or 64 MB, or its PNG data inflates beyond its size | do not retry; look at the PNG instead |
+| `image_unreadable` | | `ocr`: the image's format or size could not be read, so it was not decoded | look at the image another way |
 | `ocr_unsupported` | | this OS has no OCR engine | look at the PNG instead |
 | `path_not_allowed` | | `ocr`: the image is outside agent-kakao's data folder (and the download folder with files on) | use a path from screenshot, photo or files |
 | `no_screen_recording` | | macOS only: `screenshot` needs the Screen Recording permission | tell the user to grant it in System Settings, Privacy & Security, Screen Recording |
