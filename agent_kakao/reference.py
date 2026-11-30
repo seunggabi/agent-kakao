@@ -13,7 +13,7 @@ CATEGORIES = [
                          "flush", "run"]),
     ("Automate", ["watch", "autoreply"]),
     ("Organize rooms", ["room", "leave", "channels", "leave-channels"]),
-    ("Set up and health", ["init", "add", "remove", "allow-any", "doctor", "selftest", "reset", "self-update", "skills", "mcp"]),
+    ("Set up and health", ["init", "add", "remove", "allow-any", "safe-mode", "doctor", "selftest", "reset", "self-update", "skills", "mcp"]),
 ]
 
 
