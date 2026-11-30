@@ -49,6 +49,72 @@ brew audit --strict seunggabi/tap/agent-kakao
 
 Homebrew-installed copies update with `brew upgrade agent-kakao`; there `self-update` returns `managed_by_homebrew`, because pip would overwrite the Homebrew-managed keg. The formula has no Python `resource` blocks because agent-kakao uses only the standard library; add them if it ever gains a dependency.
 
+## Stable and pre-release tags
+
+Only a plain `vX.Y.Z` tag counts as stable. Any other tag the version check accepts (`v1.2.0rc1`, `v1.2.0.dev1`, `v1.2.0-rc1`) is a pre-release: the exe goes to a GitHub pre-release, and the Homebrew and Scoop jobs skip with a notice. PyPI still gets the upload, because pip does not install pre-releases unless asked.
+
+## Windows exe (GitHub Release)
+
+`agent-kakao.exe` is a single file with its own Python, built with PyInstaller `--onefile` (pinned in `.github/workflows/windows-exe.yml`; the reasons for PyInstaller over Nuitka are at the top of that file). The same workflow runs on every pull request (from `tests.yml`) and on every `v*` tag (from `release.yml`). It builds the exe on `windows-latest` and runs `packaging/check_exe.py`, which checks:
+
+- `--version` prints the tag's version.
+- `--help` works.
+- `skills get kakao` returns the bundled guide, which proves the package data was included.
+- `mcp` answers `initialize` and `tools/list` over stdin.
+
+The workflow then writes `agent-kakao.exe.sha256` (sha256sum format). The run summary shows the size and the output.
+
+On a tag, the `github-release` job attaches `agent-kakao.exe` and `agent-kakao.exe.sha256` to the tag's release. It is the only job with `contents: write`. If there is no release for the tag yet, it creates one with generated notes (a pre-release for a pre-release tag). Uploading again replaces the files (`--clobber`). Nothing needs to be set up for this.
+
+To build it by hand on Windows:
+
+```powershell
+python -m pip install pyinstaller==6.22.3
+python -m PyInstaller --onefile --console --noupx --clean --noconfirm --name agent-kakao --paths . --collect-submodules agent_kakao --collect-data agent_kakao.skills packaging/agent_kakao_exe.py
+python packaging/check_exe.py dist/agent-kakao.exe
+```
+
+The exe is not code-signed. SmartScreen may warn on first run ("More info", "Run anyway"), and some antivirus products flag PyInstaller one-file executables. Users can compare the file against the published SHA-256 before running it. `self-update` in the exe returns `managed_by_binary`; users update with Scoop or by downloading the new exe.
+
+## Scoop bucket
+
+`scoop bucket add seunggabi https://github.com/seunggabi/scoop-bucket` and then `scoop install agent-kakao` install the exe from `bucket/agent-kakao.json` in https://github.com/seunggabi/scoop-bucket. The manifest's source of truth is `packaging/scoop/agent-kakao.json` in this repository. It also has `checkver` and `autoupdate` (hash read from `agent-kakao.exe.sha256`), so Scoop's `checkver.ps1 -u` can update it without this workflow.
+
+The `scoop-bucket` job in `release.yml` runs after the exe is on the release. It writes the template with the new `version`, `url` and `hash` to `bucket/agent-kakao.json` (`packaging/scoop/bump.py`), checks that the published exe has that hash, and pushes `chore: bump agent-kakao to vX.Y.Z` as github-actions[bot]. It needs a token that can push to seunggabi/scoop-bucket (a fine-grained token with Contents read and write on that repository), added once:
+
+```bash
+gh secret set SCOOP_BUCKET_TOKEN -R seunggabi/agent-kakao
+```
+
+Without the secret, or for a pre-release tag, the job skips the bump and leaves a notice in the run summary. To bump by hand after a release:
+
+```bash
+version=1.2.0
+sha256=$(curl -fsSL "https://github.com/seunggabi/agent-kakao/releases/download/v$version/agent-kakao.exe.sha256" | cut -d' ' -f1)
+python packaging/scoop/bump.py packaging/scoop/agent-kakao.json ../scoop-bucket/bucket/agent-kakao.json "$version" "$sha256"
+```
+
+Then check it on Windows with `scoop install ./bucket/agent-kakao.json` and `agent-kakao --version`.
+
+## winget
+
+`docs/winget/` holds the three manifests for the next version (`seunggabi.agent-kakao`, portable installer, schema 1.12.0). `InstallerSha256` is a placeholder until that version's exe is on the release. No pull request to microsoft/winget-pkgs is opened automatically; the maintainer submits by hand after a stable release.
+
+First submission, on Windows with [wingetcreate](https://github.com/microsoft/winget-create) (`winget install wingetcreate`):
+
+1. Set `InstallerSha256` in `docs/winget/seunggabi.agent-kakao.installer.yaml` to the release's hash in upper case. Check that `PackageVersion`, `InstallerUrl` and `ReleaseNotesUrl` name the released version.
+2. Run `winget validate --manifest docs/winget`.
+3. Run `winget install --manifest docs/winget` after `winget settings --enable LocalManifestFiles`, then `agent-kakao --version`.
+4. Run `wingetcreate submit --token <a GitHub token with public_repo> docs/winget`. This opens the pull request to microsoft/winget-pkgs from your fork.
+
+Or let wingetcreate fill in the hash itself: `wingetcreate new https://github.com/seunggabi/agent-kakao/releases/download/v1.2.0/agent-kakao.exe`, answering with the values in `docs/winget/`.
+
+Later versions, once the package is in winget-pkgs:
+
+```powershell
+wingetcreate update seunggabi.agent-kakao --version 1.2.1 --urls https://github.com/seunggabi/agent-kakao/releases/download/v1.2.1/agent-kakao.exe --submit --token <token>
+```
+
 ## Official MCP Registry
 
 `server.json` at the repository root describes the server. The registry checks that the PyPI package belongs to this repository through the `mcp-name` line in README.md.

@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+# InstallerSha256 is a placeholder until v1.2.0 is released: take it from agent-kakao.exe.sha256 on the release
+# (upper case), or let wingetcreate compute it. See "winget" in docs/PUBLISHING.md.
+
+PackageIdentifier: seunggabi.agent-kakao
+PackageVersion: 1.2.0
+InstallerType: portable
+Commands:
+- agent-kakao
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/seunggabi/agent-kakao/releases/download/v1.2.0/agent-kakao.exe
+  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+ManifestType: installer
+ManifestVersion: 1.12.0
