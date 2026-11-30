@@ -81,8 +81,8 @@ def due_date(text, sent):
             ahead = (target - sent.weekday()) % 7  # the next one, today included
         day = sent.date() + datetime.timedelta(days=ahead)
     clock = HOUR_RE.search(text)
-    if clock and (int(clock[2]) > 24 or clock[4] and int(clock[4]) > 59):
-        clock = None  # 25시 or 3시 75분 is no time; keep what the day words found
+    if clock and int(clock[2]) > 24:
+        clock = None  # 25시 is no time; keep what the day words found
     if day is None and clock is None:
         return None
     day = day or sent.date()
@@ -98,6 +98,8 @@ def due_date(text, sent):
     elif clock[1] is None and 1 <= hour <= 7:
         hour += 12  # "3시" in a chat almost always means the afternoon
     minute = 30 if clock[3] and "반" in clock[3] else int(clock[4]) if clock[4] else 0
+    if minute > 59:
+        return day.isoformat()
     return datetime.datetime.combine(day, datetime.time(hour, minute)).isoformat(timespec="minutes")
 
 

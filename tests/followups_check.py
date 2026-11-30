@@ -46,6 +46,18 @@ def test_send_result_reports_a_queued_send_that_flush_could_not_send():
         assert got["sent"] is False and got["error"] == "not_approved" and "checked_again" not in got, got
 
 
+def test_a_queued_send_that_crashes_before_enter_is_not_left_queued():
+    with room({"a": {**ROOM, "queue_when_locked": True}}) as c:
+        queued(c, "깨짐", "op")
+
+        def broken(hwnd):
+            raise RuntimeError("window gone")
+        c.win.check_input = broken
+        assert c.b.flush()["sent"][0]["error"] == "internal" and c.win.sent == []
+        got = c.b.send_result("op")
+        assert got["sent"] is False and got["error"] == "internal", got
+
+
 def test_a_held_queued_send_stays_queued_until_it_goes_out():
     with room({"a": {**ROOM, "queue_when_locked": True}}, defaults={"min_interval_s": 60}) as c:
         c.b.send("a", "먼저")
@@ -70,7 +82,7 @@ def test_impossible_hours_give_no_due_time():
     sent = datetime.datetime(2026, 11, 27, 9, 0)
     assert logs.due_date("25시에 봐요", sent) is None
     assert logs.due_date("내일 25시", sent) == "2026-11-28", "the day stays; the impossible hour is dropped"
-    assert logs.due_date("3시 75분", sent) is None
+    assert logs.due_date("3시 75분", sent) == "2026-11-27", "an impossible minute keeps the day, as before"
     assert logs.due_date("내일 3시", sent) == "2026-11-28T15:00", "a real hour still counts"
 
 

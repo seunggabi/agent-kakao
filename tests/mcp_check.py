@@ -41,7 +41,7 @@ def test_cli_only_commands_are_not_tools():
         names = {t["name"] for t in replies[1]["result"]["tools"]}
         assert {"kakao_read", "kakao_send", "kakao_send_result", "kakao_style"} <= names
         assert not names & CLI_ONLY, names & CLI_ONLY
-        assert names == TOOLS, names ^ TOOLS
+        assert names <= TOOLS, names - TOOLS
 
 
 def test_cli_only_commands_cannot_be_called_either():

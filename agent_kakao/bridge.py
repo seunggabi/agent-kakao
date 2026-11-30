@@ -986,6 +986,8 @@ class Bridge:
                         out = {"held": e.code}  # top-level "waiting" stays the count still queued
                 except Exception as e:  # noqa: BLE001 - one bad item must not hide the others
                     out = {"error": "internal", "message": f"{type(e).__name__}: {e}"}
+                    if op and self.state().get("ops", {}).get(op_id, {}).get("result", {}).get("sent") == "queued":
+                        self._settle_op(op_id, op, {"sent": False, "error": "internal"})  # failed before Enter
             result = {"id": item["id"], "room": item["room"], **out}
             results.append(result)
             if on_result:
