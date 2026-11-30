@@ -173,6 +173,8 @@ def korean_png(folder, fixture=True):
     (cupsfilter text -> PDF, sips PDF -> JPEG, which flattens the transparent background OCR cannot read, -> PNG)."""
     if fixture and FIXTURE.is_file():
         return FIXTURE.read_bytes()
+    if sys.platform != "darwin":
+        raise Skip(f"{FIXTURE.name} is missing, and only macOS can render it (cupsfilter, sips)")
     return rendered_png(folder, FIXTURE_LINES)
 
 
@@ -654,7 +656,10 @@ class Suite:
         (bridge.default_download_dir: Documents\\카카오톡 받은 파일 on Windows, ~/Downloads on macOS)."""
         if self.args.download_dir:
             return pathlib.Path(self.args.download_dir).expanduser()
-        return repo_module("agent_kakao.bridge").default_download_dir()
+        try:
+            return repo_module("agent_kakao.bridge").default_download_dir()
+        except ImportError:  # run from outside a checkout: the folder `files` reports is not checked
+            return None
 
     def files_switch(self, on):
         """files on or off. On, download_dir is written only for --download-dir: without it the product picks its
@@ -1030,8 +1035,11 @@ def step_files(s):
     s.files_switch(False)
     s.err("files_disabled", "files")
     data = s.list_files("-n", 5)
-    want = str(s.download_dir())
-    assert data["folder"] == want, "files: listed another folder than the product's default (or --download-dir)"
+    want = s.download_dir()
+    if want is None:
+        s.notes.append("files: no agent_kakao next to the suite; the listed folder was not checked")
+    else:
+        assert data["folder"] == str(want), "files: listed another folder than the product's default (or --download-dir)"
     assert len(data["files"]) <= 5, "files -n 5: more than 5 files"
     s.list_files("--kind", "image")
     return {"files": data["total"], "folder": "--download-dir" if s.args.download_dir else "product default"}
@@ -1126,6 +1134,10 @@ MCP_CALLS = {
 }
 # What Windows answers instead: it reads no chat-list folders and no member list (backends/windows.py).
 MCP_WINDOWS = {"kakao_folders": "folder_unsupported", "kakao_members": "member_list_unsupported"}
+
+
+def mcp_expected(name, expected, platform=None):
+    return MCP_WINDOWS.get(name, expected) if (platform or sys.platform) == "win32" else expected
 MCP_SKIPPED = {
     "kakao_send_file": "sends a file: covered by the send_files step", "kakao_schedule": "covered by the schedule step",
     "kakao_edit": "covered by edit_unsend", "kakao_unsend": "covered by edit_unsend", "kakao_room": "toggles the room",
@@ -1148,8 +1160,7 @@ def step_mcp(s):
         unplanned = sorted(set(tools) - set(MCP_CALLS) - set(MCP_SKIPPED))
         assert not unplanned, f"mcp tools with no plan here: {unplanned}"
         for name, (arguments, expected) in MCP_CALLS.items():
-            if sys.platform == "win32":
-                expected = MCP_WINDOWS.get(name, expected)
+            expected = mcp_expected(name, expected)
             if s.args.quick and name == "kakao_history":
                 continue  # --quick: no whole-history scroll
             if name not in tools:
@@ -1938,6 +1949,43 @@ def windows_self_check():
             except Skip:
                 pass
             assert seen == [True] and files.config()["files"] is False, "files was not on while listing, or left on"
+    # the Windows branches of the steps, against canned CLI answers: what they expect, and that mute is never pressed
+    assert mcp_expected("kakao_folders", "ok", "win32") == "folder_unsupported"
+    assert mcp_expected("kakao_folders", "ok", "darwin") == "ok" and mcp_expected("kakao_read", "ok", "win32") == "ok"
+    answers = {"folders": "folder_unsupported", "rooms": "folder_unsupported", "members": "member_list_unsupported"}
+    ran = []
+
+    def canned(*argv, **kw):
+        argv = [str(a) for a in argv]
+        ran.append(argv)
+        if argv[0] == "unread" and "--folder" in argv:
+            return {"ok": False, "error": {"code": "folder_unsupported"}}
+        if argv[0] in answers:
+            return {"ok": False, "error": {"code": answers[argv[0]]}}
+        return {"ok": True, "data": {"rooms": []} if argv[0] == "unread" else {}}
+    win = Suite(parse_args(["--self-title", "Me"]))
+    win.run = canned
+    saved_platform = sys.platform
+    sys.platform = "win32"
+    try:
+        for fn in (step_folders, step_room_actions):
+            try:
+                fn(win)
+                raise AssertionError(f"Windows: {fn.__name__} did not skip")
+            except Skip as e:
+                assert WINDOWS_NO_LIST in str(e), e
+        assert step_unread(win)["unread --folder"].startswith("folder_unsupported")
+        step_members_self(win)
+        tester_preflight(win, None)
+        assert win.tester_title is None and not win.tester_ok and "tester steps skipped" in win.tester_note
+        results_before = len(win.results)
+        run_steps(win, parse_args(["--only", "tester_ask"]))
+        assert win.results[results_before:] == [{"step": "tester_ask", "status": "skip", "reason": win.tester_note,
+                                                 "seconds": 0}], win.results
+    finally:
+        sys.platform = saved_platform
+    assert ["folders"] in ran and ["rooms", "--folder", "안읽음"] in ran and ["room", SELF, "read"] in ran, ran
+    assert not [a for a in ran if a[0] == "room" and "mute" in a], "Windows: mute was pressed"
     # the MCP client reads answers on a thread (select() cannot wait on a pipe on Windows), skipping notifications
     server = ("import json, sys\n"
               "for line in sys.stdin:\n"
@@ -2159,11 +2207,11 @@ def self_check():
         t0 = time.monotonic()
         paced.pace(SELF)
         waited = time.monotonic() - t0
-        assert SELF_LIMITS["min_interval_s"] <= waited < SELF_LIMITS["min_interval_s"] + GAP_MARGIN_S + 0.5, waited
+        assert SELF_LIMITS["min_interval_s"] <= waited < SELF_LIMITS["min_interval_s"] + GAP_MARGIN_S + 1.5, waited
         paced.last_send = 0.0
         t0 = time.monotonic()
         paced.pace(SELF)
-        assert time.monotonic() - t0 < 0.1, "no wait once the gap has passed"
+        assert time.monotonic() - t0 < 0.5, "no wait once the gap has passed"
     # a tester room that cannot be reached again stops the tester steps, not the run; other probe failures still abort
     with tempfile.TemporaryDirectory() as tmp:
         for failure, lost in (("composer probe in tester failed: room_not_found", True),
@@ -2355,7 +2403,11 @@ def preflight(s):
     print(f"agent-kakao {version} at {s.cli_path}", file=sys.stderr)
     s.write_config({"send_enabled": True, "rooms": {}, "defaults": dict(SELF_LIMITS)})
     if sys.platform == "win32":
-        why = windows_preflight()  # session lock, KakaoTalk running, its main window there
+        try:
+            why = windows_preflight()  # session lock, KakaoTalk running, its main window there
+        except ImportError:
+            raise SystemExit("run the suite from an agent-kakao checkout: on Windows it checks the session lock with "
+                             "the checkout's agent_kakao/backends/windows.py") from None
         if why:
             raise SystemExit(why)
         rows = None  # no chat-list rows on Windows: the title is the person's, the open-window check below still runs

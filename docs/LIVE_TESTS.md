@@ -108,9 +108,12 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
 - **Every step that changes a state puts it back in its own `finally`:** safe mode, the files switch, mute, queued
   items and its own last message. Cleanup runs once more at the end, and the report and coverage code can no longer
   skip it.
-- **The coverage matrix comes from the `--help` of the CLI under test,** so the suite also works when run from outside
-  a checkout. The Korean test image is `tests/fixtures/ocr_ko.png`, found next to this file. If the fixture is
-  missing, the image is rendered at run time with `cupsfilter` and `sips`.
+- **The coverage matrix comes from the `--help` of the CLI under test,** so it describes that CLI, not the checkout.
+  Run the suite from a checkout all the same: it imports the checkout's `agent_kakao` for the product's default
+  download folder (without it, the `files` step only skips the check that the right folder was listed) and, on
+  Windows, for the lock check (without it, the run stops in preflight). The Korean test image is
+  `tests/fixtures/ocr_ko.png`, found next to this file. If the fixture is missing, macOS renders the image at run time
+  with `cupsfilter` and `sips`; Windows cannot, and the steps that need it skip.
 
 - **Watch in your own chat reports no events.** `watch` reports messages from others only: on macOS your own messages
   always read as `(나)` and are skipped. In your own chat the suite therefore asserts three things:
@@ -180,6 +183,8 @@ What differs, and why:
 - **Your own messages in `watch`.** Windows names your own messages with your display name, learned from the first
   verified send (the `send_op` step). Run the self-chat steps in order, or `watch_self` may count its own message.
 - **Hooks** run through `cmd.exe`, so the suite quotes their arguments for `cmd.exe`.
+- **The scratch home.** Windows has no 0700 mode. The temp scratch home sits in your own `%TEMP%`, which only your
+  account can open; a `--home` you name keeps that folder's own permissions, so pick one inside your profile.
 
 ## With a tester
 
