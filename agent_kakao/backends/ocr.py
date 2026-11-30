@@ -35,6 +35,25 @@ def engine_for(platform=None):
     raise KakaoError("ocr_unsupported", "text recognition works on macOS and Windows only")
 
 
+def korean(platform=None):
+    """(ok, detail) for doctor: whether this OS's engine reads Korean, ok None when that could not be told, or None
+    where there is no engine. Never raises."""
+    platform = platform or sys.platform
+    try:
+        if platform == "darwin":
+            from .vision import reads
+            return (True, "Vision reads ko-KR") if reads("ko-KR") else (False, "Vision on this Mac cannot read ko-KR; "
+                                                                         "Korean needs macOS 13 or later")
+        if platform == "win32":
+            from .winocr import reads
+            return (True, "the Korean OCR language pack is installed") if reads("ko") else (
+                False, "no Korean OCR language pack: Settings > Time & language > Language > Korean > Optional "
+                "features (or Add-WindowsCapability -Online -Name Language.OCR~~~ko-KR~0.0.1.0)")
+    except Exception as e:  # doctor reports, it never fails on a probe
+        return None, f"unknown ({type(e).__name__}: {e})"
+    return None
+
+
 def size_probe(platform=None):
     """A platform reader of (width, height) for formats image_size does not parse (HEIC, WebP, TIFF ...), or None.
     macOS asks ImageIO for the header properties without decoding the pixels."""
@@ -174,7 +193,8 @@ def recognize(path, engine=None, probe=None):
     probe the platform size reader. Fails closed: an image whose size cannot be read is image_unreadable, and the
     size is checked before any engine decodes it. Where a probe exists (macOS ImageIO) its size is the one the
     decoder will use, so it is authoritative, and a header that disagrees with it is refused. Without one (Windows)
-    only PNG is decoded, by read_png, the same parser that read the size."""
+    the engine gets the header's size: read_png reads its own header, and BitmapDecoder's size is compared with it
+    before any pixel is decoded."""
     path = pathlib.Path(path).expanduser().resolve()
     if not path.is_file():
         raise KakaoError("file_not_found", str(path))

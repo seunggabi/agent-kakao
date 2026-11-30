@@ -49,6 +49,7 @@ jobs:
       - run: python -m coverage run -p --source=agent_kakao tests/safe_mode_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/stream_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/ocr_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/windows_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/followups_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/untrusted_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/strict_check.py

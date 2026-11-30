@@ -182,6 +182,25 @@ if sys.platform not in ("darwin", "win32"):
 if sys.platform != "win32":
     from agent_kakao.backends import winocr
     assert code(lambda: winocr.recognize(FIXTURE, (900, 300))) == "ocr_unsupported"
+    assert code(lambda: winocr.reads("ko")) == "ocr_unsupported"
+
+# doctor's Korean OCR probe: nothing where there is no engine, and a probe that fails is unknown, never raised.
+assert ocr.korean("linux") is None
+if sys.platform != "win32":
+    ok, detail = ocr.korean("win32")
+    assert ok is None and detail.startswith("unknown") and "ocr_unsupported" in detail, detail
+from agent_kakao.backends import vision  # noqa: E402
+real_reads = vision.reads
+try:
+    vision.reads = lambda language: (_ for _ in ()).throw(OSError("no Vision"))
+    assert ocr.korean("darwin") == (None, "unknown (OSError: no Vision)")
+    vision.reads = lambda language: language == "ko-KR"
+    assert ocr.korean("darwin")[0] is True
+    vision.reads = lambda language: False
+    ok, detail = ocr.korean("darwin")
+    assert ok is False and "ko-KR" in detail, detail
+finally:
+    vision.reads = real_reads
 
 # --- CLI and MCP surface ---
 assert "ocr" in cli.NO_LOCK, "ocr never touches KakaoTalk"
@@ -314,4 +333,49 @@ if sys.platform in ("darwin", "win32"):
         else:  # Windows may space Hangul differently; the words must be there
             flat = real["text"].replace(" ", "")
             assert all(e.replace(" ", "") in flat for e in EXPECTED), got
+    korean = ocr.korean()
+    print(f"agent-kakao ocr check: korean probe {korean}")
+    assert korean and korean[0] in (True, False), korean
+    if sys.platform == "darwin":
+        assert korean[0] is True, "the fixture was read in Korean above"
+
+# --- Windows: JPEG (or anything not a PNG read_png reads) through BitmapDecoder, sizes checked before decoding ---
+if sys.platform == "win32":
+    from agent_kakao.backends import winocr  # noqa: F811
+    lang = "ko" if winocr.reads("ko") else "en-US" if winocr.reads("en-US") else None
+    # IsLanguageSupported (doctor) agrees with TryCreateFromLanguage (recognize).
+    assert (lang == "ko") == (code(lambda: winocr.recognize(FIXTURE, (900, 300))) != "ocr_unavailable"), lang
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        jpg = tmp / "f.jpg"
+
+        def quote(p):
+            return "'" + str(p).replace("'", "''") + "'"
+        script = (f"Add-Type -AssemblyName System.Drawing; $i = [System.Drawing.Image]::FromFile({quote(FIXTURE)}); "
+                  f"$i.Save({quote(jpg)}, [System.Drawing.Imaging.ImageFormat]::Jpeg); $i.Dispose()")
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], check=True,
+                       capture_output=True, timeout=120)
+        assert ocr.image_size(jpg) == (900, 300)
+        # The decoder's size is compared with the checked one, and limits come before any pixel is decoded; neither
+        # needs a language pack, as the engine is created after the bitmap.
+        assert code(lambda: winocr.recognize(jpg, (800, 300))) == "image_unreadable"
+        lie = bytearray(jpg.read_bytes())
+        at = next(i for i in range(2, len(lie) - 9) if lie[i] == 0xFF and 0xC0 <= lie[i + 1] <= 0xC2)
+        lie[at + 5:at + 9] = struct.pack(">HH", 300, 16000)  # within MAX_SIDE, over MaxImageDimension
+        (tmp / "lie.jpg").write_bytes(bytes(lie))
+        assert ocr.image_size(tmp / "lie.jpg") == (16000, 300)
+        assert code(lambda: ocr.recognize(tmp / "lie.jpg")) == "image_too_large"
+        lie[at + 5:at + 9] = struct.pack(">HH", 300, 20000)  # over MAX_SIDE: refused from the header alone
+        (tmp / "huge.jpg").write_bytes(bytes(lie))
+        assert code(lambda: ocr.recognize(tmp / "huge.jpg", engine=("x", None))) == "image_too_large"
+        if lang:
+            text = ocr.shape(winocr.recognize(jpg, (900, 300), language=lang), "windows_ocr")["text"]
+            print(f"agent-kakao ocr check: windows_ocr {lang} read the JPEG as {text!r}")
+            if lang == "ko":
+                assert all(e.replace(" ", "") in text.replace(" ", "") for e in EXPECTED), text
+            else:
+                assert "Hello OCR test 2026" in text, text
+        else:
+            assert code(lambda: winocr.recognize(jpg, (900, 300))) == "ocr_unavailable"
+            print("agent-kakao ocr check: no OCR language here; the JPEG decoded but was not read")
 print("agent-kakao ocr check ok")

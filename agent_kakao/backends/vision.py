@@ -184,6 +184,26 @@ def check_languages(o, request, languages):
         raise KakaoError("ocr_unavailable", f"Vision on this Mac cannot read {', '.join(missing)}")
 
 
+def reads(language="ko-KR"):
+    """Whether Vision on this Mac reads language at the accurate level. Cheap: a request is made, no image read."""
+    o = _lib()
+    pool = o.objc.objc_autoreleasePoolPush()
+    try:
+        request = o.new("VNRecognizeTextRequest")
+        if not request:
+            return False
+        o.send(request, "setRecognitionLevel:", ACCURATE, restype=None, argtypes=(c_long,))
+        try:
+            check_languages(o, request, (language,))
+        except KakaoError as e:
+            if e.code != "ocr_unavailable":
+                raise
+            return False
+        return True
+    finally:
+        o.objc.objc_autoreleasePoolPop(pool)
+
+
 def recognize(path, size, languages=LANGUAGES):
     """[(text, confidence, box)] for an image ImageIO can open (PNG, JPEG, HEIC ...). The box is in pixels of the
     decoded image with the origin top left; Vision's own box is normalised with the origin bottom left. size is
