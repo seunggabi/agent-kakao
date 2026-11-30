@@ -32,6 +32,9 @@ agent-kakao full <alias>           # full text when the last message ends in "..
 agent-kakao recent --minutes 60    # several open rooms at once; closed rooms only with --open
 agent-kakao missed [--room <alias>] [--peek] [--all]   # what others wrote since my last message or last catch-up
 agent-kakao unread -n 8            # names of rooms with unread messages; nothing opened or marked read
+agent-kakao folders                # macOS: chat-list folders (전체, 안읽음, ...) with unread counts; switches no folder
+agent-kakao rooms --folder 안읽음   # macOS: that folder's rooms (unread, muted, pinned, memberCount; null = unreadable), folder switched back
+agent-kakao members <alias>        # macOS: a group room's members: name, isSelf, role (owner/staff/null); check complete. auto_open opens (marks read) a closed room
 agent-kakao search <text> [--room <alias>] [--context 2] [--rank]   # saved logs only; --rank: relevance order
 agent-kakao digest [--minutes N]   # per-room overview for a summary; `advertising: true` marks ad rooms
 agent-kakao todos [--days 14] [--ics]   # promises, deadlines, dated requests; you decide which are real
@@ -136,6 +139,10 @@ If you have a shell, still never run `leave` or `leave-channels` unless the user
 | `viewer_not_found` | | `full` / `photo`: the viewer window did not open | tell the user; do not repeat |
 | `chips_not_found` / `dialog_not_found` | | `unread` / `channels` / leaving: the filter chips or rename dialog were not as expected | tell the user; do not repeat |
 | `menu_not_found` / `menu_unexpected` | | a right-click or chat-list menu did not look as expected; nothing clicked | tell the user; do not repeat |
+| `member_list_unavailable` / `member_list_unsupported` | | `members`: a 1:1 room or your own chat (no member list), or Windows | tell the user |
+| `member_list_not_observed` / `folder_reload_not_observed` | safe | the member list did not open, or the chat list did not visibly reload after the folder switch (switched back) | run it again once |
+| `folder_not_restored` | | `--folder`: switching back failed; KakaoTalk may still show the other folder | tell the user to pick the folder by hand; do not repeat |
+| `folder_not_found` / `folder_select_not_observed` / `folder_selection_unknown` / `room_search_active` / `folders_unavailable` / `folder_unsupported` | | `--folder` / `folders`: no such folder (the message lists them), KakaoTalk would not select it (ChatGPT), the current folder is unknown, a room search is typed, no folder bar, or Windows | tell the user; do not repeat |
 | `not_supported` | | `room`: that action is not in the menu for this room, or it is a channel room | tell the user |
 | **Edit, unsend, full** | | | |
 | `not_own_message` / `not_agent_message` | | the last message is not the one agent-kakao sent, or the chat changed during approval | stop; never edit or delete other messages |

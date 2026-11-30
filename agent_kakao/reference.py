@@ -7,7 +7,7 @@ import argparse
 from . import cli
 
 CATEGORIES = [
-    ("Read and understand", ["status", "rooms", "read", "history", "full", "recent", "missed", "unread", "search", "digest",
+    ("Read and understand", ["status", "rooms", "folders", "members", "read", "history", "full", "recent", "missed", "unread", "search", "digest",
                              "todos", "stats", "export", "style", "screenshot", "photo", "ocr", "files", "open-windows"]),
     ("Send and change", ["send", "send-result", "send-file", "ask", "wait", "edit", "unsend", "schedule", "queue", "cancel",
                          "flush", "run"]),

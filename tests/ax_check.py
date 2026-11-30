@@ -194,6 +194,20 @@ with ax.Element(L.CF.CFRetain(app_ref)) as again:
     h = hash(again)
 assert hash(again) == h, "the hash survives close()"
 assert repr(again) == "<Element closed>" and repr(ax.Element(None)) == "<Element closed>"
+# A list of Elements becomes a CFArray of the same AXUIElements (AXSelectedChildren), and releases cleanly.
+before = L.CF.CFGetRetainCount(app_ref)
+arr = ax._cf([twin])
+assert L.CF.CFGetRetainCount(app_ref) == before + 1
+[back] = ax._py(arr)
+assert back == twin
+back.close()
+ax._release(arr)
+assert L.CF.CFGetRetainCount(app_ref) == before
+try:
+    ax._cf([again])
+    raise AssertionError("a closed Element must not convert")
+except ValueError:
+    pass
 twin.close()
 
 # Children inherit the messaging timeout of the element they were read from.
