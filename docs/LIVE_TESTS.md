@@ -69,9 +69,8 @@ exactly one.
 | `--keep-home` | Keep the temp scratch home after the run instead of deleting it. |
 | `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps. Default: `~/Documents/카카오톡 받은 파일` if it exists; otherwise those steps skip. |
 | `--json FILE` | Machine-readable report: steps, timings, reasons, leftovers and coverage. It holds no room titles and no message text except the suite's own test strings. |
-| `--tester TITLE` | Exact title of the tester's 1:1 room (or env `AGENT_KAKAO_TESTER`). |
+| `--tester TITLE` | Exact title of the tester's 1:1 room (or env `AGENT_KAKAO_TESTER`). Naming it is the permission to send there. |
 | `--tester-timeout S` | How long each tester step waits for the tester (default 120). A timeout is a skip, never a failure. |
-| `--yes` | Confirm the tester messages without the interactive prompt. |
 | `--self-check` | Static checks only: the step list, the argument parsing, the coverage plan, the runner's refusals and the generated test files. Starts no CLI and touches nothing. |
 
 Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message left in a chat, 2 without
@@ -117,8 +116,8 @@ The tester must be a real person who **has agreed** to take part, in a plain 1:1
 not an open chat. Before any message goes out, the suite checks that the room is exactly one such row in 전체.
 
 1. Ask the tester to send you one message before the run while the room is closed, so `unread` has something to find.
-2. Run with `--tester "<their room title>"`. The suite prints every message it will send and waits for `y` (or
-   `--yes`). Without a terminal and without `--yes`, the tester steps are skipped.
+2. Run with `--tester "<their room title>"`. Naming the room is the permission: nothing else is asked. The suite
+   prints one line listing every message it will send, then goes on.
 3. Each message starts with `[agent-kakao test] ` and says what to send back, for example `Please reply: ok 123456`.
    At most six go out per run, and the tester room is capped in the scratch config too (`max_sends`,
    `autoreply_max_per_hour: 1`).

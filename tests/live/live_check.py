@@ -12,8 +12,8 @@ Safety rules this file keeps:
 - Commands run one after another. Before the first step and after every step the composer of each target room is
   probed with `send --dry-run`; an edit in progress or a draft stops the run.
 - --no-send refuses every command that sends or changes a chat, in the runner itself, not only by step selection.
-- Messages to the tester always start with PREFIX, at most TESTER_MAX_SENDS per run, and only after --yes (or an
-  interactive y).
+- Messages to the tester always start with PREFIX, at most TESTER_MAX_SENDS per run, and only once the room was
+  validated as a plain 1:1 room; --tester itself is the permission.
 - Cleanup always runs: watch/autoreply processes stopped, queued items cancelled, safe mode off, the suite's last own
   message unsent, mute restored, the tester removed from the scratch allowlist, composer probed. Leftovers are reported.
 - The JSON report holds no message text but the suite's own strings; room titles are redacted.
@@ -280,7 +280,7 @@ class Suite:
         self.left_files = 0
         self.tester_sends = 0
         self.tester_ok = False  # validated 1:1 room
-        self.tester_go = False  # --yes or interactive y
+        self.tester_go = False  # set once the tester room is validated (--tester is the permission)
         self.tester_send_on = False
         self.procs = []
         self.mute_toggles = 0
@@ -1225,7 +1225,7 @@ def step_tester_missed(s):
 
 def need_go(s):
     if not s.tester_go:
-        raise Skip("tester messages not confirmed (--yes)")
+        raise Skip("tester room not validated")
     if not s.tester_send_on:
         s.set_tester_send(True)
 
@@ -1372,7 +1372,6 @@ def parse_args(argv=None):
     ap.add_argument("--download-dir", help="KakaoTalk's download folder for the files steps")
     ap.add_argument("--tester", help="exact title of a 1:1 room whose person agreed to help (env AGENT_KAKAO_TESTER)")
     ap.add_argument("--tester-timeout", type=int, default=120, help="seconds to wait for the tester per step")
-    ap.add_argument("--yes", action="store_true", help="confirm the tester messages without asking")
     ap.add_argument("--keep-home", action="store_true", help="keep the scratch home (default: a temp home this run "
                                                             "made is deleted at the end)")
     ap.add_argument("--list", action="store_true", help="print the steps and exit")
@@ -1484,10 +1483,10 @@ def self_check():
     assert not unknown, f"steps cover things the CLI does not have: {unknown}"
     stale = sorted(k for k in SKIPS if k not in known)
     assert not stale, f"SKIPS names things the CLI does not have: {stale}"
-    for argv in (["--no-send"], ["--only", "status,read"], ["--skip", "mcp"], ["--tester", "Kim", "--tester-timeout", "30",
-                 "--yes"], ["--home", "/tmp/x", "--json", "/tmp/r.json", "--cli", "/bin/echo", "--self-title", "Me"]):
+    for argv in (["--no-send"], ["--only", "status,read"], ["--skip", "mcp"], ["--tester", "Kim", "--tester-timeout", "30"],
+                 ["--home", "/tmp/x", "--json", "/tmp/r.json", "--cli", "/bin/echo", "--self-title", "Me"]):
         parse_args(argv)
-    for bad in (["--only", "nope"], ["--skip", "nope"], ["--tester-timeout", "5"]):
+    for bad in (["--only", "nope"], ["--skip", "nope"], ["--tester-timeout", "5"], ["--tester", "Kim", "--yes"]):
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 parse_args(bad)
@@ -1509,7 +1508,7 @@ def self_check():
             continue
         raise AssertionError(f"--no-send did not refuse {argv}")
     fake.guard(["send", SELF, "x", "--dry-run"], None)
-    live = Suite(parse_args(["--tester", "Kim", "--yes"]))
+    live = Suite(parse_args(["--tester", "Kim"]))
     live.tester_ok = live.tester_go = True
     for argv, stdin in ((["send", TESTER, "hello"], None), (["ask", TESTER, "--stdin"], "hello"),
                         (["send-file", TESTER, "/tmp/a.png"], None)):
@@ -1525,11 +1524,10 @@ def self_check():
         raise AssertionError("the tester cap did not hold")
     except Refused:
         pass
-    unconfirmed = Suite(parse_args(["--tester", "Kim"]))
-    unconfirmed.tester_ok = True
+    unvalidated = Suite(parse_args(["--tester", "Kim"]))
     try:
-        unconfirmed.guard(["send", TESTER, "--stdin"], PREFIX + "x")
-        raise AssertionError("a tester send went out without --yes")
+        unvalidated.guard(["send", TESTER, "--stdin"], PREFIX + "x")
+        raise AssertionError("a tester send went out before the room was validated as a 1:1 room")
     except Refused:
         pass
     # generated files
@@ -1667,13 +1665,9 @@ def tester_preflight(s):
             f"{PREFIX}autoreply ok {s.digits}",
             tester_text(s, 4, "This message will be edited, then deleted for everyone."),
             tester_text(s, 5, "Please send one photo (any picture with some text), then one file.")]
-    print("\nThese messages will go to the tester (a person who agreed to help):", *plan, sep="\n  ", file=sys.stderr)
-    if s.args.yes:
-        s.tester_go = True
-    elif sys.stdin.isatty():
-        s.tester_go = input("Send them? (y/n) ").strip().lower().startswith("y")
-    if not s.tester_go:
-        s.notes.append("tester messages not confirmed: tester steps that send are skipped")
+    # --tester itself is the permission (the person agreed); say once what goes out, then go on.
+    print(f"tester: up to {len(plan)} messages, each starting {PREFIX.strip()!r}: " + " | ".join(plan), file=sys.stderr)
+    s.tester_go = True
 
 
 def cleanup(s):
