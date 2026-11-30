@@ -32,6 +32,7 @@ jobs:
       - run: python tests/ax_check.py
       - run: python tests/macos_check.py
       - run: python tests/macinput_check.py
+      - run: python tests/safe_mode_check.py
       - name: non-editable install ships every subpackage
         shell: bash
         run: |
