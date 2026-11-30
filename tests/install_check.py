@@ -57,24 +57,33 @@ PS_HARNESS = r"""
 $env:LOCALAPPDATA = $args[0]
 $env:AGENT_KAKAO_EXE = ""
 $global:pipxCalls = @()
+$global:fetched = @()
 function Invoke-RestMethod { param($Uri, $Headers, [switch]$UseBasicParsing)
     if ($env:FAKE_API -eq "fail") { throw "rate limited" }
     return ($env:FAKE_API | ConvertFrom-Json) }
-function python { "3.12" }
+function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing)
+    $global:fetched += $Uri
+    throw "offline" }
+function python { if ($env:FAKE_PY) { $env:FAKE_PY } else { "3.12" } }
+function Read-Host { param($Prompt)
+    if ($env:FAKE_ANSWER -eq "throw") { throw "no console" }
+    return $env:FAKE_ANSWER }
 function pipx { $global:pipxCalls += ($args -join " ") }
 function agent-kakao { "doctor ran" }
-. $args[1]
+if ($args[2] -eq "yes") { . $args[1] -Yes } else { . $args[1] }
 Write-Output ("PIPX=" + ($global:pipxCalls -join "|"))
+Write-Output ("FETCHED=" + ($global:fetched -join "|"))
 """
 
 
-def run_ps(pwsh, api):
+def run_ps(pwsh, api, py="", answer="", yes=False):
     with tempfile.TemporaryDirectory() as tmp:
         harness = pathlib.Path(tmp) / "harness.ps1"
         harness.write_text(PS_HARNESS, "utf-8")
-        env = dict(os.environ, FAKE_API=api)
+        env = dict(os.environ, FAKE_API=api, FAKE_PY=py, FAKE_ANSWER=answer)
         return subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", str(harness), tmp,
-                               str(ROOT / "install.ps1")], env=env, capture_output=True, timeout=120,
+                               str(ROOT / "install.ps1"), "yes" if yes else "no"], env=env, capture_output=True,
+                              timeout=120,
                               # pwsh writes in the console code page (cp949 on Korean Windows): never crash on it
                               text=True, encoding="utf-8", errors="replace")
 
@@ -89,6 +98,18 @@ if pwsh:
         assert "Could not look up the latest agent-kakao release" in out.stdout and "PIPX=\n" in out.stdout + "\n", (api, out)
         assert "doctor ran" not in out.stdout, (api, out)
         assert {"fail": "rate limited", '{"tag_name": "main"}': "main"}.get(api, "") in out.stdout, (api, out)
+        checks += 1
+    # Python too old: the exe is downloaded only on an explicit y or -Yes. An empty answer (Read-Host with stdin
+    # redirected) or no console at all downloads nothing (#34).
+    for answer, yes, fetches in (("", False, False), ("   ", False, False), ("throw", False, False), ("n", False, False),
+                                 ("y", False, True), ("Yes", False, True), ("", True, True)):
+        out = run_ps(pwsh, OK, py="3.9", answer=answer, yes=yes)
+        assert "PIPX=\n" in out.stdout + "\n" and "doctor ran" not in out.stdout, (answer, yes, out)
+        if fetches:
+            assert "FETCHED=https://github.com/seunggabi/agent-kakao/releases/latest/download/agent-kakao.exe.sha256" \
+                in out.stdout and "Could not download agent-kakao.exe" in out.stdout, (answer, yes, out)
+        else:
+            assert "FETCHED=\n" in out.stdout + "\n" and "Nothing was installed" in out.stdout, (answer, yes, out)
         checks += 1
 else:
     print("install.ps1: no pwsh here, skipped")

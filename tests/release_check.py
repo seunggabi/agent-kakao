@@ -35,6 +35,9 @@ assert "flags+=(--latest=true)" in release and 'gh release edit "$TAG" --latest=
 assert release.count('elif [ "$NEWEST" != true ]') == 2, "Homebrew and Scoop bump only for the newest tag"
 assert "if: needs.build.outputs.newest == 'true'" in release, "the site is dispatched only for the newest tag"
 assert "STABLE: ${{ needs.build.outputs.stable }}\n      SHA256" not in release
+# The .sha256 always goes up with the exe, replacing an old one, so the two never disagree (#34).
+assert 'gh release upload "$TAG" agent-kakao.exe.sha256 --clobber' in release, "the .sha256 is not re-uploaded"
+assert "grep -qx agent-kakao.exe.sha256" not in release, "the .sha256 is still uploaded only when missing"
 pages = (ROOT / ".github/workflows/pages.yml").read_text("utf-8")
 assert "packaging/newest_tag.py" in pages and "if: needs.build.outputs.newest == 'true'" in pages
 print("agent-kakao release check ok")
