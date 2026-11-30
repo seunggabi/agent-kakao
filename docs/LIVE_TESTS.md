@@ -10,9 +10,9 @@ after a KakaoTalk or macOS update, or before a release.
   agreed to help with the steps that need someone else (see [With a tester](#with-a-tester)).
 - It uses a scratch `AGENT_KAKAO_HOME`: a new temp folder, or `--home` (an empty folder, or one this suite made before).
   Your real `~/.agent-kakao` is never read or written. The scratch home ends up holding chat logs and screenshots of
-  the rooms it touched. At the end it is moved to its `/tmp` mirror path (for example
-  `/tmp/private/var/folders/.../agent-kakao-live-xxxx`; it is never removed with `rm -rf`), and the new path is printed
-  once. `--keep-home` leaves it where it is.
+  the rooms it touched, so a new one is made with `tempfile.mkdtemp()`. That makes it owner-only (0700) and puts it in
+  your per-user temp folder. At the end the suite deletes the folder it made. With `--keep-home` it stays and its path
+  is printed. A `--home` you name is made 0700 and is never deleted.
 - It runs the CLI (`--cli PATH`, default `agent-kakao` on PATH) and its MCP server over stdio. It parses the JSON
   envelopes and runs commands strictly one after another.
 - Before the first step, and after every step, it checks the composer with `send --dry-run`. If a draft is waiting or
@@ -66,7 +66,7 @@ exactly one.
 | `--no-send` | Read-side steps only. The runner itself refuses every command that sends or changes a chat. |
 | `--only a,b` / `--skip a,b` | Pick steps by name (`--list` prints them). |
 | `--home DIR` | Scratch home to use instead of a new temp folder. |
-| `--keep-home` | Keep the scratch home after the run instead of moving it to `/tmp`. |
+| `--keep-home` | Keep the temp scratch home after the run instead of deleting it. |
 | `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps. Default: `~/Documents/카카오톡 받은 파일` if it exists; otherwise those steps skip. |
 | `--json FILE` | Machine-readable report: steps, timings, reasons, leftovers and coverage. It holds no room titles and no message text except the suite's own test strings. |
 | `--tester TITLE` | Exact title of the tester's 1:1 room (or env `AGENT_KAKAO_TESTER`). |

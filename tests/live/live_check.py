@@ -291,6 +291,7 @@ class Suite:
         self.home = self.env = self.cli_path = None
         self.files_dir = None
         self.ready = False  # preflight done: only then may cleanup touch KakaoTalk
+        self.home_created = False  # made by new_home in this run: deleted at the end unless --keep-home
 
     # ---- running the CLI ----
 
@@ -1372,8 +1373,8 @@ def parse_args(argv=None):
     ap.add_argument("--tester", help="exact title of a 1:1 room whose person agreed to help (env AGENT_KAKAO_TESTER)")
     ap.add_argument("--tester-timeout", type=int, default=120, help="seconds to wait for the tester per step")
     ap.add_argument("--yes", action="store_true", help="confirm the tester messages without asking")
-    ap.add_argument("--keep-home", action="store_true", help="keep the scratch home (default: moved to its /tmp "
-                                                            "mirror path at the end)")
+    ap.add_argument("--keep-home", action="store_true", help="keep the scratch home (default: a temp home this run "
+                                                            "made is deleted at the end)")
     ap.add_argument("--list", action="store_true", help="print the steps and exit")
     ap.add_argument("--self-check", action="store_true", help="static checks only; starts no CLI")
     args = ap.parse_args(argv)
@@ -1556,6 +1557,23 @@ def self_check():
     workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text("utf-8")
     assert "tests/live" not in workflow and "live_check" not in workflow, "the live suite must never run in CI"
     assert set(MCP_CALLS).isdisjoint(MCP_SKIPPED)
+    # the scratch home: owner-only, deleted by default, kept with --keep-home, a named --home never deleted
+    with contextlib.redirect_stderr(io.StringIO()):
+        for keep in (False, True):
+            probe = Suite(parse_args([]))
+            probe.home, probe.home_created = new_home(), True
+            assert probe.home.stat().st_mode & 0o777 == 0o700, "the scratch home is not 0700"
+            (probe.home / "data").mkdir()
+            retire_home(probe, keep)
+            assert probe.home.exists() is keep, f"scratch home {'deleted despite' if keep else 'kept without'} --keep-home"
+            if keep:
+                shutil.rmtree(probe.home)
+        with tempfile.TemporaryDirectory() as tmp:
+            named = Suite(parse_args([]))
+            named.home = safe_home(pathlib.Path(tmp) / "named")
+            assert named.home.stat().st_mode & 0o777 == 0o700, "--home is not 0700"
+            retire_home(named, False)
+            assert named.home.exists(), "a --home the person named was deleted"
     sys.path.insert(0, str(ROOT))
     from agent_kakao import cli
     mcp_tools = {f"kakao_{n.replace('-', '_')}" for n, spec in cli.COMMANDS.items() if spec[1]}
@@ -1565,7 +1583,8 @@ def self_check():
 
 
 def safe_home(path):
-    """A scratch home: new, or one this suite made. Never the real ~/.agent-kakao."""
+    """A --home the person named: empty or made by this suite before, never the real ~/.agent-kakao. It is made
+    owner-only (0700) and is never deleted by the suite."""
     real = pathlib.Path(os.path.realpath(os.path.expanduser(path)))
     default = pathlib.Path(os.path.realpath(pathlib.Path.home() / ".agent-kakao"))
     env_home = os.environ.get("AGENT_KAKAO_HOME")
@@ -1573,9 +1592,12 @@ def safe_home(path):
         raise SystemExit(f"refusing --home {real}: that is a real agent-kakao home")
     if real.exists() and any(real.iterdir()) and not (real / MARKER).exists():
         raise SystemExit(f"refusing --home {real}: not empty and not made by this suite")
-    real.mkdir(parents=True, exist_ok=True)
+    real.mkdir(mode=0o700, parents=True, exist_ok=True)
+    real.chmod(0o700)
     (real / MARKER).write_text("agent-kakao live suite scratch home\n", "utf-8")
     return real
+
+
 
 
 def preflight(s):
@@ -1585,7 +1607,10 @@ def preflight(s):
     s.cli_path = shutil.which(args.cli) or (args.cli if os.access(args.cli, os.X_OK) else None)
     if not s.cli_path:
         raise SystemExit(f"no agent-kakao at {args.cli}; pass --cli PATH")
-    s.home = safe_home(args.home) if args.home else safe_home(tempfile.mkdtemp(prefix="agent-kakao-live-"))
+    if args.home:
+        s.home = safe_home(args.home)
+    else:
+        s.home, s.home_created = new_home(), True
     s.env = {**os.environ, "AGENT_KAKAO_HOME": str(s.home), "PYTHONUTF8": "1"}
     for key in ("AGENT_KAKAO_WEBHOOK_SECRET", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
         s.env.pop(key, None)  # an empty PYTHONPATH entry would run the code of the current folder instead
@@ -1772,23 +1797,29 @@ def report(s, args, version, aborted, started):
 
 
 def retire_home(s, keep):
-    """Keep the scratch home (--keep-home), else move it to its /tmp mirror path (never rm -rf). Printed once."""
+    """The end of the scratch home. One this run created (new_home) is deleted, since it holds chat logs and
+    screenshots; --keep-home, or a --home the person gave, is left in place and its path printed. Never moved."""
     if s.home is None:
         return None
-    if keep:
-        print(f"scratch home kept: {s.home} (holds chat logs and screenshots; delete it yourself)", file=sys.stderr)
+    if keep or not s.home_created:
+        print(f"scratch home kept: {s.home} (mode 0700; holds chat logs and screenshots)", file=sys.stderr)
         return s.home
-    dest = pathlib.Path("/tmp") / s.home.relative_to(s.home.anchor)
-    if dest.exists():
-        dest = dest.with_name(f"{dest.name}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}")
     try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(s.home), str(dest))
+        shutil.rmtree(s.home)  # a folder mkdtemp made for this run, never a path the person named
     except OSError as e:
-        print(f"scratch home left at {s.home}: could not move it ({e})", file=sys.stderr)
+        print(f"scratch home {s.home} could not be deleted ({e}); delete it yourself", file=sys.stderr)
         return s.home
-    print(f"scratch home moved to {dest} (chat logs and screenshots; macOS clears /tmp on restart)", file=sys.stderr)
-    return dest
+    print("scratch home deleted (pass --keep-home to keep it)", file=sys.stderr)
+    return None
+
+
+def new_home():
+    """A fresh scratch home from tempfile.mkdtemp: owner-only (0700), in the per-user temp folder on macOS."""
+    home = pathlib.Path(tempfile.mkdtemp(prefix="agent-kakao-live-"))
+    (home / MARKER).write_text("agent-kakao live suite scratch home\n", "utf-8")
+    return home
+
+
 
 
 def main(argv=None):
