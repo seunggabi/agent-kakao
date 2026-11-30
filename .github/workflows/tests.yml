@@ -41,6 +41,7 @@ jobs:
       - run: python -m coverage run -p --source=agent_kakao tests/mcp_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/parse_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/safe_mode_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/stream_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/ocr_check.py
       - name: coverage report
         if: ${{ !cancelled() }}

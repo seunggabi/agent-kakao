@@ -341,14 +341,19 @@ agent-kakao run [--interval INTERVAL] [--once]
 ### watch
 
 ```text
-agent-kakao watch [--rooms ROOMS] [--keywords KEYWORDS] [--interval INTERVAL] [--duration DURATION] [--hook HOOK]
+agent-kakao watch [--rooms ROOMS] [--keywords KEYWORDS] [--interval INTERVAL] [--duration DURATION] [--since-last] [--cursor CURSOR] [--hook HOOK] [--ndjson] [--webhook WEBHOOK] [--webhook-secret WEBHOOK_SECRET]
 ```
 
 - `--rooms`: comma-separated aliases or titles; default: open allowlisted rooms
 - `--keywords`: comma-separated words; default: the config's keywords, else every message
 - `--interval`: seconds between polls (default 15, at least 5)
 - `--duration`: seconds to watch (CLI default: until stopped; MCP default 60)
+- `--since-last`: start where the last --since-last watch of each room stopped, so a restart reports what came in meanwhile once (default: from now on)
+- `--cursor`: name of the --since-last cursor (implies it), one per consumer, so two feeds on a room (e.g. other keywords) never skip each other's messages
 - `--hook`: command to run per event; it gets the event JSON on stdin
+- `--ndjson`: stdout gets only events, one flat JSON object per line; diagnostics and the final envelope go to stderr
+- `--webhook`: POST each event as JSON to this URL (https, or http to localhost/127.0.0.1 only); with --since-last the cursor moves only past delivered events
+- `--webhook-secret`: sign each POST with HMAC-SHA256 (X-Agent-Kakao-Signature); env AGENT_KAKAO_WEBHOOK_SECRET keeps it out of the process list
 
 ### autoreply
 

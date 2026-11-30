@@ -199,7 +199,8 @@ class Bridge:
 
     def sync(self, alias):
         """Read the room and append unseen messages to its log. Return only the unseen ones."""
-        current = parse(self.win.read_raw(self.hwnd(self.room(alias))))
+        room = self.room(alias)  # the allowlist first, before the backend even starts
+        current = parse(self.win.read_raw(self.hwnd(room)))
         self.current = current
         saved = self.saved(alias)
         fresh = new_since(saved, current)
@@ -677,48 +678,89 @@ class Bridge:
         return {"untrusted": True, "since": since.isoformat(timespec="minutes") if since else None,
                 "rooms": rooms, "errors": errors}
 
-    def watch(self, aliases=None, keywords=(), interval=15, duration=None, on_event=None):
+    def watch(self, aliases=None, keywords=(), interval=15, duration=None, on_event=None, since_last=False,
+              on_error=None, cursor=None, checkpoint=None):
         """Poll rooms and report new messages from others, optionally only those with a keyword.
 
-        The first look at each room is the baseline, so messages already there never fire. Each poll goes through
-        the clipboard, so the interval stays at 5 seconds or more. Returns the events; on_event sees each one as it
-        happens (the CLI prints it and runs the hook).
+        The first look at each room is the baseline, so messages already there never fire. With since_last, the
+        baseline is where the last since_last watch with the same cursor name stopped (one file per cursor and room
+        in the data folder; other watches never move it), so a restart reports what came in meanwhile, once. Each
+        poll goes through the clipboard, so the interval stays at 5 seconds or more. Returns the events; on_event
+        sees each one as it happens (the CLI prints it and runs the hook), and on_error each room that could not be
+        read. checkpoint(alias, save) decides when the cursor moves (a webhook calls save once delivered); without
+        it the cursor moves right after on_event returns.
         """
+        from . import stream
         interval = max(5, interval)
         keys = [k.casefold() for k in keywords if k]
         rooms = self._aliases(aliases)
         if not rooms:
             raise KakaoError("no_rooms", "no open allowlisted room to watch; open one or name rooms")
+        since_last = since_last or bool(cursor)
+        folder = self.data / "watch_cursor" / (UNSAFE_NAME.sub("_", cursor or "default").strip(" .") or "default")
+
+        def cursor_path(alias):
+            return folder / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".json")
         seen, events, errors = {}, [], {}
-        for alias in rooms:
+
+        def emit(event):
+            events.append(event)
+            if on_event:
+                on_event(event)
+
+        def report(alias, code):
+            errors[alias] = code
+            if on_error:
+                on_error({"type": "error", "room": alias, "code": code})
+
+        def remember(alias, current):
+            if not since_last:  # only a --since-last feed moves its cursor, so other watches never skip its messages
+                return
+
+            def save():
+                stream.save_cursor(cursor_path(alias), current)
+            if checkpoint:
+                checkpoint(alias, save)
+                return
+            try:
+                save()
+            except OSError:
+                report(alias, "cursor_write_failed")
+
+        def poll(alias):
             try:
                 with self.lock():  # per poll, so a long watch does not block sends
                     self.sync(alias)
-                seen[alias] = list(self.current)
             except KakaoError as e:
-                errors[alias] = e.code
+                report(alias, e.code)
+                return
+            current = list(self.current)
+            before = seen[alias] if alias in seen else stream.load_cursor(cursor_path(alias)) if since_last else None
+            seen[alias] = current
+            if before is None:  # first look without a cursor: the baseline
+                remember(alias, current)
+                return
+            fresh = new_since(before, current)
+            if before and current and len(fresh) == len(current):  # no anchor: more came in than the window holds
+                emit({"room": alias, "gap": True, "untrusted": True})
+            me = self._me(alias)
+            for m in fresh:
+                if m["sender"] == me:
+                    continue
+                matched = [k for k in keywords if k and k.casefold() in m["text"].casefold()]
+                if keys and not matched:
+                    continue
+                emit({"room": alias, "message": m, "keywords": matched, "untrusted": True})
+            if fresh or before != current:
+                remember(alias, current)  # after the events went out
+
+        for alias in rooms:
+            poll(alias)
         deadline = self.now() + duration if duration else None
         while deadline is None or self.now() < deadline:
             self.sleep(interval)
             for alias in list(seen):
-                try:
-                    with self.lock():
-                        self.sync(alias)
-                except KakaoError as e:
-                    errors[alias] = e.code
-                    continue
-                fresh, seen[alias] = new_since(seen[alias], self.current), list(self.current)
-                me = self._me(alias)
-                for m in fresh:
-                    if m["sender"] == me:
-                        continue
-                    matched = [k for k in keywords if k and k.casefold() in m["text"].casefold()]
-                    if keys and not matched:
-                        continue
-                    event = {"room": alias, "message": m, "keywords": matched, "untrusted": True}
-                    events.append(event)
-                    if on_event:
-                        on_event(event)
+                poll(alias)
         return {"untrusted": True, "rooms": list(seen), "events": events, "errors": errors}
 
     def full(self, alias):
@@ -951,6 +993,8 @@ class Bridge:
                 raise KakaoError("invalid_args", "give keywords or mention (or all) for each room")
 
         def handle(event):
+            if event.get("gap"):
+                return  # never answer a guess at what was missed
             rule = next(r for r in rules if r["room"] == event["room"])
             text = event["message"]["text"]
             signature = self.var(self.room(event["room"]), "signature")
