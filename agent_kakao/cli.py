@@ -256,12 +256,14 @@ COMMANDS = {
               [("--rooms", {"type": "string"}, "comma-separated aliases or titles; default: open allowlisted rooms"),
                ("--keywords", {"type": "string"}, "comma-separated words; default: the config's keywords, else every message"),
                ("--interval", {"type": "integer"}, "seconds between polls (default 15, at least 5)"),
-               ("--duration", {"type": "integer"}, "seconds to watch (CLI default: until stopped; MCP default 60)")],
+               ("--duration", {"type": "integer"}, "seconds to watch (CLI default: until stopped; MCP default 60)"),
+               ("--since-last", {"type": "boolean"}, "start where the last watch of each room stopped, so a restart "
+                                                     "reports what came in meanwhile once (default: only from now on)")],
               lambda b, a: b.watch([r.strip() for r in a["rooms"].split(",")] if a.get("rooms") else None,
                                    [k.strip() for k in a["keywords"].split(",")] if a.get("keywords")
                                    else b.config().get("keywords", []),
                                    a.get("interval") or 15, a.get("duration") or (None if a.get("_cli") else 60),
-                                   a.get("_on_event"))),
+                                   a.get("_on_event"), bool(a.get("since_last")), a.get("_on_error"))),
     "full": ("full text of the room's last message when KakaoTalk cut it at ~500 characters (전체보기)",
              f"Get the full text of the room's last message. KakaoTalk copies only about 500 characters of a long "
              f"message (read shows them ending in \"...\"); this opens its view-all window, copies it and closes it. "
@@ -320,16 +322,62 @@ def locked(bridge, command, fn):
     return run
 
 
-def on_watch_event(event, hook):
-    """Print the event as one JSON line; a hook command gets it on stdin, never in its arguments."""
+def on_watch_event(event, hook, ndjson=False, webhook=None):
+    """Print the event as one JSON line; a hook command gets it on stdin, never in its arguments.
+    With ndjson the line is the flat event (stdout carries only events); a webhook gets the same flat event."""
     import subprocess
-    line = json.dumps({"event": "message", **event}, ensure_ascii=False)
+    from . import stream
+    flat = stream.event_json(event) if ndjson or webhook else None
+    if ndjson:
+        line = flat
+    else:
+        line = json.dumps({"event": "gap" if event.get("gap") else "message", **event}, ensure_ascii=False)
     print(line, flush=True)
+    if webhook:
+        webhook.send(flat)
     if hook:
         try:
             subprocess.run(hook, shell=True, input=line.encode("utf-8"), timeout=60, stdout=sys.stderr)
         except (OSError, subprocess.TimeoutExpired) as e:
-            print(json.dumps({"event": "hook_error", "error": str(e)}), flush=True)
+            print(json.dumps({"event": "hook_error", "error": str(e)}), file=sys.stderr if ndjson else sys.stdout, flush=True)
+
+
+def run_watch(bridge, a):
+    """The CLI watch: events on stdout as they come, an optional webhook, and a clean stop on Ctrl+C or SIGTERM."""
+    import os
+    import signal
+    from . import stream
+    ndjson = bool(a.get("ndjson"))
+
+    def diagnose(entry):
+        if ndjson:  # stdout stays events only
+            print(json.dumps(entry, ensure_ascii=False), file=sys.stderr, flush=True)
+
+    webhook = None
+    if a.get("webhook"):
+        webhook = stream.Webhook(a["webhook"], a.get("webhook_secret") or os.environ.get("AGENT_KAKAO_WEBHOOK_SECRET"),
+                                 log=lambda e: print(json.dumps(e, ensure_ascii=False), file=sys.stderr, flush=True))
+    elif a.get("webhook_secret"):
+        raise KakaoError("invalid_args", "--webhook-secret needs --webhook")
+
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+    for name in ("SIGTERM", "SIGBREAK"):  # SIGBREAK: Ctrl+Break in a Windows console
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), stop)
+    a["_cli"] = True
+    a["_on_event"] = lambda event: on_watch_event(event, a.get("hook"), ndjson, webhook)
+    a["_on_error"] = diagnose
+    try:
+        result = COMMANDS["watch"][3](bridge, a)
+    except KeyboardInterrupt:
+        result = {"untrusted": True, "stopped": "signal"}
+    finally:
+        if webhook:
+            a["_webhook"] = webhook.close()
+    if webhook:
+        result["webhook"] = a["_webhook"]
+    return result
 
 
 def run_autoreply(bridge, args):
@@ -475,6 +523,13 @@ def parser():
     p.add_argument("--send", action="store_true", help="also allow sending to any room (still needs send_enabled)")
     p.add_argument("--off", action="store_true", help="back to allowlisted rooms only")
     sub.choices["watch"].add_argument("--hook", help="command to run per event; it gets the event JSON on stdin")
+    sub.choices["watch"].add_argument("--ndjson", action="store_true",
+                                      help="stdout gets only events, one flat JSON object per line; diagnostics and "
+                                           "the final envelope go to stderr")
+    sub.choices["watch"].add_argument("--webhook", help="POST each event as JSON to this URL (https, or http to "
+                                                        "localhost/127.0.0.1 only)")
+    sub.choices["watch"].add_argument("--webhook-secret", help="sign each POST with HMAC-SHA256 (X-Agent-Kakao-Signature); "
+                                                               "env AGENT_KAKAO_WEBHOOK_SECRET keeps it out of the process list")
     sub.add_parser("init", help="interactive first-run setup")
     p = sub.add_parser("autoreply", help="answer matching messages with a hook's reply (approval on by default)")
     p.add_argument("--rooms", required=True, help="comma-separated aliases to answer in")
@@ -520,9 +575,9 @@ def main(argv=None):
     if args.cmd == "mcp":
         return serve_mcp(bridge)
     a = vars(args)
-    if args.cmd == "watch":
-        a["_cli"] = True
-        a["_on_event"] = lambda event: on_watch_event(event, a.get("hook"))
+    if args.cmd == "watch" and args.ndjson:
+        sys.stdout.reconfigure(newline="\n")
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     if a.get("stdin"):
         if a.get("text") is not None:
             parser().error("give the text or --stdin, not both")
@@ -544,12 +599,16 @@ def main(argv=None):
         "self-update": self_update,
         "open-windows": lambda: sorted(bridge.win.chat_windows()),
         "skills": lambda: skill(args.name) if args.action == "get" else skill_names(),
+        "watch": lambda: run_watch(bridge, a),
     }.get(args.cmd) or (lambda: COMMANDS[args.cmd][3](bridge, a))
     if "text" in a and a["text"] is None:
         def run():
             raise KakaoError("empty_text", "give the text or --stdin")
     out = envelope(args.cmd, locked(bridge, args.cmd, run))
-    print(json.dumps(out, ensure_ascii=False, indent=2))
+    if args.cmd == "watch" and args.ndjson:
+        print(json.dumps(out, ensure_ascii=False), file=sys.stderr, flush=True)
+    else:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
     sys.exit(0 if out["ok"] else 1)
 
 

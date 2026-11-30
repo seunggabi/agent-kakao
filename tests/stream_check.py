@@ -1,0 +1,238 @@
+"""Run: python tests/stream_check.py. The watch feed (NDJSON, webhook, cursor) with a fake window and a local receiver,
+so KakaoTalk is never touched."""
+import contextlib
+import hashlib
+import hmac
+import http.server
+import io
+import json
+import pathlib
+import socket
+import socketserver
+import sys
+import tempfile
+import threading
+import time
+
+from agent_kakao import cli, stream
+from agent_kakao.core import Bridge, KakaoError
+
+
+def code(fn):
+    try:
+        fn()
+    except KakaoError as e:
+        return e.code
+    raise AssertionError("expected KakaoError")
+
+
+# URLs: https anywhere, plain http only to this machine.
+for ok in ("https://hooks.example.com/x", "http://localhost:8080/h", "http://127.0.0.1/h", "http://[::1]:9/h",
+           "http://LOCALHOST/h", "http://127.0.0.2/h"):
+    stream.check_url(ok)
+for bad in ("http://example.com/h", "http://localhost@evil.com/h", "http://10.0.0.1/h", "ftp://localhost/h",
+            "file:///etc/passwd", "", "https://", "localhost:8080"):
+    assert code(lambda: stream.check_url(bad)) == "webhook_refused", bad
+
+# The flat event is one line, carries untrusted and links, and keeps Korean as is.
+line = stream.event_json({"room": "a", "keywords": ["회의"], "untrusted": True,
+                          "message": {"date": "2026년 11월 30일", "time": "오후 2:01", "sender": "갑",
+                                      "text": "회의\nhttps://a.b/c 참고"}})
+assert "\n" not in line and "회의" in line
+assert json.loads(line) == {"type": "message", "room": "a", "date": "2026년 11월 30일", "time": "오후 2:01", "sender": "갑",
+                            "text": "회의\nhttps://a.b/c 참고", "links": ["https://a.b/c"], "keywords": ["회의"],
+                            "untrusted": True}
+assert json.loads(stream.event_json({"room": "a", "gap": True}))["type"] == "gap"
+print("agent-kakao stream event check ok")
+
+
+# A local receiver: answers with the scripted statuses in order, then 200.
+class Receiver(http.server.BaseHTTPRequestHandler):
+    script, got = [], []
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        Receiver.got.append((dict(self.headers), body))
+        status = Receiver.script.pop(0) if Receiver.script else 200
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):  # skip the reverse DNS lookup HTTPServer does, which can take half a minute
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
+
+
+server = Server(("127.0.0.1", 0), Receiver)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+URL = f"http://127.0.0.1:{server.server_address[1]}/hook"
+naps = []
+
+# 500 then 200: retried once, signed over "<timestamp>.<body>".
+Receiver.script, Receiver.got = [500], []
+hook = stream.Webhook(URL, secret="s3cret", sleep=naps.append)
+hook.send(line)
+summary = hook.close()
+assert summary == {"delivered": 1, "failed": 0, "dropped": 0, "pending": 0}, summary
+assert len(Receiver.got) == 2 and naps == [0.5], (len(Receiver.got), naps)
+headers, body = Receiver.got[-1]
+assert json.loads(body) == json.loads(line) and headers["Content-Type"].startswith("application/json")
+assert Receiver.got[0][0]["X-Agent-Kakao-Delivery"] == headers["X-Agent-Kakao-Delivery"], "a retry keeps its delivery id"
+expected = hmac.new(b"s3cret", headers["X-Agent-Kakao-Timestamp"].encode() + b"." + body, hashlib.sha256).hexdigest()
+assert hmac.compare_digest(headers["X-Agent-Kakao-Signature"], "sha256=" + expected)
+
+# A 4xx answer is final; without a secret there is no signature.
+Receiver.script, Receiver.got, naps[:] = [400], [], []
+logged = []
+hook = stream.Webhook(URL, sleep=naps.append, log=logged.append)
+hook.send(line)
+assert hook.close()["failed"] == 1 and len(Receiver.got) == 1 and not naps
+assert "X-Agent-Kakao-Signature" not in Receiver.got[0][0] and logged[0]["type"] == "webhook_error"
+
+# Retries are bounded and back off: 503 every time gives 1 + retries tries.
+Receiver.script, Receiver.got, naps[:] = [503] * 10, [], []
+hook = stream.Webhook(URL, retries=2, sleep=naps.append, log=logged.append)
+hook.send(line)
+assert hook.close()["failed"] == 1 and len(Receiver.got) == 3 and naps == [0.5, 1.0]
+
+# A dead receiver never holds up the caller, and a full queue drops (and says so) instead of blocking.
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    dead = f"http://127.0.0.1:{s.getsockname()[1]}/hook"
+gate, logged[:] = threading.Event(), []
+hook = stream.Webhook(dead, timeout=1, retries=1, pending=1, sleep=lambda s: gate.wait(), log=logged.append)
+started = time.monotonic()
+for _ in range(5):
+    hook.send(line)
+assert time.monotonic() - started < 0.5, "send never waits for the network"
+gate.set()
+summary = hook.close(wait=10)
+assert summary["dropped"] >= 1 and summary["failed"] >= 1 and summary["delivered"] == 0, summary
+assert any(e["type"] == "webhook_dropped" for e in logged)
+assert code(lambda: stream.Webhook("http://example.com/h")) == "webhook_refused"
+print("agent-kakao webhook check ok")
+
+
+class FakeWin:
+    def __init__(self):
+        self.lines = []
+
+    def chat_windows(self):
+        return {"방": [1]}
+
+    def read_raw(self, hwnd):
+        return "\n".join(self.lines)
+
+
+class Clock:
+    t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def bridge(tmp):
+    cfg = pathlib.Path(tmp) / "config.json"
+    cfg.write_text(json.dumps({"send_enabled": False, "rooms": {"a": {"title": "방"}}}), "utf-8")
+    clock, win = Clock(), FakeWin()
+    return Bridge(win=win, data=pathlib.Path(tmp) / "d", config=cfg, now=clock, sleep=clock.sleep), win
+
+
+def texts(result):
+    return [e["message"]["text"] for e in result["events"] if not e.get("gap")]
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    b, win = bridge(tmp)
+    win.lines = ["[갑] [09:00] 하나", "[갑] [09:01] 둘"]
+    assert texts(b.watch(["a"], (), duration=6)) == [], "the first look is the baseline"
+    win.lines += ["[갑] [09:02] 셋", "[을] [09:03] 넷"]  # arrive while nothing watches
+    assert texts(b.watch(["a"], (), duration=6)) == [], "without --since-last a restart starts from now"
+    win.lines += ["[갑] [09:04] 다섯"]
+    r = b.watch(["a"], (), duration=6, since_last=True)
+    assert texts(r) == ["다섯"] and all(e["untrusted"] for e in r["events"]), r
+    assert texts(b.watch(["a"], (), duration=6, since_last=True)) == [], "a restart never replays"
+    win.lines += ["[갑] [09:05] 여섯 회의", "[갑] [09:06] 일곱"]
+    r = b.watch(["a"], ["회의"], duration=6, since_last=True)
+    assert texts(r) == ["여섯 회의"] and r["events"][0]["keywords"] == ["회의"]
+    assert texts(b.watch(["a"], (), duration=6, since_last=True)) == [], "non-matching messages still move the cursor"
+    assert not list((pathlib.Path(tmp) / "d").glob("watch_cursor*.jsonl")), "the cursor is not taken for a room log"
+
+    # More came in than the window holds: a gap, then what is there, once.
+    win.lines = [f"[병] [10:{i:02d}] 새 {i}" for i in range(3)]
+    r = b.watch(["a"], (), duration=6, since_last=True)
+    assert r["events"][0] == {"room": "a", "gap": True, "untrusted": True} and texts(r) == ["새 0", "새 1", "새 2"]
+
+    # A broken cursor file means "start from now", not a crash.
+    (pathlib.Path(tmp) / "d" / stream.CURSOR_FILE).write_text("{not json", "utf-8")
+    assert texts(b.watch(["a"], (), duration=6, since_last=True)) == []
+
+    # Only allowlisted rooms: another room is an error, never an event.
+    errors = []
+    r = b.watch(["nope"], (), duration=6, since_last=True, on_error=errors.append)
+    assert r["events"] == [] and r["errors"] == {"nope": "room_not_allowed"}
+    assert errors == [{"type": "error", "room": "nope", "code": "room_not_allowed"}]
+print("agent-kakao watch cursor check ok")
+
+
+@contextlib.contextmanager
+def captured():
+    out, err = io.StringIO(), io.StringIO()
+    old = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = out, err
+    try:
+        yield out, err
+    finally:
+        sys.stdout, sys.stderr = old
+
+
+# The CLI: --ndjson keeps stdout to events only; the webhook gets the same events.
+with tempfile.TemporaryDirectory() as tmp:
+    b, win = bridge(tmp)
+    win.lines = ["[갑] [09:00] 예전"]
+
+    def arrive(s):
+        b.now.t += s
+        if len(win.lines) == 1:
+            win.lines += ["[갑] [09:01] 새 소식 https://x.y/z", "[을] [09:02] 또"]
+    b.sleep = arrive
+    Receiver.script, Receiver.got = [], []
+    a = {"rooms": "a,nope", "interval": 5, "duration": 6, "ndjson": True, "webhook": URL, "webhook_secret": "k"}
+    with captured() as (out, err):
+        result = cli.run_watch(b, a)
+    lines = out.getvalue().splitlines()
+    events = [json.loads(x) for x in lines]
+    assert [e["text"] for e in events] == ["새 소식 https://x.y/z", "또"], lines
+    assert all(e["type"] == "message" and e["untrusted"] is True and e["room"] == "a" for e in events)
+    assert events[0]["links"] == ["https://x.y/z"]
+    assert [json.loads(body) for _, body in Receiver.got] == events, "the webhook gets the same events"
+    assert result["webhook"]["delivered"] == 2
+    assert json.loads(err.getvalue().splitlines()[0]) == {"type": "error", "room": "nope", "code": "room_not_allowed"}
+
+    # Ctrl+C or SIGTERM: a clean result, not a traceback.
+    def interrupt(s):
+        raise KeyboardInterrupt
+    b.sleep = interrupt
+    with captured():
+        assert cli.run_watch(b, {"rooms": "a", "ndjson": True})["stopped"] == "signal"
+
+    # Refused before anything is read.
+    out = cli.envelope("watch", lambda: cli.run_watch(b, {"rooms": "a", "webhook": "http://example.com/h"}))
+    assert out["ok"] is False and out["error"]["code"] == "webhook_refused"
+    assert cli.envelope("watch", lambda: cli.run_watch(b, {"webhook_secret": "x"}))["error"]["code"] == "invalid_args"
+
+# MCP: since_last is a kakao_watch argument; the webhook, ndjson and hook stay CLI only.
+flags = {f for f, _, _ in cli.COMMANDS["watch"][2]}
+assert "--since-last" in flags and not flags & {"--webhook", "--webhook-secret", "--ndjson", "--hook"}
+watch = cli.parser()._subparsers._group_actions[0].choices["watch"]
+assert {"--webhook", "--webhook-secret", "--ndjson", "--since-last"} <= set(watch._option_string_actions)
+server.shutdown()
+print("agent-kakao watch stream cli check ok")
