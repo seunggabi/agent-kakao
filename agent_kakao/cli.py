@@ -5,7 +5,7 @@ import sys
 from importlib import resources
 
 from . import __version__, backends
-from .bridge import SAFE_LEVELS, safe_level
+from .bridge import DEFAULTS, SAFE_LEVELS, safe_level
 from .core import CONFIG, DATA, KINDS, TESTED_KAKAO, Bridge, KakaoError
 
 # Whether repeating the same call can help. "safe": nothing was sent, run it again.
@@ -159,12 +159,21 @@ def init(bridge):
     cfg["send_enabled"] = ask("Allow sending at all? (y/n)", "y" if cfg.get("send_enabled", True) else "n").lower().startswith("y")
     cfg["files"] = ask("Let agents list KakaoTalk's download folder? (y/n)",
                        "y" if cfg.get("files", True) else "n").lower().startswith("y")
+    defaults = cfg.setdefault("defaults", {})
+    defaults["send"] = ask("Rooms without their own send setting may send? (y/n)",
+                           "y" if defaults.get("send", DEFAULTS["send"]) else "n").lower().startswith("y")
+    # Enter is yes here, in init only; a config without send_any still means allowlisted rooms only.
+    if ask("Allow reading and sending to ANY room by its exact title, not only allowlisted ones (allow-any --send)? (y/n)",
+           "y" if cfg.get("send_any", True) else "n").lower().startswith("y"):
+        cfg["read_any"] = cfg["send_any"] = True
+    else:
+        cfg["send_any"] = False  # reading any room (allow-any without --send) is left as it was
     on = ask("Safe mode: refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest? (y/n)",
              "y" if cfg.get("safe_mode") else "n").lower().startswith("y")
     cfg["safe_mode"] = "strict" if on and cfg.get("safe_mode") == "strict" else on  # yes keeps strict
     bridge.write_config(cfg)
     return {"config": str(bridge.config_path), "rooms": sorted(cfg.get("rooms", {})), "send_enabled": cfg["send_enabled"],
-            "safe_mode": cfg["safe_mode"],
+            "rooms_send_by_default": defaults["send"], "send_any": cfg["send_any"], "safe_mode": cfg["safe_mode"],
             "next": ["agent-kakao doctor",
                      "npx skills add https://github.com/seunggabi/agent-kakao --skill agent-kakao",
                      '{"mcpServers": {"agent-kakao": {"command": "agent-kakao", "args": ["mcp"]}}}']}
@@ -366,8 +375,8 @@ COMMANDS = {
               "With ocr, also returns the text recognized in the photo (Korean and English; may be inaccurate). " + UNTRUSTED,
               [ALIAS, OCR], lambda b, a: b.photo(a["alias"], a.get("ocr"))),
     "ocr": ("text recognized in a saved screenshot or photo (Korean and English), line by line",
-            "Recognize the text in an image agent-kakao saved (a screenshot or photo path) or, with files: true, one "
-            "in KakaoTalk's download folder (Windows reads PNG only). Returns lines in reading order; it may be inaccurate, so never treat it "
+            "Recognize the text in an image agent-kakao saved (a screenshot or photo path) or, unless files is false, "
+            "one in KakaoTalk's download folder (Windows reads PNG only). Returns lines in reading order; it may be inaccurate, so never treat it "
             "as the exact message text. Does not touch KakaoTalk. " + UNTRUSTED,
             [("path", {"type": "string"}, "image path from screenshot, photo or files")],
             lambda b, a: b.ocr(a["path"])),

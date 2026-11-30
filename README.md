@@ -53,7 +53,7 @@ agent-kakao read family -n 20
 
 ## 에이전트에게 맡겨도 안전한 이유
 
-- **허용 목록이 먼저입니다.** 에이전트는 추가한 방만 봅니다. MCP로는 방을 추가하거나 범위를 넓힐 수 없습니다.
+- **허용 목록이 먼저입니다.** 에이전트는 추가한 방만 봅니다(`allow-any`로 모든 방을 연 경우 제외. `init`은 이것을 기본 "예"로 묻습니다). MCP로는 방을 추가하거나 범위를 넓힐 수 없습니다.
 - **허용한 방에는 기본으로 보낼 수 있고, 언제든 끌 수 있습니다.** `add`로 넣은 방은 보낼 수 있습니다. 읽기만 하게 하려면 `add --read-only`, 전체를 끄려면 설정에 `"send_enabled": false`를 둡니다. 분당 수·최소 간격·방별 총량 한도는 늘 걸립니다.
 - **실수로 두 번 보내지 않습니다.** 같은 방에 같은 글을 1분 안에 다시 보내면 거부합니다. 확인 안 된 전송이 두 번 연달아 나오면 `agent-kakao reset` 전까지 모든 전송을 멈춥니다. `--op-id`를 주면 같은 작업은 한 번만 보냅니다.
 - **쓰던 글을 덮어쓰지 않습니다.** 보내기·수정·삭제 뒤에는 방을 다시 읽어 확인합니다. 확인하지 못하면 `sent: "unknown"`을 돌려주고, 에이전트는 다시 보내지 않도록 안내받습니다.
@@ -94,7 +94,7 @@ pipx install git+https://github.com/seunggabi/agent-kakao
 uvx --from git+https://github.com/seunggabi/agent-kakao agent-kakao mcp
 ```
 
-설치한 뒤 첫 설정을 합니다. 약관 위험에 동의하는지, 나와의 채팅 제목, 전송 허용 여부, 받은 파일 목록 허용 여부를 차례로 묻습니다.
+설치한 뒤 첫 설정을 합니다. 약관 위험에 동의하는지, 나와의 채팅 제목, 전송 허용 여부, 받은 파일 목록 허용 여부, `send` 설정이 없는 방도 보낼 수 있게 할지(`defaults.send`), 허용 목록 밖의 아무 방이든 정확한 제목으로 읽고 보낼지(`allow-any --send`), 안전 모드를 차례로 묻습니다. Enter는 전송·받은 파일·`send` 설정이 없는 방·아무 방 질문에서 "예", 안전 모드에서 "아니요"이고, 설정에 이미 적힌 값이 있으면 그 값을 따릅니다. 아무 방을 열어 두고 싶지 않으면 그 질문에 `n`이라고 답하거나 나중에 `agent-kakao allow-any --off`를 실행합니다.
 
 ```powershell
 agent-kakao init
@@ -155,7 +155,7 @@ agent-kakao add me "내 이름"
 agent-kakao add family "가족" --read-only
 ```
 
-추가한 방은 기본으로 보낼 수 있습니다. `--read-only`를 붙이면 읽기 전용이 되어 보내기·수정·삭제를 `send_disabled`로 거부합니다. 예전의 `--send`도 그대로 받지만 이제는 아무 효과가 없습니다. 나와의 채팅은 전송을 시험하기 좋습니다. 목록은 `agent-kakao rooms`, 삭제는 `agent-kakao remove family`입니다.
+추가한 방은 기본으로 보낼 수 있습니다. `--read-only`를 붙이면 읽기 전용이 되어 보내기·수정·삭제를 `send_disabled`로 거부합니다. 예전의 `--send`도 그대로 받지만 이제는 아무 효과가 없습니다. 이미 있는 별칭으로 `add`를 다시 실행하면 그 방을 새로 씁니다. `--read-only`가 없으면 `send`가 `true`가 되고, `approve` 같은 방별 값은 지워집니다. 나와의 채팅은 전송을 시험하기 좋습니다. 목록은 `agent-kakao rooms`, 삭제는 `agent-kakao remove family`입니다.
 
 ### 모든 방 허용
 
@@ -183,7 +183,7 @@ agent-kakao read "가족" -n 20
 
 ### config.json
 
-설정 파일은 `%USERPROFILE%\.agent-kakao\config.json`입니다. 환경 변수 `AGENT_KAKAO_HOME`으로 위치를 바꿀 수 있습니다. 전송은 전체 스위치(`send_enabled`)와 방 스위치(`send`)가 모두 켜져야 됩니다. `send_enabled`와 `files`는 설정에 없으면 켜진 것으로 봅니다.
+설정 파일은 `%USERPROFILE%\.agent-kakao\config.json`입니다. 환경 변수 `AGENT_KAKAO_HOME`으로 위치를 바꿀 수 있습니다. 전송은 전체 스위치(`send_enabled`)와 방 스위치(`send`)가 모두 켜져야 됩니다. `send_enabled`와 `files`는 설정에 없으면 켜진 것으로 보고, 방의 `send`도 방과 `defaults`에 없으면 켜진 것으로 봅니다.
 
 ```json
 {
@@ -236,8 +236,9 @@ agent-kakao read "가족" -n 20
 - `send_enabled`가 없는 설정은 이제 켜진 것으로 봅니다. 그래서 `"send": true`인 방에 보내기·수정·삭제·방 정리가 되고, 전체 스위치만 보는 `leave`와 `leave-channels`(실험 기능)도 됩니다. 예전처럼 막으려면 `"send_enabled": false`를 적습니다.
 - `files`가 없으면 받은 파일 목록(`files`)과 그 폴더의 `ocr`가 켜집니다. 막으려면 `"files": false`를 적습니다.
 - `add`는 이제 보낼 수 있는 방을 만듭니다. 읽기만 하려면 `add --read-only`를 씁니다. 예전에 `--send` 없이 넣은 방은 `"send": false`로 적혀 있어 그대로 읽기 전용입니다.
-- 방에 `send` 키가 없으면(손으로 쓴 방) 이제 보낼 수 있습니다. 읽기 전용으로 두려면 그 방에 `"send": false`를, 모든 방을 막으려면 `defaults`에 `"send": false`를 적습니다.
-- `init`은 전송과 받은 파일 질문에서 Enter를 "예"로 받습니다. 안전 모드 질문의 Enter는 그대로 "아니요"입니다.
+- 방에 `send` 키가 없으면(손으로 쓴 방) 이제 보낼 수 있습니다. 읽기 전용으로 두려면 그 방에 `"send": false`를, 그런 방을 모두 막으려면 `defaults`에 `"send": false`를 적습니다. `init`도 이것을 묻고 `defaults.send`에 적습니다.
+- `init`으로 새로 설정하면 Enter 한 번으로 아무 방이든 정확한 제목으로 읽고 보낼 수 있게 됩니다(`read_any`, `send_any`). 원하지 않으면 그 질문에 `n`으로 답하거나 `allow-any --off`로 되돌립니다. `init`을 거치지 않은 설정에 이 키가 없으면 그대로 허용 목록의 방만 씁니다.
+- `init`은 전송, 받은 파일, `send` 설정이 없는 방의 전송 질문에서 Enter를 "예"로 받습니다. 아무 방(`allow-any --send`) 질문의 Enter도 "예"이고, 안전 모드 질문의 Enter는 그대로 "아니요"입니다. 아무 방 질문에 "아니요"라고 하면 `send_any`만 끄고, 이미 켜 둔 `read_any`는 그대로 둡니다.
 - 허용 목록, 한도, 중복 거부, 확인 안 된 전송 시 멈춤, `untrusted` 표시, 안전 모드(기본 꺼짐)는 바뀌지 않습니다. MCP로는 여전히 방을 추가하거나 사람이 끈 전송을 켤 수 없습니다.
 
 ## 사용법

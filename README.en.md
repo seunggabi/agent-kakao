@@ -56,7 +56,7 @@ Every flag, and which commands are MCP tools, is in [docs/COMMANDS.md](docs/COMM
 
 ## Why it is safe to hand to an agent
 
-- **Allowlist first.** Only rooms you add exist for the agent. Over MCP it cannot add rooms or widen access.
+- **Allowlist first.** Only rooms you add exist for the agent, unless you open every room with `allow-any` (`init` offers it, Enter = yes). Over MCP it cannot add rooms or widen access.
 - **Rooms you add can send by default, and you can turn that off.** `add --read-only` makes a room read only; `"send_enabled": false` in the config turns all sending off. Per-minute, per-interval and per-room limits always apply.
 - **No accidental repeats.** The same text to the same room within a minute is refused. Two unconfirmed sends in a row stop all sending until `agent-kakao reset`. `--op-id` makes a send idempotent.
 - **It never overwrites your draft**, and every send, edit and delete is read back. If a send cannot be confirmed it says `sent: "unknown"`, and agents are told never to resend.
@@ -89,7 +89,7 @@ uvx --from git+https://github.com/seunggabi/agent-kakao agent-kakao mcp   # run 
 Then:
 
 ```bash
-agent-kakao init          # interactive first-run setup (the same steps as "Set up" below)
+agent-kakao init          # interactive first-run setup: risk, own chat, sending, files, room send default, allow-any --send, safe mode
 agent-kakao doctor        # health checks you can paste in an issue (no room titles or paths)
 agent-kakao self-update   # upgrade later
 ```
@@ -129,6 +129,7 @@ agent-kakao add me "My Name"              # your own chat: a safe place to try s
 agent-kakao add family "Family" --read-only  # read only; without it a room may send (--send is still accepted, a no-op)
 agent-kakao rooms
 agent-kakao remove family                  # take a room off the list
+# re-running add on an existing alias rewrites it: send becomes true unless --read-only, and per-room keys like approve are dropped
 ```
 
 To skip the allowlist, let the agent use any chat by its exact title. Reading opens up first. Sending to any room is a separate switch:
@@ -150,7 +151,7 @@ agent-kakao safe-mode off      # back to normal; terminal only, MCP refuses it
 
 `read_any` makes every chat's text reachable by the agent, including group chats where anyone can write instructions. `send_any` lets a misread title or a prompt injection reach any chat. Prefer the allowlist for rooms you send to.
 
-Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`). Sending needs both `send_enabled` and the room's `send`; `send_enabled` and `files` count as on when the key is absent:
+Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`). Sending needs both `send_enabled` and the room's `send`; `send_enabled` and `files` count as on when the key is absent, and so does a room's `send` when neither the room nor `defaults` sets it:
 
 ```json
 {
@@ -203,8 +204,9 @@ Starting with the next release the defaults are more permissive. A value you wro
 - A config without `send_enabled` now counts as on. Rooms with `"send": true` can send, edit, delete and use `room`, and `leave` and the experimental `leave-channels`, which check only the global switch, work too. Write `"send_enabled": false` to keep the old behaviour.
 - Without `files`, the download-folder listing (`files`) and `ocr` on that folder are on. Write `"files": false` to keep them off.
 - `add` now makes a room that may send; `add --read-only` makes a read-only one. Rooms added earlier without `--send` are stored with `"send": false` and stay read only. `--send` is still accepted and does nothing.
-- A room with no `send` key (written by hand) can now send. Write `"send": false` in that room to keep it read only, or in `defaults` for every such room.
-- `init` takes Enter as yes for the sending and files questions. Enter on the safe-mode question is still no.
+- A room with no `send` key (written by hand) can now send. Write `"send": false` in that room to keep it read only, or in `defaults` for every such room; `init` asks this and writes `defaults.send`.
+- A new setup through `init` allows reading and sending to any chat by its exact title (`read_any`, `send_any`) unless you answer `n`; `agent-kakao allow-any --off` reverts it. A config without these keys, not written by `init`, still means allowlisted rooms only.
+- `init` takes Enter as yes for the sending, files, "rooms without their own send setting may send" and allow-any `--send` questions, and as no for the safe-mode question. A value already in the config is the default instead. Answering no to allow-any `--send` turns off `send_any` only; an existing `read_any` stays.
 - Unchanged: the allowlist (no allow-any by default), the limits, duplicate refusal, the unconfirmed-send halt, `untrusted` marking and safe mode (off by default). An agent on MCP still cannot add rooms or turn sending on after a person turned it off.
 
 After installing, and after every KakaoTalk update, run the self-test once yourself. It sends, reads, edits and deletes one test message in your own chat:

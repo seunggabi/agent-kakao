@@ -977,9 +977,8 @@ class Bridge:
         return out
 
     def ocr(self, path):
-        """Text recognized in an image agent-kakao saved (screens, photos) or, with files: true, one KakaoTalk saved
-        to its download folder (unless files is false). Other paths are refused, so an agent cannot read arbitrary
-        files through it."""
+        """Text recognized in an image agent-kakao saved (screens, photos) or, unless files is false, one KakaoTalk
+        saved to its download folder. Other paths are refused, so an agent cannot read arbitrary files through it."""
         ocr_mod.available()
         path = pathlib.Path(path).expanduser().resolve()
         cfg = self.config()
@@ -1316,7 +1315,7 @@ class Bridge:
         self._safe("leave")
         self._experimental("leave --channel")
         if not self.config().get("send_enabled", True):
-            raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
+            raise KakaoError("send_disabled", "send_enabled is false in config.json; leaving needs it, like sending")
 
         self._arm_backup(full_backup)
 
@@ -1347,7 +1346,7 @@ class Bridge:
         self._experimental("leave-channels")
         cfg = self.config()
         if not cfg.get("send_enabled", True):
-            raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
+            raise KakaoError("send_disabled", "send_enabled is false in config.json; leaving needs it, like sending")
         cap = cfg.get("leave_channels_max")
         if cap is not None and (type(cap) is not int or cap < 0):
             raise KakaoError("invalid_args", f"leave_channels_max must be a whole number or null, not {cap!r}")

@@ -7,6 +7,7 @@ import json
 from fakes import ROOM, capture, code, room, run_all
 
 from agent_kakao import cli
+from agent_kakao.backends import ocr as ocr_mod
 
 
 def stubbed_input(answers):
@@ -106,7 +107,12 @@ def test_explicit_files_false_is_kept():
         assert code(lambda: c.b.files()) == "files_disabled"
         image = c.tmp / "x.png"
         image.write_bytes(b"x")
-        assert code(lambda: c.b.ocr(str(image))) in ("path_not_allowed", "ocr_unavailable")
+        old = ocr_mod.available
+        ocr_mod.available = lambda: None  # so the files gate is reached on runners without an OCR engine
+        try:
+            assert code(lambda: c.b.ocr(str(image))) == "path_not_allowed"
+        finally:
+            ocr_mod.available = old
 
 
 def test_add_allows_sending_by_default():
@@ -147,6 +153,9 @@ def test_init_enter_means_yes_for_send_and_files_no_for_safe_mode():
         assert rc in (0, None) and env["ok"]
         assert cfg["send_enabled"] is True and cfg["files"] is True
         assert cfg["safe_mode"] is False, "Enter leaves safe mode off"
+        assert cfg["defaults"]["send"] is True, "Enter lets rooms without their own send setting send"
+        assert cfg["send_any"] is True and cfg["read_any"] is True, "Enter in init allows any room by exact title"
+        assert env["data"]["rooms_send_by_default"] is True and env["data"]["send_any"] is True
 
 
 def test_init_keeps_an_explicit_no_as_the_default():
@@ -168,6 +177,55 @@ def test_init_keeps_safe_mode_when_already_on():
         finally:
             builtins.input = old
         assert saved(c)["safe_mode"] == "strict"
+
+
+def init_with(c, answers):
+    """Run init with answers in prompt order: risk, own chat title, send_enabled, files, rooms send by default,
+    allow-any --send, safe mode. Missing answers are Enter."""
+    old = stubbed_input(answers)
+    try:
+        rc, env = main(c, "init")
+    finally:
+        builtins.input = old
+    assert rc in (0, None) and env["ok"], env
+    return saved(c)
+
+
+def test_init_rooms_send_by_default_answer_no():
+    with room({"b": {"title": "방"}}) as c:
+        cfg = init_with(c, ["y", "", "y", "y", "n"])
+        assert cfg["defaults"]["send"] is False and cfg["defaults"]["min_interval_s"] == 0, "other defaults kept"
+        assert code(lambda: c.b.send("b", "x")) == "send_disabled", "a room without send is now read only"
+
+
+def test_init_rooms_send_by_default_enter_keeps_an_explicit_no():
+    with room({}, defaults={"send": False}) as c:
+        assert init_with(c, ["y"])["defaults"]["send"] is False
+
+
+def test_init_allow_any_send_answer_yes():
+    with room({}) as c:
+        cfg = init_with(c, ["y", "", "y", "y", "y", "y"])
+        assert cfg["read_any"] is True and cfg["send_any"] is True
+        assert c.b.send("방", "안녕")["verified"], "an exact title outside the allowlist may send"
+
+
+def test_config_without_any_keys_is_allowlist_only():
+    with room({}) as c:
+        assert "send_any" not in saved(c) and "read_any" not in saved(c)
+        assert code(lambda: c.b.send("방", "x")) == "room_not_allowed", "only init's answer opens every room"
+
+
+def test_init_allow_any_enter_keeps_an_explicit_no():
+    with room({}, read_any=True, send_any=False) as c:
+        cfg = init_with(c, ["y"])
+        assert cfg["send_any"] is False and cfg["read_any"] is True, "Enter keeps an existing no"
+
+
+def test_init_allow_any_answer_no_keeps_read_any():
+    with room({}, read_any=True, send_any=True) as c:
+        cfg = init_with(c, ["y", "", "y", "y", "y", "n"])
+        assert cfg["send_any"] is False and cfg["read_any"] is True, "no turns off sending anywhere, not reading"
 
 
 def test_mcp_cannot_send_when_a_person_turned_sending_off():

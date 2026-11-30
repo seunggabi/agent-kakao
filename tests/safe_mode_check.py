@@ -144,7 +144,7 @@ with tempfile.TemporaryDirectory() as tmp:
         sys.stderr = io.StringIO()
         for start, answer, want in ((False, "", False), (True, "", True), (False, "y", True), (True, "n", False)):
             b, _, path = make(tmp, {**BASE, "safe_mode": start}, "init.json")
-            answers = iter(["y", "", "", "", answer])
+            answers = iter(["y", "", "", "", "", "", answer])  # risk, title, send, files, room default, allow-any
             builtins.input = lambda prompt="": next(answers)
             assert cli.init(b)["safe_mode"] is want and json.loads(path.read_text("utf-8"))["safe_mode"] is want
     finally:

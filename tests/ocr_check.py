@@ -254,7 +254,7 @@ with tempfile.TemporaryDirectory() as tmp:
         kept = b.screenshot("me", ocr=True)
         assert pathlib.Path(kept["path"]).is_file() and kept["ocr_error"] == {"code": "ocr_unavailable", "message": "no pack", "retry": "no"}
         assert "ocr" not in kept
-        # ocr <path>: agent-kakao's own images only, the download folder only with files: true.
+        # ocr <path>: agent-kakao's own images, and the download folder unless files is false.
         ocr.engine_for = lambda platform=None: ("fake", lambda p, size: [("ok", None, None)])
         assert b.ocr(shot["path"])["text"] == "ok"
         outside = tmp / "elsewhere.png"
