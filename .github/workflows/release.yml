@@ -89,7 +89,7 @@ jobs:
           if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
             echo "::notice title=Homebrew tap not bumped::HOMEBREW_TAP_TOKEN is not set; add it with gh secret set HOMEBREW_TAP_TOKEN -R seunggabi/agent-kakao (see docs/PUBLISHING.md)"
             echo "go=false" >> "$GITHUB_OUTPUT"
-          elif [ "$STABLE" != true ]; then
+          elif [ "$STABLE" != true ]; then  # the build job's rule: only vX.Y.Z is stable
             echo "::notice title=Homebrew tap not bumped::$TAG is a pre-release tag"
             echo "go=false" >> "$GITHUB_OUTPUT"
           else

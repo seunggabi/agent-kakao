@@ -251,6 +251,28 @@ try:
 finally:
     L._popover = real_popover
 assert room.cancelled == 1 and not room.button.kids, "the late list was cancelled"
+# Later still: it turns up only after the error was decided. One more look a moment later closes it; then it stops.
+later_room = GroupRoom(members=PEOPLE, never_open=True)
+late_looks = []
+
+
+def later_popover(button):
+    if len(button.done) == 3 and sys._getframe(1).f_code.co_name == "_quiet":
+        late_looks.append(1)
+        if len(late_looks) == 2 and not button.kids:
+            later_room.open()
+    return real_popover(button)
+
+
+room = later_room
+L._popover = later_popover
+try:
+    w = backend(App(room).el, Clock())
+    assert code(lambda: w.member_list(w.chat_windows()["모임"][0])) == "member_list_not_observed"
+finally:
+    L._popover = real_popover
+assert room.cancelled == 1 and not room.button.kids, "the later list was cancelled too"
+assert len(late_looks) == 2 and room.button.done == ["AXPress"] * 3, "two looks after giving up, no more presses"
 
 # Fewer rows than the count, or a row without a name: incomplete, and said so.
 room = GroupRoom(members=PEOPLE[:2], count=5)
