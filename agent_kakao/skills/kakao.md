@@ -202,7 +202,7 @@ If you have a shell, still never run `leave` or `leave-channels` unless the user
 | `ocr_unsupported` | | this OS has no OCR engine | look at the PNG instead |
 | `path_not_allowed` | | `ocr`: the image is outside agent-kakao's data folder (and the download folder with files on) | use a path from screenshot, photo or files |
 | `no_screen_recording` | | macOS only: `screenshot` needs the Screen Recording permission | tell the user to grant it in System Settings, Privacy & Security, Screen Recording |
-| `update_failed` | | `self-update`: the latest release could not be looked up, or pip failed or is missing | tell the user |
+| `update_failed` | | `self-update`: the latest release could not be looked up, this copy is newer than it (no downgrade), or pip failed or is missing | tell the user |
 | `managed_by_homebrew` | | `self-update`: agent-kakao was installed with Homebrew | tell the user to run `brew upgrade agent-kakao` |
 | `managed_by_binary` | | `self-update`: this is the standalone agent-kakao.exe | tell the user to run `scoop update agent-kakao`, run install.ps1 again, or download the new exe |
 | `internal` | | a bug or a broken config file | stop and tell the user |

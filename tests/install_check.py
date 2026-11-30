@@ -13,7 +13,10 @@ TARBALL = "https://github.com/seunggabi/agent-kakao/archive/refs/tags/v9.9.9.tar
 OK = '{"tag_name": "v9.9.9", "prerelease": false}'
 # What the GitHub API might say instead of a stable tag; none of it may reach pipx.
 BAD = ["fail", "not json", '{"message": "API rate limit exceeded"}', '{"tag_name": "main"}',
-       '{"tag_name": "v1.2.0-rc1"}', '{"tag_name": "v1.2.0; touch pwned"}']
+       '{"tag_name": "v1.2.0-rc1"}', '{"tag_name": "v1.2.0; touch pwned"}', '{"tag_name": "v\u0661.2.0"}']
+# The failure keeps the underlying reason, not only a guess.
+WHY = {"fail": "22", '{"message": "API rate limit exceeded"}': "API rate limit exceeded",
+       '{"tag_name": "main"}': "main"}
 checks = 0
 
 
@@ -44,6 +47,7 @@ if shutil.which("sh") and os.name != "nt":
     for api in BAD:
         out, pipx = run_sh(api)
         assert out.returncode == 1 and "Could not look up the latest agent-kakao release" in out.stderr, (api, out)
+        assert WHY.get(api, "") in out.stderr, (api, out.stderr)
         assert not pipx, (api, pipx)
         checks += 1
 else:
@@ -82,6 +86,7 @@ if pwsh:
         out = run_ps(pwsh, api)
         assert "Could not look up the latest agent-kakao release" in out.stdout and "PIPX=\n" in out.stdout + "\n", (api, out)
         assert "doctor ran" not in out.stdout, (api, out)
+        assert {"fail": "rate limited", '{"tag_name": "main"}': "main"}.get(api, "") in out.stdout, (api, out)
         checks += 1
 else:
     print("install.ps1: no pwsh here, skipped")

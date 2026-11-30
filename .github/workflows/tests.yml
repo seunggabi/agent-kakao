@@ -56,6 +56,8 @@ jobs:
       - run: python -m coverage run -p --source=agent_kakao tests/strict_check.py
       - name: install.sh and install.ps1 install the latest release (fake GitHub API; pwsh runs install.ps1)
         run: python tests/install_check.py
+      - name: only the newest stable tag becomes latest, the site, Homebrew and Scoop
+        run: python tests/release_check.py
       - name: coverage report
         if: ${{ !cancelled() }}
         shell: bash

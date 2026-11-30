@@ -27,6 +27,8 @@ jobs:
     # Never a pre-release: an rc tag must not become the site.
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-latest
+    outputs:
+      newest: ${{ steps.newest.outputs.newest }}
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
@@ -37,6 +39,15 @@ jobs:
         with:
           ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
+      - name: only the newest stable tag (a backport release must not roll the site back)
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref' \
+            | python3 packaging/newest_tag.py "$TAG")
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
+          [ "$newest" = true ] || echo "::notice title=site not deployed::$TAG is older than the newest stable tag"
       - name: check that every local link in the site resolves
         run: |
           python3 - <<'EOF'
@@ -58,11 +69,13 @@ jobs:
           sys.exit(1 if bad else 0)
           EOF
       - uses: actions/upload-pages-artifact@v5
+        if: steps.newest.outputs.newest == 'true'
         with:
           path: site
 
   deploy:
     needs: build
+    if: needs.build.outputs.newest == 'true'
     runs-on: ubuntu-latest
     permissions:
       pages: write

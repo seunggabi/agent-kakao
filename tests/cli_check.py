@@ -147,7 +147,9 @@ try:
     assert asked == ["https://api.github.com/repos/seunggabi/agent-kakao/releases/latest"], asked
     # When the releases API fails or answers with something that is not a vX.Y.Z tag, pip never runs.
     for body in [OSError("rate limited"), b"not json", b'{"message": "Not Found"}', b'{"tag_name": "main"}',
-                 b'{"tag_name": "v1.2.0-rc1"}', b'{"tag_name": "v1.2.0; rm"}', b'["v1.2.0"]']:
+                 b'{"tag_name": "v1.2.0-rc1"}', b'{"tag_name": "v1.2.0; rm"}', b'["v1.2.0"]',
+                 # Unicode digits match \\d but are not a tag: only ASCII 0-9 counts.
+                 '{"tag_name": "v\u0661.\u0662.\u0660"}'.encode(), '{"tag_name": "v\uff11.2.0"}'.encode()]:
         ran.clear()
         api_bodies[0] = body
         err = cli.envelope("self-update", cli.self_update)["error"]
@@ -155,6 +157,28 @@ try:
         assert not ran, ("pip never ran without a release tag", body)
     api_bodies[0] = b'{"tag_name": "v9.9.9"}'
     ran.clear()
+    # Never a downgrade: a copy newer than the latest release (a pre-release or a source checkout) is left alone,
+    # and the latest release itself is a no-op. A pre-release of the same version still upgrades to the release.
+    real_version = cli.__version__
+    try:
+        cli.__version__ = "10.0.0"
+        err = cli.envelope("self-update", cli.self_update)["error"]
+        assert err["code"] == "update_failed" and "not downgrading" in err["message"] and err["retry"] == "no", err
+        cli.__version__ = "9.10.0"  # compared as numbers, not text
+        assert cli.envelope("self-update", cli.self_update)["error"]["code"] == "update_failed"
+        assert not ran, "pip never ran for a downgrade"
+        cli.__version__ = "9.9.9"
+        out = cli.envelope("self-update", cli.self_update)
+        assert out["data"] == {"before": "9.9.9", "after": "9.9.9", "up_to_date": True}, out
+        assert not ran, "pip never ran when already on the latest release"
+        cli.__version__ = "9.9.9rc1"
+        assert cli.envelope("self-update", cli.self_update)["ok"] and ran, "an rc upgrades to its release"
+        ran.clear()
+        cli.__version__ = "9.9.8"
+        assert cli.envelope("self-update", cli.self_update)["ok"] and ran, "an older copy upgrades"
+        ran.clear()
+    finally:
+        cli.__version__ = real_version
     sys.prefix = os.path.join(os.sep, "tmp", "venv")
     importlib.util.find_spec = lambda name, *a: None if name == "pip" else real_find_spec(name, *a)
     err = cli.envelope("self-update", cli.self_update)["error"]

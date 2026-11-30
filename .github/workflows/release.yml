@@ -19,6 +19,9 @@ jobs:
     outputs:
       version: ${{ steps.kind.outputs.version }}
       stable: ${{ steps.kind.outputs.stable }}
+      newest: ${{ steps.newest.outputs.newest }}
+    env:
+      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -53,6 +56,17 @@ jobs:
             echo "::notice title=pre-release::$GITHUB_REF_NAME is a pre-release tag; Homebrew and Scoop will not be bumped"
             echo "stable=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: newest stable release, or a backport
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only the highest stable vX.Y.Z tag becomes latest and moves the site, Homebrew and Scoop; a backport
+          # (v1.1.1 after v1.2.0) must not roll them back.
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref' \
+            | python3 packaging/newest_tag.py "$TAG")
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
+          [ "$newest" = true ] || echo "::notice title=not the newest release::$TAG is a pre-release or older than the newest stable tag"
       - run: python -m pip install --upgrade build
       - run: python -m build
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -79,7 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.ref_name }}
-      STABLE: ${{ needs.build.outputs.stable }}
+      NEWEST: ${{ needs.build.outputs.newest }}
     steps:
       - name: decide whether to bump
         id: bump
@@ -89,8 +103,8 @@ jobs:
           if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
             echo "::notice title=Homebrew tap not bumped::HOMEBREW_TAP_TOKEN is not set; add it with gh secret set HOMEBREW_TAP_TOKEN -R seunggabi/agent-kakao (see docs/PUBLISHING.md)"
             echo "go=false" >> "$GITHUB_OUTPUT"
-          elif [ "$STABLE" != true ]; then  # the build job's rule: only vX.Y.Z is stable
-            echo "::notice title=Homebrew tap not bumped::$TAG is a pre-release tag"
+          elif [ "$NEWEST" != true ]; then  # the build job's rule: only the highest vX.Y.Z tag
+            echo "::notice title=Homebrew tap not bumped::$TAG is a pre-release tag or older than the newest stable tag"
             echo "go=false" >> "$GITHUB_OUTPUT"
           else
             echo "go=true" >> "$GITHUB_OUTPUT"
@@ -146,6 +160,7 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
       STABLE: ${{ needs.build.outputs.stable }}
+      NEWEST: ${{ needs.build.outputs.newest }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -161,8 +176,17 @@ jobs:
           sha256=$(cut -d' ' -f1 agent-kakao.exe.sha256)
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             flags=(--verify-tag --generate-notes --title "$TAG")
-            [ "$STABLE" = true ] || flags+=(--prerelease --latest=false)
+            if [ "$STABLE" != true ]; then
+              flags+=(--prerelease --latest=false)
+            elif [ "$NEWEST" = true ]; then
+              flags+=(--latest=true)
+            else
+              flags+=(--latest=false)  # a backport: releases/latest stays on the newest version
+            fi
             gh release create "$TAG" "${flags[@]}" || gh release view "$TAG" > /dev/null  # or someone created it meanwhile
+          fi
+          if [ "$STABLE" = true ] && [ "$NEWEST" != true ]; then
+            gh release edit "$TAG" --latest=false  # also a backport release made by hand
           fi
           if [ "$STABLE" != true ]; then
             # Also a release made by hand: releases/latest (Scoop's checkver, install.ps1) must never be a pre-release.
@@ -194,7 +218,7 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.build.outputs.version }}
-      STABLE: ${{ needs.build.outputs.stable }}
+      NEWEST: ${{ needs.build.outputs.newest }}
       SHA256: ${{ needs.github-release.outputs.sha256 }}
     steps:
       - name: decide whether to bump
@@ -205,8 +229,8 @@ jobs:
           if [ -z "$SCOOP_BUCKET_TOKEN" ]; then
             echo "::notice title=Scoop bucket not bumped::SCOOP_BUCKET_TOKEN is not set; add it with gh secret set SCOOP_BUCKET_TOKEN -R seunggabi/agent-kakao (see docs/PUBLISHING.md)"
             echo "go=false" >> "$GITHUB_OUTPUT"
-          elif [ "$STABLE" != true ]; then
-            echo "::notice title=Scoop bucket not bumped::$TAG is a pre-release tag"
+          elif [ "$NEWEST" != true ]; then
+            echo "::notice title=Scoop bucket not bumped::$TAG is a pre-release tag or older than the newest stable tag"
             echo "go=false" >> "$GITHUB_OUTPUT"
           else
             echo "go=true" >> "$GITHUB_OUTPUT"
@@ -245,11 +269,11 @@ jobs:
           git commit -m "chore: bump agent-kakao to $TAG"
           git push
 
-  # Publishes the site for a stable tag. A release created with GITHUB_TOKEN (github-release above) does not fire
+  # Publishes the site for the newest stable tag. A release created with GITHUB_TOKEN (github-release above) does not fire
   # pages.yml's release trigger, so this dispatches it on main with the tag; pages.yml checks out and deploys that tag.
   pages:
     needs: [build, github-release]
-    if: needs.build.outputs.stable == 'true'
+    if: needs.build.outputs.newest == 'true'
     runs-on: ubuntu-latest
     permissions:
       actions: write

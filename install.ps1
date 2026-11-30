@@ -12,11 +12,13 @@ $api = "https://api.github.com/repos/seunggabi/agent-kakao/releases/latest"
 function Get-ReleaseSource {
     try {
         $tag = "" + (Invoke-RestMethod $api -Headers @{ Accept = "application/vnd.github+json" } -UseBasicParsing).tag_name
+        $why = "unexpected tag '$tag'"
     } catch {
         $tag = ""
+        $why = $_.Exception.Message
     }
-    if ($tag -cnotmatch"^v\d+\.\d+\.\d+$") {
-        Write-Host "Could not look up the latest agent-kakao release at $api (offline, or the GitHub API rate limit)." -ForegroundColor Yellow
+    if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+\z') {
+        Write-Host "Could not look up the latest agent-kakao release at ${api}: $why" -ForegroundColor Yellow
         Write-Host "Pick a version on https://github.com/seunggabi/agent-kakao/releases and install it by hand:" -ForegroundColor Yellow
         Write-Host "  pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/vX.Y.Z.tar.gz" -ForegroundColor Yellow
         return $null

@@ -184,7 +184,7 @@ def latest_release_tag():
     except (OSError, ValueError, AttributeError) as e:
         raise KakaoError("update_failed", f"could not look up the latest release at {RELEASES_API}: {e}; "
                                           "see https://github.com/seunggabi/agent-kakao/releases") from None
-    if not isinstance(tag, str) or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+    if not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):  # ASCII digits only
         raise KakaoError("update_failed", f"the latest release has an unexpected tag {tag!r}")
     return tag
 
@@ -203,6 +203,14 @@ def self_update():
     if importlib.util.find_spec("pip") is None:
         raise KakaoError("update_failed", f"pip is not available for {sys.executable}; reinstall with pipx or pip")
     tag = latest_release_tag()
+    import re
+    latest = tuple(int(n) for n in tag[1:].split("."))
+    mine = re.match(r"([0-9]+)\.([0-9]+)\.([0-9]+)", __version__)
+    if mine and tuple(int(n) for n in mine.groups()) > latest:  # e.g. a newer pre-release or a source checkout
+        raise KakaoError("update_failed", f"agent-kakao {__version__} is newer than the latest release {tag}; "
+                                          "not downgrading")
+    if __version__ == tag[1:]:
+        return {"before": __version__, "after": __version__, "up_to_date": True}
     source = f"https://github.com/seunggabi/agent-kakao/archive/refs/tags/{tag}.tar.gz"
     out = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", source], capture_output=True, timeout=300)
     if out.returncode:

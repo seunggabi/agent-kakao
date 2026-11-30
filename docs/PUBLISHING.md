@@ -31,7 +31,9 @@ just before tagging.
 
 Branches: all work goes to main through pull requests. A `release/x.y` branch is made only to backport a hotfix to an
 older minor line (cut from its last `vX.Y.Z` tag, bump the patch version, tag `vX.Y.Z+1` from that branch); it is
-never merged back, and the fix lands on main by its own pull request.
+never merged back, and the fix lands on main by its own pull request. `release.yml` marks a backport release not latest and leaves the site, Homebrew
+and Scoop on the newest version (`packaging/newest_tag.py`); a `release/x.y` branch cut before 1.2.0 must first take
+`release.yml`, `pages.yml` and `packaging/newest_tag.py` from main, since a tag runs the workflows in its own commit.
 
 ## GitHub Pages
 
