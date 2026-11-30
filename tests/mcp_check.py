@@ -1,27 +1,29 @@
 """Run: python tests/mcp_check.py. The stdio MCP server against a real Bridge on a fake window: what agents can and
 cannot reach, how arguments are checked and clamped, and that a bad request never sends anything."""
-import argparse
 import json
 
-from fakes import ROOM, capture, room, run_all
+from fakes import ROOM, capture, code, room, run_all
 
-from agent_kakao import cli
+from agent_kakao import cli, reference
 
-def tool(name):
-    return f"kakao_{name.replace('-', '_')}"
+# Every CLI subcommand without an MCP description, derived from the parser and cli.COMMANDS.
+CLI_ONLY = {f"kakao_{n.replace('-', '_')}" for n in reference._subparsers()[0]
+            if not (n in cli.COMMANDS and cli.COMMANDS[n][1])}
+# The tools/list of 1.1.0, before profiles existed. The default must keep serving exactly these.
+BEFORE_PROFILES = {
+    "kakao_doctor", "kakao_status", "kakao_rooms", "kakao_read", "kakao_history", "kakao_send", "kakao_send_result",
+    "kakao_ask", "kakao_wait", "kakao_send_file", "kakao_schedule", "kakao_queue", "kakao_cancel", "kakao_edit",
+    "kakao_unsend", "kakao_recent", "kakao_search", "kakao_missed", "kakao_todos", "kakao_stats", "kakao_export",
+    "kakao_digest", "kakao_watch", "kakao_full", "kakao_screenshot", "kakao_style", "kakao_room", "kakao_photo",
+    "kakao_ocr", "kakao_unread", "kakao_folders", "kakao_members", "kakao_files", "kakao_safe_mode", "kakao_skills"}
+LIST = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
 
 
-# A command is a tool only when cli.COMMANDS gives it an MCP description; every other subcommand is CLI-only.
-SUBCOMMANDS = next(a for a in cli.parser()._actions if isinstance(a, argparse._SubParsersAction)).choices
-TOOLS = {tool(n) for n, (_, d, _, _) in cli.COMMANDS.items() if d}
-CLI_ONLY = {tool(n) for n in SUBCOMMANDS} - TOOLS
-assert {"kakao_add", "kakao_reset", "kakao_selftest", "kakao_flush", "kakao_mcp"} <= CLI_ONLY, CLI_ONLY
-
-
-def serve(c, *requests):
+def serve(c, *requests, profile=None):
     """Feed requests (dicts, or raw lines) to serve_mcp; return replies by id plus the id-less ones."""
     lines = [r if isinstance(r, str) else json.dumps(r, ensure_ascii=False) for r in requests]
-    _, text = capture(lambda: cli.serve_mcp(c.b), "\n".join(lines) + "\n")
+    run = (lambda: cli.serve_mcp(c.b)) if profile is None else (lambda: cli.serve_mcp(c.b, profile))
+    _, text = capture(run, "\n".join(lines) + "\n")
     replies = [json.loads(x) for x in text.splitlines()]
     return {r["id"]: r for r in replies if r.get("id") is not None}, [r for r in replies if r.get("id") is None]
 
@@ -35,13 +37,24 @@ def body(reply):
     return json.loads(reply["result"]["content"][0]["text"])
 
 
+def test_cli_only_is_derived_and_complete():
+    assert {"kakao_add", "kakao_reset", "kakao_selftest", "kakao_leave_channels", "kakao_autoreply", "kakao_mcp",
+            "kakao_open_windows"} <= CLI_ONLY and not CLI_ONLY & BEFORE_PROFILES
+
+
+def test_default_tool_list_is_unchanged():
+    with room({}) as c:
+        replies, _ = serve(c, LIST)
+        assert {t["name"] for t in replies[1]["result"]["tools"]} == BEFORE_PROFILES
+        assert cli.mcp_profile(c.b) == "all", "no flag and no config key: every tool, as before"
+
+
 def test_cli_only_commands_are_not_tools():
     with room({}) as c:
         replies, _ = serve(c, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         names = {t["name"] for t in replies[1]["result"]["tools"]}
         assert {"kakao_read", "kakao_send", "kakao_send_result", "kakao_style"} <= names
         assert not names & CLI_ONLY, names & CLI_ONLY
-        assert names <= TOOLS, names - TOOLS
 
 
 def test_cli_only_commands_cannot_be_called_either():
@@ -159,6 +172,71 @@ def test_server_keeps_going_after_a_crash_in_one_tool():
         c.b.rooms = lambda: 1 / 0
         replies, _ = serve(c, call(1, "kakao_rooms", {}), call(2, "kakao_status", {}))
         assert body(replies[1])["error"]["code"] == "internal" and body(replies[2])["ok"]
+
+
+def names(replies):
+    return {t["name"] for t in replies[1]["result"]["tools"]}
+
+
+def test_profiles_list_only_their_tools_and_shrink_the_list():
+    with room({"a": ROOM}) as c:
+        sizes = {}
+        for profile in ("read", "send", "all"):
+            replies, _ = serve(c, LIST, profile=profile)
+            sizes[profile] = len(json.dumps(replies[1]["result"], ensure_ascii=False).encode("utf-8"))
+            want = BEFORE_PROFILES if profile == "all" else {f"kakao_{n.replace('-', '_')}" for n in cli.PROFILES[profile]}
+            assert names(replies) == want, profile
+        assert len(cli.PROFILES["read"]) <= 17 and set(cli.PROFILES["read"]) < set(cli.PROFILES["send"])
+        assert not {"send", "ask", "edit", "unsend", "send-file", "schedule", "room"} & set(cli.PROFILES["read"])
+        assert sizes["read"] < sizes["send"] < sizes["all"] and sizes["read"] * 2 < sizes["all"], sizes
+
+
+def test_a_tool_outside_the_profile_is_refused_with_a_code():
+    with room({"a": ROOM}) as c:
+        replies, _ = serve(c, call(1, "kakao_send", {"alias": "a", "text": "x"}),
+                           call(2, "kakao_edit", {"alias": "a", "text": "x"}),
+                           call(3, "kakao_add", {"alias": "x", "title": "y"}),
+                           call(4, "kakao_read", {"alias": "a"}), profile="read")
+        for rid in (1, 2):
+            out = body(replies[rid])
+            assert replies[rid]["result"]["isError"] and out["error"]["code"] == "tool_not_in_profile", out
+            assert out["error"]["retry"] == "no" and "--tools all" in out["error"]["message"]
+        assert replies[3]["error"]["code"] == -32602, "CLI-only stays unknown"
+        assert body(replies[4])["ok"] and c.win.sent == []
+        replies, _ = serve(c, call(1, "kakao_send", {"alias": "a", "text": "x"}),
+                           call(2, "kakao_edit", {"alias": "a", "text": "x"}), profile="send")
+        assert body(replies[1])["ok"] and body(replies[2])["error"]["code"] == "tool_not_in_profile"
+        assert c.win.sent == ["x"]
+
+
+def test_profile_comes_from_the_flag_then_config():
+    with room({}) as c:
+        assert cli.mcp_profile(c.b, "read") == "read"
+        c.config(mcp_tools="send")
+        assert cli.mcp_profile(c.b) == "send" and cli.mcp_profile(c.b, "all") == "all"
+        for bad in ("bogus", ["read"], 1):
+            c.config(mcp_tools=bad)
+            assert code(lambda: cli.mcp_profile(c.b)) == "invalid_args", bad
+        c.config(mcp_tools=["read"])
+        real, cli.Bridge = cli.Bridge, lambda data, config: c.b
+        try:
+            exit_code, text = capture(lambda: cli.main(["mcp"]))
+            assert exit_code == 2 and json.loads(text)["error"]["code"] == "invalid_args", "a list value fails loudly"
+        finally:
+            cli.Bridge = real
+        c.config(mcp_tools="bogus")
+        real, cli.Bridge = cli.Bridge, lambda data, config: c.b
+        try:
+            exit_code, text = capture(lambda: cli.main(["mcp"]))
+            assert exit_code == 2 and json.loads(text)["error"]["code"] == "invalid_args", "a bad pin fails loudly"
+            c.config(mcp_tools="read")
+            _, text = capture(lambda: cli.main(["mcp"]), json.dumps(LIST) + "\n")
+            assert {t["name"] for t in json.loads(text)["result"]["tools"]} == \
+                {f"kakao_{n.replace('-', '_')}" for n in cli.PROFILES["read"]}
+            _, text = capture(lambda: cli.main(["mcp", "--tools", "all"]), json.dumps(LIST) + "\n")
+            assert {t["name"] for t in json.loads(text)["result"]["tools"]} == BEFORE_PROFILES
+        finally:
+            cli.Bridge = real
 
 
 run_all(globals(), "mcp")

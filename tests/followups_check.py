@@ -76,6 +76,38 @@ def test_a_queued_op_keeps_the_text_it_was_asked_with():
         assert again["duplicate_op"] and len(c.win.sent) == 1, "the same request is a duplicate, not a conflict"
 
 
+def test_strict_turned_on_mid_pass_holds_a_queued_op_send():
+    with room({"a": {**ROOM, "queue_when_locked": True}}) as c:
+        queued(c, "보류", "op")
+        save = c.b._save_state
+
+        def save_then_strict(state):  # strict comes on right after flush took the item out of the queue
+            save(state)
+            if not state.get("queue") and c.b.config().get("safe_mode") != "strict":
+                c.config(safe_mode="strict")
+        c.b._save_state = save_then_strict
+        assert c.b.flush()["sent"][0]["held"] == "safe_mode" and c.win.sent == []
+        c.b._save_state = save
+        assert [q.get("op_id") for q in c.b.queue()["items"]] == ["op"] and c.b.send_result("op")["sent"] == "queued"
+        c.config(safe_mode=None)
+        assert c.b.flush()["sent"][0]["verified"] and c.b.send_result("op")["sent"] is True and c.win.sent == ["보류"]
+
+
+def test_the_op_record_of_a_queued_send_is_never_evicted():
+    with room({"a": {**ROOM, "queue_when_locked": True}}) as c:
+        queued(c, "대기", "op")
+        state = c.state()
+        state["ops"]["op"]["at"] = -1  # the oldest record
+        state["ops"].update({f"old{i}": {"room": "a", "asked": "x", "text": "x", "at": 0, "result": {"sent": True}}
+                             for i in range(200)})
+        c.b._save_state(state)
+        c.b.send("a", "새 글", op_id="new")
+        ops = c.state()["ops"]
+        assert len(ops) == 200 and "op" in ops and "new" in ops, len(ops)
+        c.b.flush()
+        assert c.b.send_result("op")["sent"] is True
+
+
 # --- due dates ---
 
 def test_impossible_hours_give_no_due_time():
@@ -114,6 +146,27 @@ def test_cursors_written_by_v1_1_0_are_still_read():
         c.win.lines += ["[갑] [09:01] 둘"]
         assert watch(c, "a") == ["둘"] and watch(c, "x:y") == ["둘"], "the old cursors were picked up"
         assert watch(c, "x:y") == [], "and moved to the new name"
+
+
+def named(c, cursor):
+    return [e["message"]["text"] for e in c.b.watch(["a"], (), duration=6, cursor=cursor)["events"] if "message" in e]
+
+
+def test_cursor_names_that_sanitise_alike_keep_their_own_folders():
+    with room({"a": {"title": "방"}}) as c:
+        c.win.lines = ["[갑] [09:00] 하나"]
+        assert named(c, "q/r") == [] and named(c, "q_r") == []
+        c.win.lines += ["[갑] [09:01] 둘"]
+        assert named(c, "q/r") == ["둘"] and named(c, "q_r") == ["둘"], "q_r's cursor did not move with q/r's"
+
+
+def test_cursor_folders_written_by_v1_1_0_are_still_read():
+    with room({"a": {"title": "방"}}) as c:
+        c.win.lines = ["[갑] [09:00] 하나"]
+        stream.save_cursor(c.tmp / "d" / "watch_cursor" / "x_y" / "a.json",  # v1.1.0's folder for --cursor x:y
+                           [{"date": "", "time": "09:00", "sender": "갑", "text": "하나"}])
+        c.win.lines += ["[갑] [09:01] 둘"]
+        assert named(c, "x:y") == ["둘"] and named(c, "x:y") == []
 
 
 # --- temp files ---
