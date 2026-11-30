@@ -150,6 +150,9 @@ def _open_popover(mac, button):
             found = _popover(button)
             if found is not None:
                 return found
+    late = _quiet(_popover, button)  # a press that opened it just now is closed again, so nothing stays open
+    if late is not None:
+        _quiet(late.perform, "AXCancel")
     raise KakaoError("member_list_not_observed", "the member list did not open; nothing else was done")
 
 
@@ -348,32 +351,50 @@ def in_folder(mac, folder, limit, unread_only=False):
         if changed:
             _select(mac, bar, folders[target]["group"], table, signature(table), SWITCH_WAIT_S)
         out = read_rooms(table, limit, unread_only)
-    except KakaoError as e:
+    except Exception as e:  # noqa: BLE001 - every failure after a switch goes through the restore and its report
         error = e
-    finally:
-        if changed:
-            restored = _restore(mac, bar, folders[original]["group"], table, scroll, position)
-    if error is not None:
-        note = "the folder was switched back" if restored else "switching back to the previous folder failed"
-        detail = str(error)[len(error.code) + 2:]
-        raise KakaoError(error.code, f"{detail}; {note}" if detail else note) from error
+    if changed:
+        restored = _restore(mac, bar, folders[original]["group"], table, scroll, position)
     picked = folders[target]
+    if changed and not restored:
+        why = f" ({error})" if error is not None else ""
+        raise KakaoError("folder_not_restored", f"KakaoTalk may still show the {picked['name']} folder; switch back "
+                         f"by hand before trusting the chat list{why}") from error
+    if isinstance(error, KakaoError):
+        detail = str(error)[len(error.code) + 2:]
+        if changed:
+            detail = f"{detail}; the folder was switched back" if detail else "the folder was switched back"
+        raise KakaoError(error.code, detail) from error
+    if error is not None:
+        note = "; the folder was switched back" if changed else ""
+        raise KakaoError("control_not_found", f"the chat list did not answer ({error}){note}") from error
     return {"folder": {"name": picked["name"], "unread": picked["unread"]}, "folderChanged": changed,
             "folderRestored": restored, **out}
 
 
 def _restore(mac, bar, group, table, scroll, position):
-    try:
+    """Select the previous folder again; True once the selection shows it. Nothing but the selection decides the
+    result: reading the list (for the reload wait) or the scroll bar may fail without making it False."""
+    before = _quiet(signature, table)
+    _quiet(bar.set, "AXSelectedChildren", [group])
+    deadline, back = mac.clock() + RESTORE_WAIT_S, False
+    while True:
         try:
-            _select(mac, bar, group, table, signature(table), RESTORE_WAIT_S)
-        except KakaoError:
-            pass  # the list may look the same if the read failed early; the selection is what must be back
-        sel = _get(bar, "AXSelectedChildren") or []
-        back = len(sel) == 1 and sel[0] == group
-    except AXFailure:
+            sel = _get(bar, "AXSelectedChildren") or []
+            back = len(sel) == 1 and sel[0] == group
+        except Exception:  # noqa: BLE001 - an unreadable selection is not a restored one
+            back = False
+        if back or mac.clock() >= deadline:
+            break
+        mac.sleep(0.03)
+    if not back:
         return False
-    if back and isinstance(position, (int, float)):
-        bar_now = _scroll_bar(table) or scroll
+    # Best effort: let the list reload before the scroll position is set, or the reload would reset it.
+    while before is not None and mac.clock() < deadline and _quiet(signature, table) in (before, None):
+        mac.sleep(0.04)
+    mac.sleep(SETTLE_S)
+    if isinstance(position, (int, float)):
+        bar_now = _quiet(_scroll_bar, table) or scroll
         if bar_now is not None:
             _quiet(bar_now.set, "AXValue", float(position))
-    return back
+    return True

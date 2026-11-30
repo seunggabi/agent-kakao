@@ -1512,6 +1512,8 @@ class Win32:
 
     # The member list and chat-list folders are read through macOS accessibility; the Windows client exposes neither
     # to Win32 (owner-drawn lists, no text). Not implemented yet.
+    member_list_supported = False  # Bridge checks this before opening the room
+
     def member_list(self, hwnd):
         raise KakaoError("member_list_unsupported", "the member list is read on macOS only for now")
 

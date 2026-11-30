@@ -10,7 +10,7 @@ Every command prints one JSON envelope. **MCP** shows the tool name when the com
 |---|---|---|
 | `status` | `kakao_status` | platform, config path, send switch, open chat windows |
 | `rooms` | `kakao_rooms` | allowlisted rooms and whether their windows are open; --folder: a chat-list folder's rooms (macOS) |
-| `folders` | `kakao_folders` | chat-list folders with unread counts and which one shows (macOS; changes nothing) |
+| `folders` | `kakao_folders` | chat-list folders with unread counts and which one shows (macOS; no folder is switched) |
 | `members` | `kakao_members` | a group room's members: name, isSelf, role (owner/staff), from its 대화상대 list (macOS) |
 | `read` | `kakao_read` | read a room and save new messages to its log |
 | `history` | `kakao_history` | scroll up to load the whole history into the log |
@@ -108,7 +108,7 @@ agent-kakao missed [--room ROOM] [--peek] [--all]
 agent-kakao unread [-n N] [--folder FOLDER]
 ```
 
-- `-n`: how many rows to check (default 8, at most 15)
+- `-n`: how many rows to check (default 8, at most 15; with --folder: rooms to return, at most 300)
 - `--folder`: a chat-list folder by name, e.g. 안읽음 (see folders); macOS only
 
 ### search

@@ -220,12 +220,12 @@ agent-kakao todos --days 7 --ics    # promises, deadlines and dated events; date
 ### Folders and members (macOS)
 
 ```bash
-agent-kakao folders                 # chat-list folders, unread count per folder, which one shows; changes nothing
+agent-kakao folders                 # chat-list folders, unread count per folder, which one shows; switches no folder
 agent-kakao rooms --folder 안읽음    # that folder's rooms without opening them; switched back afterwards
 agent-kakao members team            # a group room's members: name, isSelf, role (owner/staff/null)
 ```
 
-`rooms --folder` (and `unread --folder`) switch the chat list to the folder through accessibility, with no mouse, read it, and put the previous folder and scroll position back (`folderChanged`, `folderRestored`). Each room carries `unread`, `muted`, `pinned` and `memberCount`; a value the row does not show readably is `null`. The ChatGPT folder is not a plain folder and cannot be selected (`folder_select_not_observed`). `members` opens the room's `대화상대 N명` list, reads it and closes it again; `complete` tells whether every member was read. 1:1 rooms and your own chat give `member_list_unavailable`. Windows does not support these yet (`member_list_unsupported`, `folder_unsupported`).
+`rooms --folder` (and `unread --folder`) switch the chat list to the folder through accessibility, with no mouse, read it, and put the previous folder and scroll position back (`folderChanged`, `folderRestored`). Each room carries `unread`, `muted`, `pinned` and `memberCount`; a value the row does not show readably is `null`. The ChatGPT folder is not a plain folder and cannot be selected (`folder_select_not_observed`). `members` opens the room's `대화상대 N명` list, reads it and closes it again; `complete` tells whether every member was read. The room's window must be open; with `auto_open` a closed room is opened (marking it read) and closed again. Both commands bring the main window to its chat list (창 > 채팅) first. 1:1 rooms and your own chat give `member_list_unavailable`. Windows does not support these yet (`member_list_unsupported`, `folder_unsupported`).
 
 A scheduled agent task can turn this into a morning message to your own chat:
 

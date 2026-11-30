@@ -954,15 +954,18 @@ class Bridge:
             raise KakaoError("invalid_args", "folder is empty")
         out = self.win.folder_rooms(folder.strip(), max(1, min(limit, 300)), unread_only)
         self._mark_rooms(out["rooms"])
-        return {"untrusted": True, **out, "note": "nothing was opened or marked read"}
+        return {"untrusted": True, **out, "note": "nothing was opened or marked read; on macOS channel rooms cannot "
+                "be told apart and are listed like any room, as in unread"}
 
     def folders(self):
-        """KakaoTalk's chat-list folders, their unread counts and which one is showing. Changes nothing."""
+        """KakaoTalk's chat-list folders, their unread counts and which one is showing. Switches no folder."""
         return {"untrusted": True, **self.win.room_folders()}
 
     def members(self, alias):
         """A group room's members from its 대화상대 list: name, isSelf, role (owner, staff or None)."""
         room = self.room(alias)
+        if not getattr(type(self.win), "member_list_supported", True):  # before hwnd(): auto_open would mark it read
+            raise KakaoError("member_list_unsupported", "the member list is read on macOS only for now")
         was_open = room["title"] in self.win.chat_windows()
         hwnd = self.hwnd(room)
         try:

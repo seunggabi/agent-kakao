@@ -1656,7 +1656,7 @@ class MacOS:
 
     @_ax_errors
     def room_folders(self):
-        """The chat list's folders with their unread counts and which one is showing. Changes nothing."""
+        """The chat list's folders with their unread counts and which one is showing. Switches no folder."""
         from . import maclists
         return maclists.list_folders(self)
 

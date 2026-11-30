@@ -231,6 +231,26 @@ room = GroupRoom(members=PEOPLE, never_open=True)
 w = backend(App(room).el, Clock())
 assert code(lambda: w.member_list(w.chat_windows()["모임"][0])) == "member_list_not_observed"
 assert len(room.button.done) == 3, "three presses, then it gives up"
+# A list that opens only after the last wait is closed again before giving up, so nothing is left open.
+late_room = GroupRoom(members=PEOPLE, never_open=True)
+real_popover = L._popover
+
+
+def slow_popover(button):
+    # The third press is slow: its list turns up only at the last look, after the code stopped waiting.
+    if len(button.done) == 3 and not button.kids and sys._getframe(1).f_code.co_name == "_quiet":
+        late_room.open()
+    return real_popover(button)
+
+
+room = late_room
+L._popover = slow_popover
+try:
+    w = backend(App(room).el, Clock())
+    assert code(lambda: w.member_list(w.chat_windows()["모임"][0])) == "member_list_not_observed"
+finally:
+    L._popover = real_popover
+assert room.cancelled == 1 and not room.button.kids, "the late list was cancelled"
 
 # Fewer rows than the count, or a row without a name: incomplete, and said so.
 room = GroupRoom(members=PEOPLE[:2], count=5)
@@ -376,6 +396,45 @@ try:
 finally:
     L.read_rooms = real
 assert ui.selected == [ui.groups[0]] and ui.scroll.a["AXValue"] == 0.6
+# An AX failure during the read (the table went stale) still switches back, even though the list can no longer be
+# read for the reload wait, and is reported as such rather than as "nothing was done".
+ui = Lists(FOLDERS)
+w = backend(ui.el, Clock())
+
+
+def stale_read(table, *a):
+    table.stale = True
+    raise AXFailure(-25202, "row")
+
+
+L.read_rooms = stale_read
+try:
+    text_ = message(lambda: w.folder_rooms("안읽음", 50))
+finally:
+    L.read_rooms = real
+assert text_.startswith("control_not_found:") and text_.endswith("the folder was switched back"), text_
+assert "nothing was done" not in text_ and ui.selected == [ui.groups[0]]
+# Switching back fails: folder_not_restored, which is never retry-safe, whatever went wrong before.
+ui = Lists(FOLDERS)
+ui.refuse.add(0)
+w = backend(ui.el, Clock())
+assert code(lambda: w.folder_rooms("안읽음", 50)) == "folder_not_restored" and ui.selected == []
+assert cli.envelope("rooms", lambda: w.folder_rooms("안읽음", 50))["error"]["retry"] == "no"
+ui = Lists(FOLDERS)
+ui.frozen = True
+ui.refuse.add(0)
+w = backend(ui.el, Clock())
+err = cli.envelope("rooms", lambda: w.folder_rooms("안읽음", 50))["error"]
+assert err["code"] == "folder_not_restored" and "folder_reload_not_observed" in err["message"] and err["retry"] == "no"
+# No switch happened: an error carries no note about switching back.
+ui = Lists(FOLDERS)
+w = backend(ui.el, Clock())
+L.read_rooms = lambda *a: (_ for _ in ()).throw(KakaoError("control_not_found", "gone"))
+try:
+    assert message(lambda: w.folder_rooms("전체", 50)) == "control_not_found: gone"
+finally:
+    L.read_rooms = real
+assert ui.bar.sets == []
 
 # --- Bridge: allowlist, untrusted marking, aliases; the Windows backend says unsupported ---
 
@@ -388,6 +447,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert out["untrusted"] is True and out["room"] == "g" and len(out["members"]) == 4 and out["complete"] is True
     assert room.window.done == [], "an open window stays open"
     assert code(lambda: b.members("other")) == "room_not_allowed"
+
+    class NoMembers:
+        """A backend without a member list (Windows): members must refuse before any room is opened."""
+        member_list_supported = False
+        member_list = windows.Win32.member_list
+
+        def chat_windows(self):
+            raise AssertionError("looked for the room's window")
+
+        def open_room(self, title):
+            raise AssertionError("opened the room, marking it read")
+
+    auto = pathlib.Path(tmp) / "auto.json"
+    auto.write_text(json.dumps({"rooms": {"g": {"title": "모임", "auto_open": True}}}), "utf-8")
+    nb = Bridge(win=NoMembers(), data=pathlib.Path(tmp) / "d", config=auto)
+    assert code(lambda: nb.members("g")) == "member_list_unsupported"
+    assert code(lambda: nb.members("other")) == "room_not_allowed", "the allowlist still comes first"
     ui = Lists(FOLDERS)
     b = Bridge(win=backend(ui.el, Clock()), data=pathlib.Path(tmp) / "d", config=cfg)
     got = b.folder_rooms("전체")
