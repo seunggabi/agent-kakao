@@ -202,10 +202,14 @@ def test_signer_passes_the_path_through_the_environment():
         seen.update(args=args, env=kw["env"])
         return subprocess.CompletedProcess(args, 0, b"Valid|CN=Kakao Corp., O=Kakao Corp.\r\n", b"")
     real, subprocess.run = subprocess.run, run
+    import os
+    os.environ["PSModulePath"] = "C:\\pwsh7\\Modules"
     try:
         assert cli.signer("C:\\a b\\it's.exe") == ("Valid", "CN=Kakao Corp., O=Kakao Corp.")
     finally:
         subprocess.run = real
+        del os.environ["PSModulePath"]
+    assert not any(k.upper() == "PSMODULEPATH" for k in seen["env"]), "PowerShell 7's module path is not inherited"
     assert seen["env"]["AGENT_KAKAO_EXE"] == "C:\\a b\\it's.exe" and "it's" not in " ".join(seen["args"]), \
         "the path is never part of the script text"
 
@@ -219,9 +223,10 @@ def test_signer_reads_a_real_signature_on_windows():
     if status != "Valid":  # show what PowerShell said
         import base64
         script = "Get-AuthenticodeSignature -LiteralPath $env:AGENT_KAKAO_EXE | Format-List *"
+        env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
         raw = subprocess.run(["powershell", "-NoProfile", "-EncodedCommand",
                               base64.b64encode(script.encode("utf-16-le")).decode()], capture_output=True,
-                             env={**os.environ, "AGENT_KAKAO_EXE": notepad})
+                             env={**env, "AGENT_KAKAO_EXE": notepad})
         raise AssertionError((status, subject, raw.stdout[-800:], raw.stderr[-800:]))
     assert "Microsoft" in subject, subject
     assert cli.signer(os.path.join(os.environ["SystemRoot"], "no such file.exe"))[0] != "Valid"

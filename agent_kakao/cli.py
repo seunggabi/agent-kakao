@@ -79,9 +79,12 @@ def signer(exe):
     script = ("$s = Get-AuthenticodeSignature -LiteralPath $env:AGENT_KAKAO_EXE; "
               "[Console]::Out.Write([string]$s.Status + '|' + [string]$s.SignerCertificate.Subject)")
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    # Started from PowerShell 7, the inherited PSModulePath points Windows PowerShell 5.1 at modules it cannot load
+    # (Get-AuthenticodeSignature then fails); without it, powershell.exe uses its own default.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
     try:
         out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-                             capture_output=True, timeout=30, env={**os.environ, "AGENT_KAKAO_EXE": str(exe)})
+                             capture_output=True, timeout=30, env={**env, "AGENT_KAKAO_EXE": str(exe)})
     except (OSError, subprocess.TimeoutExpired):
         return "", ""
     status, _, subject = out.stdout.decode("utf-8", "replace").strip().partition("|")
