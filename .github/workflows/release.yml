@@ -1,0 +1,109 @@
+name: release
+
+# On a version tag: builds the sdist and wheel, uploads them to PyPI with trusted publishing, and bumps
+# the Homebrew tap formula. Each needs a one-time setup by the maintainer; see docs/PUBLISHING.md.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: tag matches every version field
+        run: |
+          python - <<'EOF'
+          import json, os, re, tomllib
+          init = open("agent_kakao/__init__.py", encoding="utf-8").read()
+          server = json.load(open("server.json", encoding="utf-8"))
+          versions = {
+              "pyproject.toml": tomllib.load(open("pyproject.toml", "rb"))["project"]["version"],
+              "agent_kakao/__init__.py": re.search(r'__version__ = "([^"]+)"', init).group(1),
+              "server.json version": server["version"],
+              **{f"server.json packages[{i}].version": p["version"] for i, p in enumerate(server["packages"])},
+          }
+          tag = os.environ["GITHUB_REF_NAME"]
+          wrong = {k: v for k, v in versions.items() if f"v{v}" != tag}
+          if wrong:
+              raise SystemExit(f"tag {tag} does not match {wrong}")
+          EOF
+      - run: python -m pip install --upgrade build
+      - run: python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  # Bumps Formula/agent-kakao.rb in seunggabi/homebrew-tap. Independent of publish, so a PyPI failure does not block it.
+  homebrew-tap:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: decide whether to bump
+        id: bump
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::notice title=Homebrew tap not bumped::HOMEBREW_TAP_TOKEN is not set; add it with gh secret set HOMEBREW_TAP_TOKEN -R seunggabi/agent-kakao (see docs/PUBLISHING.md)"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          elif [ "${TAG#*-}" != "$TAG" ]; then
+            echo "::notice title=Homebrew tap not bumped::$TAG is a pre-release tag"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.bump.outputs.go == 'true'
+        with:
+          repository: seunggabi/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+      - name: update url and sha256
+        if: steps.bump.outputs.go == 'true'
+        shell: bash
+        run: |
+          formula=homebrew-tap/Formula/agent-kakao.rb
+          url="https://github.com/seunggabi/agent-kakao/archive/refs/tags/$TAG.tar.gz"
+          sha256=$(curl -fsSL "$url" | shasum -a 256 | awk '{print $1}')
+          sed -i "s|^  url \".*\"|  url \"$url\"|; s|^  sha256 \".*\"|  sha256 \"$sha256\"|" "$formula"
+          cat "$formula"
+          grep -qF "  url \"$url\"" "$formula" || { echo "::error::url was not updated in $formula"; exit 1; }
+          grep -qE "^  sha256 \"$sha256\"$" "$formula" && [ "${#sha256}" = 64 ] \
+            || { echo "::error::sha256 was not updated in $formula"; exit 1; }
+      - name: commit and push
+        if: steps.bump.outputs.go == 'true'
+        working-directory: homebrew-tap
+        run: |
+          if git diff --quiet; then
+            echo "::notice::Formula/agent-kakao.rb already points at $TAG"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/agent-kakao.rb
+          git commit -m "chore: bump agent-kakao to $TAG"
+          git push
