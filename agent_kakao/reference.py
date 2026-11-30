@@ -7,13 +7,13 @@ import argparse
 from . import cli
 
 CATEGORIES = [
-    ("Read and understand", ["status", "rooms", "read", "history", "full", "recent", "missed", "unread", "search", "digest",
-                             "todos", "stats", "export", "style", "screenshot", "photo", "files", "open-windows"]),
+    ("Read and understand", ["status", "rooms", "folders", "members", "read", "history", "full", "recent", "missed", "unread", "search", "digest",
+                             "todos", "stats", "export", "style", "screenshot", "photo", "ocr", "files", "open-windows"]),
     ("Send and change", ["send", "send-result", "send-file", "ask", "wait", "edit", "unsend", "schedule", "queue", "cancel",
                          "flush", "run"]),
     ("Automate", ["watch", "autoreply"]),
     ("Organize rooms", ["room", "leave", "channels", "leave-channels"]),
-    ("Set up and health", ["init", "add", "remove", "allow-any", "doctor", "selftest", "reset", "self-update", "skills", "mcp"]),
+    ("Set up and health", ["init", "add", "remove", "allow-any", "safe-mode", "doctor", "selftest", "reset", "self-update", "skills", "mcp"]),
 ]
 
 

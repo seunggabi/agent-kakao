@@ -16,6 +16,7 @@ This file records structure and roles only. No room names, senders or message te
 | Chat window: messages, input box, send, edit, delete | checked on a real room, and through the CLI, below |
 | Opening a room, incoming messages, the chat-list row menu, screenshots | checked on real rooms, below |
 | Attachments (`send-file`), the photo viewer (`photo`), the full-text window (`full`) | built, below |
+| Text recognition (`--ocr`, `ocr`) through Vision | checked on a rendered image, below |
 | Leaving a room, channels, notifications | **not built**: see "Still to inspect" |
 
 Inspecting the app shows real room names and previews, so it needs the account owner's go-ahead.
@@ -112,12 +113,20 @@ Read with the Accessibility API, no clicks. Names below are what AX reports (`AX
   "Chat list row menu, and opening a room".
 - Most main-window buttons (`friends`, `chatrooms`, `more`, `알림`, `설정`, `채팅방 추가`, `검색`) expose **no** AX
   actions. They are custom views that only take mouse clicks. Use the `창` menu items instead where one exists.
-- A second scroll area holds an `AXList`. It is probably the filter chips; unconfirmed.
+- A second scroll area holds an `AXList` titled `채팅방 폴더`: the folder bar (confirmed live on 26.10.0). Its one child
+  is an `AXList` (subrole `AXSectionList`) with one `AXGroup` per folder, whose static text reads `전체 폴더`,
+  `안읽음 폴더`, `<name> 폴더`, and per kakaotalk-ax `<name> 폴더, 새로운 메시지 N개` when the folder has unread
+  messages. A last group holds the `채팅방 폴더 관리` button. The groups expose no actions (`AXUIElementCopyActionNames`
+  fails), but the outer list's `AXSelectedChildren` is settable: setting it to `[group]` switches the folder at once,
+  and the chat-list table reloads in place (same table element). Setting it back restores the previous folder.
+  Selecting the `ChatGPT` folder leaves `AXSelectedChildren` empty: it is not a plain room folder. `backends/maclists.py`
+  waits for the selection and a visible reload (row count and first titles), reads, and always switches back.
+- Live, the 전체 row of your own chat read `<name>`, `어제` with no `나와의 채팅, ` prefix on one account; a row's labels
+  may also include `N명` (member count) and `안읽음 N`.
 - `AXShowMenu` on a cell returns at once when it is called from another process's AX client in the background. One
   early try, with KakaoTalk in front, did not return within 5 s and the app answered nothing for a few seconds:
   a menu that is being tracked on screen blocks. Keep a messaging timeout on every call.
-- On screen the list has filter chips (`전체`, `안읽음 N`, the person's own folders, an add button). Their AX roles
-  are not confirmed yet.
+- On screen the list has folder chips (`전체`, `안읽음 N`, the person's own folders, an add button): the folder bar above.
 
 ### Chat window
 
@@ -126,6 +135,13 @@ Everything below works while KakaoTalk is in the background or on another Space,
 - The window title is the room title. Its close button is the standard `AXCloseButton` (press).
 - Header: buttons described `프로필`, `검색`, `보이스톡`, `페이스톡`, `메뉴` (none has an AX action), a static text with the
   title, and a button whose description is the member count.
+- **Member list** (from kakaotalk-ax; not yet seen live here, no group window was open): in group rooms that button
+  is titled `대화상대 N명` with description `N`. `AXPress` opens an `AXPopover` under the button holding a search field
+  and one table: a row per member, its cell's first static text the name, images described `badge me` (you),
+  `badge openchat king` (방장, 팀장) or `badge openchat staff` (부방장), then an empty spacer row. `AXCancel` on the
+  popover closes it. The press is ignored for about 0.5 s after the list closed, and the button toggles, so look for
+  the popover before each re-press. 1:1 rooms and your own chat have no such button. Reading skips popovers, so an
+  open list never passes for the message table.
 - Messages: `AXScrollArea` → `AXTable` → `AXRow` → `AXCell`. A cell is one of:
   - **date line**: one button whose description is `2026년 6월 19일 금요일`, the format `parse()` already reads
   - **gap**: one button described `지난 대화 보기` with a press action. It marks history that is not loaded
@@ -173,6 +189,46 @@ Everything below works while KakaoTalk is in the background or on another Space,
 with the Screen Recording grant, so the chat window is picked by its frame: the window server's bounds sit one
 pixel inside the frame AX reports. `screencapture -x -o -l <number>` then writes the window as a PNG, also while it
 is covered or on another Space (a 380×640 window gave 760×1280 pixels). `screenshot` is built on this.
+
+### Text recognition (Vision through ctypes)
+
+`--ocr` and `ocr` call `VNRecognizeTextRequest` in process through the Objective-C runtime: `libobjc.A.dylib`'s
+`objc_getClass`, `sel_registerName` and `objc_msgSend`, after loading `Foundation` and `Vision` with `ctypes.CDLL`.
+The code is `agent_kakao/backends/vision.py`; it follows kakaotalk-ax's `vision_ocr`.
+
+- `objc_msgSend` must be cast to an exact prototype for each call (`CFUNCTYPE(restype, id, SEL, args...)`). Calling
+  it as a variadic function passes `BOOL`, `float` and struct values wrongly on arm64.
+- `VNRecognizedText.confidence` comes back as a `float` (`c_float`). `boundingBox` is a 32-byte `CGRect`: on arm64 it
+  comes back in registers through plain `objc_msgSend`; on Intel it needs `objc_msgSend_stret` (written, not run on
+  Intel). The box is normalised with the origin bottom left and is turned into pixels from the top left.
+- Objects are created inside `objc_autoreleasePoolPush`/`Pop` and autoreleased, so nothing leaks per call.
+- Settings: accurate level, languages `ko-KR` then `en-US`, language correction off (it changes names and slang).
+- `supportedRecognitionLanguagesAndReturnError:` exists from macOS 12 only. An unknown selector raises an Objective-C
+  exception that ctypes cannot catch (the process aborts), so `respondsToSelector:` is asked first and its absence
+  is `ocr_unavailable`. Every other selector used is macOS 10.15 or older, like the class itself.
+  `supportedRecognitionLanguagesAndReturnError:` is checked first; a missing language is `ocr_unavailable`.
+- The image is never handed to Vision as a file. The size is read first, from the PNG, JPEG or GIF header or from
+  ImageIO's `CGImageSourceCopyPropertiesAtIndex` (no pixels decoded), and checked against 16384 px a side and 40 M
+  pixels; an unknown size is `image_unreadable`. ImageIO's size is authoritative: a PNG, JPEG or GIF header that
+  disagrees with it is refused. ImageIO then decodes with `CGImageSourceCreateThumbnailAtIndex`
+  (`ThumbnailMaxPixelSize` set to the checked longer side, EXIF orientation applied), the decoded width and
+  height must match the checked size, and Vision gets that `CGImage` through
+  `initWithCGImage:options:`. JPEG and HEIC made from the fixture with `sips` read the same three lines.
+- Checked on macOS 27.2 (arm64): a 900×300 PNG rendered with the system font, three lines (two Korean, one English),
+  read exactly with confidence 1.0 and correct boxes; about 0.2 s per call once Vision is warm, one observation of about
+  20 s for the first call of the session while the model loaded. `tests/ocr_check.py` repeats this on CI with
+  `tests/fixtures/ocr_ko.png`.
+- The fallback considered was `osascript -l JavaScript` with the ObjC bridge. It was not needed: the ctypes path
+  worked first time, runs in process and needs no script string.
+
+kmsg's background-safe reading (read only an already-open window; never launch, activate, search, open or close)
+and its cached AX paths were compared and not ported. macOS reads here are already Accessibility-only and never
+activate KakaoTalk; the commands that must take the front (`send-file`, `full`, `photo`) give it back to the
+previous app (`_give_front`). A read-only mode that refuses to open a closed room, and an AX path cache, would both
+live in `macos.py` room lookup and are left for a separate change.
+
+OCR does not touch KakaoTalk: `screenshot --ocr` still captures by window number without activating anything, and
+`photo --ocr` recognizes the capture after the viewer is closed and the front given back.
 
 ### Attachments
 

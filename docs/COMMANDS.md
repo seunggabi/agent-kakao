@@ -9,7 +9,9 @@ Every command prints one JSON envelope. **MCP** shows the tool name when the com
 | Command | MCP | What it does |
 |---|---|---|
 | `status` | `kakao_status` | platform, config path, send switch, open chat windows |
-| `rooms` | `kakao_rooms` | allowlisted rooms and whether their windows are open |
+| `rooms` | `kakao_rooms` | allowlisted rooms and whether their windows are open; --folder: a chat-list folder's rooms (macOS) |
+| `folders` | `kakao_folders` | chat-list folders with unread counts and which one shows (macOS; no folder is switched) |
+| `members` | `kakao_members` | a group room's members: name, isSelf, role (owner/staff), from its 대화상대 list (macOS) |
 | `read` | `kakao_read` | read a room and save new messages to its log |
 | `history` | `kakao_history` | scroll up to load the whole history into the log |
 | `full` | `kakao_full` | full text of the room's last message when KakaoTalk cut it at ~500 characters (전체보기) |
@@ -24,6 +26,7 @@ Every command prints one JSON envelope. **MCP** shows the tool name when the com
 | `style` | `kakao_style` | how you write in a room (length, endings, laughs, emoji, examples) from your own messages |
 | `screenshot` | `kakao_screenshot` | save a PNG of the room's chat window (photos, emoticons) and print its path |
 | `photo` | `kakao_photo` | save the room's newest photo as a PNG through KakaoTalk's photo viewer and print its path |
+| `ocr` | `kakao_ocr` | text recognized in a saved screenshot or photo (Korean and English), line by line |
 | `files` | `kakao_files` | list files KakaoTalk saved to its download folder (needs files: true in config) |
 | `open-windows` | CLI only | titles of chat windows open right now |
 
@@ -36,8 +39,24 @@ agent-kakao status
 ### rooms
 
 ```text
-agent-kakao rooms
+agent-kakao rooms [--folder FOLDER]
 ```
+
+- `--folder`: a chat-list folder by name, e.g. 안읽음 (see folders); macOS only
+
+### folders
+
+```text
+agent-kakao folders
+```
+
+### members
+
+```text
+agent-kakao members <alias>
+```
+
+- `alias`: room alias from the allowlist, or an exact chat title when read_any is on
 
 ### read
 
@@ -87,10 +106,11 @@ agent-kakao missed [--room ROOM] [--peek] [--all]
 ### unread
 
 ```text
-agent-kakao unread [-n N]
+agent-kakao unread [-n N] [--folder FOLDER]
 ```
 
-- `-n`: how many rows to check (default 8, at most 15)
+- `-n`: how many rows to check (default 8, at most 15; with --folder: rooms to return, at most 300)
+- `--folder`: a chat-list folder by name, e.g. 안읽음 (see folders); macOS only
 
 ### search
 
@@ -151,18 +171,28 @@ agent-kakao style <alias>
 ### screenshot
 
 ```text
-agent-kakao screenshot <alias>
+agent-kakao screenshot <alias> [--ocr]
 ```
 
 - `alias`: room alias from the allowlist, or an exact chat title when read_any is on
+- `--ocr`: also recognize the text in the saved image (Korean and English)
 
 ### photo
 
 ```text
-agent-kakao photo <alias>
+agent-kakao photo <alias> [--ocr]
 ```
 
 - `alias`: room alias from the allowlist, or an exact chat title when read_any is on
+- `--ocr`: also recognize the text in the saved image (Korean and English)
+
+### ocr
+
+```text
+agent-kakao ocr <path>
+```
+
+- `path`: image path from screenshot, photo or files
 
 ### files
 
@@ -311,14 +341,19 @@ agent-kakao run [--interval INTERVAL] [--once]
 ### watch
 
 ```text
-agent-kakao watch [--rooms ROOMS] [--keywords KEYWORDS] [--interval INTERVAL] [--duration DURATION] [--hook HOOK]
+agent-kakao watch [--rooms ROOMS] [--keywords KEYWORDS] [--interval INTERVAL] [--duration DURATION] [--since-last] [--cursor CURSOR] [--hook HOOK] [--ndjson] [--webhook WEBHOOK] [--webhook-secret WEBHOOK_SECRET]
 ```
 
 - `--rooms`: comma-separated aliases or titles; default: open allowlisted rooms
 - `--keywords`: comma-separated words; default: the config's keywords, else every message
 - `--interval`: seconds between polls (default 15, at least 5)
 - `--duration`: seconds to watch (CLI default: until stopped; MCP default 60)
+- `--since-last`: start where the last --since-last watch of each room stopped, so a restart reports what came in meanwhile once (default: from now on)
+- `--cursor`: name of the --since-last cursor (implies it), one per consumer, so two feeds on a room (e.g. other keywords) never skip each other's messages
 - `--hook`: command to run per event; it gets the event JSON on stdin
+- `--ndjson`: stdout gets only events, one flat JSON object per line; diagnostics and the final envelope go to stderr
+- `--webhook`: POST each event as JSON to this URL (https, or http to localhost/127.0.0.1 only); with --since-last the cursor moves only past delivered events
+- `--webhook-secret`: sign each POST with HMAC-SHA256 (X-Agent-Kakao-Signature); env AGENT_KAKAO_WEBHOOK_SECRET keeps it out of the process list
 
 ### autoreply
 
@@ -393,6 +428,7 @@ agent-kakao leave-channels [--only ONLY] [--keep KEEP] [--max MAX] [--older-than
 | `add` | CLI only | allow a room (exact window title); only the user should do this |
 | `remove` | CLI only | remove a room from the allowlist |
 | `allow-any` | CLI only | let any room be used by its exact title (read only unless --send) |
+| `safe-mode` | `kakao_safe_mode` | refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest (on, off or status) |
 | `doctor` | `kakao_doctor` | health checks safe to paste in a bug report (no room titles or paths) |
 | `selftest` | CLI only | send, read, edit and delete one test message in your own chat to check this KakaoTalk version |
 | `reset` | CLI only | allow sending again after unconfirmed sends stopped it (check KakaoTalk first) |
@@ -428,6 +464,14 @@ agent-kakao allow-any [--send] [--off]
 
 - `--send`: also allow sending to any room (still needs send_enabled)
 - `--off`: back to allowlisted rooms only
+
+### safe-mode
+
+```text
+agent-kakao safe-mode <action>
+```
+
+- `action`: on, off (CLI only) or status
 
 ### doctor
 

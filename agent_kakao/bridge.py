@@ -9,6 +9,7 @@ from .errors import KakaoError
 from .messages import URL_RE, new_since, overview, parse, same_text, search_messages, truncated, when
 from . import backends
 from .backends import approve_dialog
+from .backends import ocr as ocr_mod
 
 
 HOME = pathlib.Path(os.environ.get("AGENT_KAKAO_HOME") or pathlib.Path.home() / ".agent-kakao")
@@ -34,6 +35,10 @@ DEFAULTS = {
     "max_unconfirmed": 2,
 }
 TESTED_KAKAO = ("26.10.0",)  # KakaoTalk versions this release was tried against
+
+# Refused while the config's "safe_mode" is on: they change or remove what is already in a chat, leave rooms,
+# send files, or send later without anyone watching. selftest edits and unsends its own message.
+SAFE_MODE_BLOCKS = ("edit", "unsend", "send-file", "schedule", "autoreply", "leave", "leave-channels", "selftest")
 
 UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
@@ -62,6 +67,7 @@ def kind_of(path):
 
 
 class Bridge:
+    deferred_ocr = None  # a list while the CLI holds the UI lock: OCR of captures then runs after it is released
     def __init__(self, win=None, approve=approve_dialog, data=DATA, config=CONFIG, now=time.time, sleep=time.sleep):
         self._win, self.approve, self.data, self.config_path = win, approve, pathlib.Path(data), pathlib.Path(config)
         self.now, self.sleep = now, sleep
@@ -128,6 +134,12 @@ class Bridge:
             return {"send_enabled": False, "rooms": {}}
         return json.loads(self.config_path.read_text("utf-8"))
 
+    def _safe(self, action):
+        """Refuse a higher-risk action while safe mode is on. Only a person at a terminal turns it off."""
+        if self.config().get("safe_mode"):
+            raise KakaoError("safe_mode", f"{action} is refused in safe mode. A person can turn it off in a terminal "
+                             "with `agent-kakao safe-mode off`")
+
     def var(self, room, key):
         for source in (room, self.config().get("defaults", {}), DEFAULTS):
             if key in source:
@@ -187,7 +199,8 @@ class Bridge:
 
     def sync(self, alias):
         """Read the room and append unseen messages to its log. Return only the unseen ones."""
-        current = parse(self.win.read_raw(self.hwnd(self.room(alias))))
+        room = self.room(alias)  # the allowlist first, before the backend even starts
+        current = parse(self.win.read_raw(self.hwnd(room)))
         self.current = current
         saved = self.saved(alias)
         fresh = new_since(saved, current)
@@ -237,10 +250,12 @@ class Bridge:
         if window is not None and any(t == key and now - at < window for at, t in recent):
             raise KakaoError("duplicate_send", f"the same thing went to this room less than {window}s ago")
         state["sends"] = [t for t in state["sends"] if now - t < 60]
-        if len(state["sends"]) >= self.var(room, "max_per_minute"):
+        per_minute = self.var(room, "max_per_minute")
+        if per_minute is not None and len(state["sends"]) >= per_minute:
             raise KakaoError("rate_limited", "per-minute send limit")
         room_state = state["rooms"].get(alias, {})
-        if now - room_state.get("last_sent", 0) < self.var(room, "min_interval_s"):
+        gap = self.var(room, "min_interval_s")
+        if gap is not None and now - room_state.get("last_sent", 0) < gap:
             raise KakaoError("rate_limited", "minimum interval between sends")
         max_sends = self.var(room, "max_sends")
         if max_sends is not None and room_state.get("count", 0) >= max_sends:
@@ -317,7 +332,7 @@ class Bridge:
         if signature := self.var(room, "signature"):
             text = f"{text}\n{signature}"  # marks messages the tool sent, when the room asks for it
         limit = self.var(room, "max_chars")
-        if len(text) > limit:
+        if limit is not None and len(text) > limit:
             raise KakaoError("too_long", f"{len(text)} characters, limit {limit}. Shorten it; do not split it")
         state, now = self._gates(alias, room, text)
         if dry_run:
@@ -423,12 +438,13 @@ class Bridge:
         self._save_state(state)
 
     def edit(self, alias, text):
+        self._safe("edit")
         room = self.room(alias)
         text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not text:
             raise KakaoError("empty_text")
         limit = self.var(room, "max_chars")
-        if len(text) > limit:
+        if limit is not None and len(text) > limit:
             raise KakaoError("too_long", f"{len(text)} characters, limit {limit}")
         last = self._last_own(alias, room)
         if same_text(last["text"], text) and not truncated(last["text"]):
@@ -456,6 +472,7 @@ class Bridge:
         return {"edited": "unknown", "verified": False, "note": "could not confirm the edit. Do not retry; check the window"}
 
     def unsend(self, alias, everyone=False):
+        self._safe("unsend")
         room = self.room(alias)
         last = self._last_own(alias, room)
         if self.var(room, "approve"):
@@ -611,6 +628,15 @@ class Bridge:
         from . import logs
         return {"rooms": {name: logs.stats(messages, when) for name, messages in self._logs(alias)}}
 
+    def style(self, alias):
+        """How I write in a room, from my own messages in its saved log. No KakaoTalk access."""
+        from . import logs
+        _, messages = next(self._logs(alias))
+        me = self._me(alias)
+        if not me:
+            raise KakaoError("not_own_message", "send one message to this room with agent-kakao first, so it knows your name")
+        return logs.style(messages, me)
+
     def export(self, alias, start=None, end=None, fmt="md"):
         """Write a room's saved log for a date range (YYYY-MM-DD) to a Markdown or JSONL file."""
         import datetime
@@ -652,48 +678,89 @@ class Bridge:
         return {"untrusted": True, "since": since.isoformat(timespec="minutes") if since else None,
                 "rooms": rooms, "errors": errors}
 
-    def watch(self, aliases=None, keywords=(), interval=15, duration=None, on_event=None):
+    def watch(self, aliases=None, keywords=(), interval=15, duration=None, on_event=None, since_last=False,
+              on_error=None, cursor=None, checkpoint=None):
         """Poll rooms and report new messages from others, optionally only those with a keyword.
 
-        The first look at each room is the baseline, so messages already there never fire. Each poll goes through
-        the clipboard, so the interval stays at 5 seconds or more. Returns the events; on_event sees each one as it
-        happens (the CLI prints it and runs the hook).
+        The first look at each room is the baseline, so messages already there never fire. With since_last, the
+        baseline is where the last since_last watch with the same cursor name stopped (one file per cursor and room
+        in the data folder; other watches never move it), so a restart reports what came in meanwhile, once. Each
+        poll goes through the clipboard, so the interval stays at 5 seconds or more. Returns the events; on_event
+        sees each one as it happens (the CLI prints it and runs the hook), and on_error each room that could not be
+        read. checkpoint(alias, save) decides when the cursor moves (a webhook calls save once delivered); without
+        it the cursor moves right after on_event returns.
         """
+        from . import stream
         interval = max(5, interval)
         keys = [k.casefold() for k in keywords if k]
         rooms = self._aliases(aliases)
         if not rooms:
             raise KakaoError("no_rooms", "no open allowlisted room to watch; open one or name rooms")
+        since_last = since_last or bool(cursor)
+        folder = self.data / "watch_cursor" / (UNSAFE_NAME.sub("_", cursor or "default").strip(" .") or "default")
+
+        def cursor_path(alias):
+            return folder / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".json")
         seen, events, errors = {}, [], {}
-        for alias in rooms:
+
+        def emit(event):
+            events.append(event)
+            if on_event:
+                on_event(event)
+
+        def report(alias, code):
+            errors[alias] = code
+            if on_error:
+                on_error({"type": "error", "room": alias, "code": code})
+
+        def remember(alias, current):
+            if not since_last:  # only a --since-last feed moves its cursor, so other watches never skip its messages
+                return
+
+            def save():
+                stream.save_cursor(cursor_path(alias), current)
+            if checkpoint:
+                checkpoint(alias, save)
+                return
+            try:
+                save()
+            except OSError:
+                report(alias, "cursor_write_failed")
+
+        def poll(alias):
             try:
                 with self.lock():  # per poll, so a long watch does not block sends
                     self.sync(alias)
-                seen[alias] = list(self.current)
             except KakaoError as e:
-                errors[alias] = e.code
+                report(alias, e.code)
+                return
+            current = list(self.current)
+            before = seen[alias] if alias in seen else stream.load_cursor(cursor_path(alias)) if since_last else None
+            seen[alias] = current
+            if before is None:  # first look without a cursor: the baseline
+                remember(alias, current)
+                return
+            fresh = new_since(before, current)
+            if before and current and len(fresh) == len(current):  # no anchor: more came in than the window holds
+                emit({"room": alias, "gap": True, "untrusted": True})
+            me = self._me(alias)
+            for m in fresh:
+                if m["sender"] == me:
+                    continue
+                matched = [k for k in keywords if k and k.casefold() in m["text"].casefold()]
+                if keys and not matched:
+                    continue
+                emit({"room": alias, "message": m, "keywords": matched, "untrusted": True})
+            if fresh or before != current:
+                remember(alias, current)  # after the events went out
+
+        for alias in rooms:
+            poll(alias)
         deadline = self.now() + duration if duration else None
         while deadline is None or self.now() < deadline:
             self.sleep(interval)
             for alias in list(seen):
-                try:
-                    with self.lock():
-                        self.sync(alias)
-                except KakaoError as e:
-                    errors[alias] = e.code
-                    continue
-                fresh, seen[alias] = new_since(seen[alias], self.current), list(self.current)
-                me = self._me(alias)
-                for m in fresh:
-                    if m["sender"] == me:
-                        continue
-                    matched = [k for k in keywords if k and k.casefold() in m["text"].casefold()]
-                    if keys and not matched:
-                        continue
-                    event = {"room": alias, "message": m, "keywords": matched, "untrusted": True}
-                    events.append(event)
-                    if on_event:
-                        on_event(event)
+                poll(alias)
         return {"untrusted": True, "rooms": list(seen), "events": events, "errors": errors}
 
     def full(self, alias):
@@ -714,10 +781,12 @@ class Bridge:
             raise KakaoError("bubble_mismatch", "the viewer showed another message; the cut text is in message")
         return {"untrusted": True, "message": {**last, "text": text}, "full": True, "chars": len(text)}
 
-    def screenshot(self, alias):
+    def screenshot(self, alias, ocr=False):
         """Save a PNG of the room's chat window for an agent to look at (photos, emoticons, layout).
-        The file holds private chat content; it stays in the data folder."""
+        The file holds private chat content; it stays in the data folder. ocr adds the text recognized in it."""
         from . import ui
+        if ocr:
+            ocr_mod.available()
         room = self.room(alias)
         hwnd = self.hwnd(room)
         capture = getattr(self.win, "window_capture", None) or ui.window_capture  # a backend may capture itself
@@ -727,10 +796,47 @@ class Bridge:
         path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
         # A backend hands back raw BGRA pixels (Windows) or a finished PNG (macOS).
         path.write_bytes(px if bytes(px[:8]) == b"\x89PNG\r\n\x1a\n" else ui.png_bytes(width, height, px))
-        return {"path": str(path), "width": width, "height": height, "untrusted": True}
+        return self._with_ocr({"path": str(path), "width": width, "height": height, "untrusted": True}, path, ocr)
+
+    def _with_ocr(self, out, path, ocr):
+        """Add the recognized text to a saved PNG's result, or, while deferred_ocr is a list (the CLI holds the UI
+        lock), queue it so the CLI runs it after the lock is released: recognition never needs KakaoTalk."""
+        if not ocr:
+            return out
+        if self.deferred_ocr is not None:
+            self.deferred_ocr.append((out, path))
+            return out
+        return self.add_ocr(out, path)
+
+    @staticmethod
+    def add_ocr(out, path):
+        """Put the recognized text in out["ocr"]. The PNG is kept when recognition fails: the failure goes in
+        out["ocr_error"] instead of failing the command that captured it."""
+        try:
+            out["ocr"] = ocr_mod.recognize(path)
+        except KakaoError as e:
+            out["ocr_error"] = {"code": e.code, "message": str(e).split(": ", 1)[-1], "retry": "no"}
+        return out
+
+    def ocr(self, path):
+        """Text recognized in an image agent-kakao saved (screens, photos) or, with files: true, one KakaoTalk saved
+        to its download folder. Other paths are refused, so an agent cannot read arbitrary files through it."""
+        ocr_mod.available()
+        path = pathlib.Path(path).expanduser().resolve()
+        cfg = self.config()
+        allowed = [self.data.resolve()]
+        if cfg.get("files"):
+            allowed.append(pathlib.Path(cfg.get("download_dir") or documents_dir() / "카카오톡 받은 파일").resolve())
+        if not any(path.is_relative_to(folder) for folder in allowed):
+            raise KakaoError("path_not_allowed", "only images in agent-kakao's data folder, or KakaoTalk's download "
+                             "folder with files: true")
+        if kind_of(path) != "image":
+            raise KakaoError("not_an_image", path.name)
+        return {"path": str(path), **ocr_mod.recognize(path)}
 
     def send_file(self, alias, path):
         """Send one file or image to a room that allows sending, under the same gates and limits as text."""
+        self._safe("send-file")
         path = pathlib.Path(path).expanduser().resolve()
         if not path.is_file():
             raise KakaoError("file_not_found", str(path))
@@ -783,6 +889,7 @@ class Bridge:
     def schedule(self, alias, text, at):
         """Send text at a local time (YYYY-MM-DDTHH:MM). Checked now against the room's switches, sent by `run`."""
         import datetime
+        self._safe("schedule")
         try:
             due = datetime.datetime.fromisoformat(at)
         except ValueError:
@@ -798,8 +905,9 @@ class Bridge:
             raise KakaoError("empty_text")
         signature = self.var(room, "signature")
         size = len(text.strip()) + (len(signature) + 1 if signature else 0)
-        if size > self.var(room, "max_chars"):
-            raise KakaoError("too_long", f"{size} characters with the signature, limit {self.var(room, 'max_chars')}")
+        limit = self.var(room, "max_chars")
+        if limit is not None and size > limit:
+            raise KakaoError("too_long", f"{size} characters with the signature, limit {limit}")
         return self._enqueue(alias, text.strip(), due.isoformat(timespec="minutes"))
 
     def queue(self):
@@ -819,14 +927,16 @@ class Bridge:
         """Send queued and due scheduled messages, oldest first, while the PC is unlocked. Items are taken out of the
         queue one at a time under the lock, so two runners never send the same item; every outcome is reported."""
         import datetime
-        results = []
+        results, held = [], set()
         while True:
             with self.lock():
                 if self.win.locked():
                     break
                 state = self.state()
                 now = datetime.datetime.now()
-                due = sorted((q for q in state.get("queue", []) if not q["at"] or datetime.datetime.fromisoformat(q["at"]) <= now),
+                paused = self.config().get("safe_mode")  # scheduled items wait in the queue while safe mode is on
+                due = sorted((q for q in state.get("queue", []) if q["room"] not in held
+                              and (not q["at"] or not paused and datetime.datetime.fromisoformat(q["at"]) <= now)),
                              key=lambda q: q["at"] or "")
                 if not due:
                     break
@@ -837,6 +947,14 @@ class Bridge:
                     out = self.send(item["room"], item["text"], queue=False)
                 except KakaoError as e:
                     out = {"error": e.code}
+                    if e.code in ("rate_limited", "awaiting_reply"):  # a wait, not a refusal: keep it for the next pass
+                        state = self.state()
+                        state.setdefault("queue", []).insert(0, item)
+                        self._save_state(state)
+                        # The whole room waits for the rest of this pass, so its messages keep their order;
+                        # other rooms go on. `run` tries again on its next pass.
+                        held.add(item["room"])
+                        out = {"held": e.code}  # top-level "waiting" stays the count still queued
                 except Exception as e:  # noqa: BLE001 - one bad item must not hide the others
                     out = {"error": "internal", "message": f"{type(e).__name__}: {e}"}
             result = {"id": item["id"], "room": item["room"], **out}
@@ -864,6 +982,7 @@ class Bridge:
         A rule: {"room": alias, "keywords": [...], "mention": bool, "every_s": 60, "approve": true}.
         Mention matches @name for the names in the config's mention_names or my name in that room.
         """
+        self._safe("autoreply")
         rooms = [r["room"] for r in rules]
         names = self.config().get("mention_names", [])
         last_reply = {}
@@ -874,6 +993,8 @@ class Bridge:
                 raise KakaoError("invalid_args", "give keywords or mention (or all) for each room")
 
         def handle(event):
+            if event.get("gap"):
+                return  # never answer a guess at what was missed
             rule = next(r for r in rules if r["room"] == event["room"])
             text = event["message"]["text"]
             signature = self.var(self.room(event["room"]), "signature")
@@ -887,6 +1008,9 @@ class Bridge:
             if self.now() - last_reply.get(event["room"], 0) < rule.get("every_s", 60):
                 replies.append({"room": event["room"], "skipped": "too_soon"})
                 return
+            if self.config().get("safe_mode"):  # turned on while the loop runs: stop replying
+                replies.append({"room": event["room"], "skipped": "safe_mode"})
+                return
             reply = (ask_reply(event) or "").strip()
             if not reply:
                 replies.append({"room": event["room"], "skipped": "no_reply"})
@@ -894,6 +1018,9 @@ class Bridge:
             room = self.room(event["room"])
             if rule.get("approve", True) and not self.approve(room["title"], f"[auto-reply] {text[:200]}\n->\n{reply}"):
                 replies.append({"room": event["room"], "skipped": "not_approved"})
+                return
+            if self.config().get("safe_mode"):  # checked again: approval and the hook take time
+                replies.append({"room": event["room"], "skipped": "safe_mode"})
                 return
             try:
                 with self.lock():
@@ -905,10 +1032,10 @@ class Bridge:
             result = {"room": event["room"], "to": text[:200], "reply": reply, **out}
             replies.append(result)
             if on_event:
-                on_event({"event": "auto_reply", **result})
+                on_event({"event": "auto_reply", "untrusted": True, **result})  # "to" quotes someone else
 
         self.watch(rooms, (), interval, duration, handle)
-        return {"replies": replies}
+        return {"untrusted": True, "replies": replies}
 
     def _experimental(self, name):
         if not self.config().get("experimental"):
@@ -937,6 +1064,44 @@ class Bridge:
             r["readable"] = any_title or r["title"] in allowed
         return {**out, "note": "nothing was opened or marked read; channel rooms are counted, not named"}
 
+    def _mark_rooms(self, rooms):
+        """Add each chat-list row's allowlist alias (or None) and whether read/missed may open it."""
+        cfg = self.config()
+        aliases = {r["title"]: a for a, r in cfg.get("rooms", {}).items()}
+        any_title = bool(cfg.get("read_any") or cfg.get("send_any"))
+        for r in rooms:
+            r["alias"] = aliases.get(r["title"])
+            r["readable"] = any_title or r["alias"] is not None
+        return rooms
+
+    def folder_rooms(self, folder, limit=200, unread_only=False):
+        """The chat-list rows of one KakaoTalk folder (e.g. 안읽음), without opening any room. The backend switches to
+        the folder and back; folderRestored says whether the previous folder is showing again."""
+        if not folder or not folder.strip():
+            raise KakaoError("invalid_args", "folder is empty")
+        out = self.win.folder_rooms(folder.strip(), max(1, min(limit, 300)), unread_only)
+        self._mark_rooms(out["rooms"])
+        return {"untrusted": True, **out, "note": "nothing was opened or marked read; on macOS channel rooms cannot "
+                "be told apart and are listed like any room, as in unread"}
+
+    def folders(self):
+        """KakaoTalk's chat-list folders, their unread counts and which one is showing. Switches no folder."""
+        return {"untrusted": True, **self.win.room_folders()}
+
+    def members(self, alias):
+        """A group room's members from its 대화상대 list: name, isSelf, role (owner, staff or None)."""
+        room = self.room(alias)
+        if not getattr(type(self.win), "member_list_supported", True):  # before hwnd(): auto_open would mark it read
+            raise KakaoError("member_list_unsupported", "the member list is read on macOS only for now")
+        was_open = room["title"] in self.win.chat_windows()
+        hwnd = self.hwnd(room)
+        try:
+            out = self.win.member_list(hwnd)
+        finally:
+            if not was_open:
+                self.win.close_window(hwnd)
+        return {"untrusted": True, "room": alias, **out}
+
     def channels(self, limit=5):
         """Channel (business) rooms at the top of the 채널 filter, with how much of each looks like advertising."""
         self._experimental("channels")
@@ -948,6 +1113,7 @@ class Bridge:
 
     def leave_channel(self, title, yes=False, full_backup=False):
         """Leave a channel (business) room by its exact title. Asks a person first unless yes (CLI only)."""
+        self._safe("leave")
         self._experimental("leave --channel")
         if not self.config().get("send_enabled"):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
@@ -976,6 +1142,7 @@ class Bridge:
         """Leave many channel rooms in one pass (CLI only, experimental). No dialogs: the caller already chose.
         older_than (days) leaves only rooms whose newest message is older than that, oldest first."""
         import datetime
+        self._safe("leave-channels")
         self._experimental("leave-channels")
         if not self.config().get("send_enabled"):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
@@ -987,6 +1154,7 @@ class Bridge:
 
     def leave(self, alias, yes=False, full_backup=False):
         """Click leave for a room. Always asks a person first; KakaoTalk then asks them to confirm."""
+        self._safe("leave")
         room = self.room(alias)
         if not self.config().get("send_enabled") or not self.var(room, "send"):
             raise KakaoError("send_disabled", "leaving needs the room's send switch, like sending")
@@ -997,10 +1165,13 @@ class Bridge:
             return yes or self.approve(room["title"], f"[leave {kind} room] 이 채팅방에서 나갑니다. 되돌릴 수 없습니다.")
         return self.win.list_action(room["title"], "leave", confirm, auto=yes)
 
-    def photo(self, alias):
+    def photo(self, alias, ocr=False):
         """Save the newest photo in a room as a PNG: double-click it and capture KakaoTalk's photo viewer, then close
-        the viewer. The last message must be a photo; the click lands on the lowest block in the chat."""
+        the viewer. The last message must be a photo; the click lands on the lowest block in the chat. ocr adds the
+        text recognized in the capture."""
         from . import ui
+        if ocr:
+            ocr_mod.available()
         room = self.room(alias)
         self.sync(alias)
         if not self.current or not re.match(r"^사진( \d+장)?$", self.current[-1]["text"]):
@@ -1011,13 +1182,15 @@ class Bridge:
         path = folder / f"{self._log(alias).stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"
         # A backend hands back raw BGRA pixels (Windows) or a finished PNG (macOS).
         path.write_bytes(vpx if bytes(vpx[:8]) == b"\x89PNG\r\n\x1a\n" else ui.png_bytes(vw, vh, vpx))
-        return {"path": str(path), "width": vw, "height": vh, "message": self.current[-1],
-                "untrusted": True, "note": "the viewer window, photo included; open the PNG to look at it"}
+        return self._with_ocr({"path": str(path), "width": vw, "height": vh, "message": self.current[-1],
+                               "untrusted": True, "note": "the viewer window, photo included; open the PNG to look at it"},
+                              path, ocr)
 
     def selftest(self, alias):
         """Send, read, edit and delete one message in the given room (use your own chat) to check that this KakaoTalk
         version still works with agent-kakao. Records the result; status warns when KakaoTalk changes."""
         import datetime
+        self._safe("selftest")  # it edits and unsends; refused before its test message goes out
         room = self.room(alias)
         version = self.win.kakao_version()
         stamp = datetime.datetime.now().strftime("%H%M%S")
@@ -1052,7 +1225,9 @@ class Bridge:
 
     def write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+        tmp = self.config_path.with_name(f"{self.config_path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+        os.replace(tmp, self.config_path)  # a reader never sees a half-written file
 
     def files(self, limit=20, kind=None):
         """List what KakaoTalk saved to its download folder, newest first. Off unless config sets files: true,
@@ -1082,6 +1257,19 @@ class Bridge:
         cfg["read_any"], cfg["send_any"] = bool(read or send), bool(send)
         self.write_config(cfg)
         return {"read_any": cfg["read_any"], "send_any": cfg["send_any"], "send_enabled": bool(cfg.get("send_enabled"))}
+
+    def safe_mode(self, action="status", cli=False):
+        """on, off or status. Turning it off is for a person at the CLI: an agent may narrow its scope, never widen it."""
+        cfg = self.config()
+        if action == "off" and not cli:
+            raise KakaoError("safe_mode", "an agent cannot turn safe mode off. A person can, in a terminal: "
+                             "`agent-kakao safe-mode off`")
+        if action in ("on", "off"):
+            cfg["safe_mode"] = action == "on"
+            self.write_config(cfg)
+        elif action != "status":
+            raise KakaoError("invalid_args", "action is on, off or status")
+        return {"safe_mode": bool(cfg.get("safe_mode")), "refuses": list(SAFE_MODE_BLOCKS)}
 
     def remove_room(self, alias):
         cfg = self.config()
