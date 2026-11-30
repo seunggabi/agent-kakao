@@ -1,0 +1,2288 @@
+"""Manual real-device regression suite for agent-kakao on macOS. NOT run in CI.
+
+It drives the installed CLI (and its MCP server over stdio) against the real KakaoTalk app, sending only to your own
+chat (나와의 채팅) and, when one is configured and has agreed, to one 1:1 room of a human tester. See docs/LIVE_TESTS.md.
+
+    AGENT_KAKAO_LIVE=1 python3 tests/live/live_check.py --cli PATH --self-title "<your own chat's window title>"
+    python3 tests/live/live_check.py --self-check     # static checks only: starts no CLI, touches nothing
+
+Safety rules this file keeps:
+- Refuses to run without AGENT_KAKAO_LIVE=1, and only on macOS.
+- A scratch AGENT_KAKAO_HOME (a new temp dir, or --home with the suite's marker file); never ~/.agent-kakao.
+- Commands run one after another. Before the first step and after every step the composer of each target room is
+  probed with `send --dry-run`; an edit in progress or a draft stops the run.
+- --no-send refuses every command that sends or changes a chat, in the runner itself, not only by step selection.
+- Messages to the tester always start with PREFIX, at most TESTER_MAX_SENDS per run, and only once the room was
+  validated as a plain 1:1 room; --tester itself is the permission.
+- Cleanup always runs: watch/autoreply processes stopped, queued items cancelled, safe mode off, the suite's last own
+  message unsent, mute restored, the tester removed from the scratch allowlist, composer probed. Leftovers are reported.
+- The JSON report holds no message text but the suite's own strings; room titles are redacted.
+"""
+import argparse
+import contextlib
+import datetime
+import difflib
+import hashlib
+import hmac
+import http.server
+import io
+import json
+import os
+import pathlib
+import re
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+import zlib
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+FIXTURE = ROOT / "tests" / "fixtures" / "ocr_ko.png"
+FIXTURE_LINES = ["안녕하세요 반갑습니다", "오늘 회의는 3시입니다", "Hello OCR test 2026"]  # as in tests/ocr_check.py
+PREFIX = "[agent-kakao test] "
+MARKER = ".agent-kakao-live-suite"
+# The scratch config's send limits for your own chat. Low, so the run is quick; the tester room keeps the product's
+# defaults. The runner waits per room for min_interval_s (plus a margin) and stays under max_per_minute.
+SELF_LIMITS = {"min_interval_s": 1, "max_per_minute": 20}
+TESTER_LIMITS = {"min_interval_s": 3, "max_per_minute": 10}
+GAP_MARGIN_S = 0.5
+TESTER_PREFIX = "[agent-kakao 테스트"  # every message to the tester starts with it (see tester_messages)
+TESTER_MAX_SENDS = 10  # an intro, five numbered instructions, three copy bubbles and one automatic reply
+SELF, TESTER = "me", "tester"
+OWN_SENDER = "(나)"  # how the macOS backend names your own messages (backends/macos.py)
+# Commands that send, or change a chat or the chat list. --no-send refuses them (send --dry-run stays allowed).
+MUTATING = {"send", "send-file", "ask", "edit", "unsend", "schedule", "flush", "run", "autoreply", "selftest", "room",
+            "leave", "leave-channels", "channels"}
+TEXT_SENDS = {"send", "ask", "edit", "schedule"}
+NEEDS = {  # capability preflight: `<command> --help` must mention each of these (an old install lacks them)
+    "read": ["--snapshot", "--offset"], "watch": ["--ndjson", "--webhook-secret", "--cursor"], "mcp": ["--tools"],
+    "safe-mode": ["strict"], "rooms": ["--folder"], "members": ["alias"], "folders": ["folders"],
+    "screenshot": ["--ocr"], "photo": ["--ocr"],
+}
+# Everything the CLI offers that this suite does not run, and why. --self-check fails when a command or option of
+# agent_kakao/cli.py is neither covered by a step nor listed here.
+SKIPS = {
+    "leave": "destructive: leaves a room for good",
+    "leave --channel": "destructive", "leave --yes": "destructive", "leave --full-backup": "destructive",
+    "leave-channels": "destructive: leaves channel rooms for good",
+    "leave-channels --only": "destructive", "leave-channels --keep": "destructive", "leave-channels --max": "destructive",
+    "leave-channels --older-than": "destructive", "leave-channels --unknown": "destructive",
+    "leave-channels --preview": "destructive command; even preview clicks the channel filter",
+    "leave-channels --full-backup": "destructive",
+    "channels": "opens channel rooms (marks them read) and needs experimental filter-chip clicks",
+    "channels -n": "see channels",
+    "room hide": "hides the room behind a GUI approval dialog; not reversible from the CLI",
+    "room pin": "unpinning is not available on macOS; pressed only when the room is already pinned (not_supported)",
+    "autoreply --mention": "one keyword rule per run keeps replies to the tester bounded",
+    "autoreply --all": "would answer every tester message; one keyword rule is enough",
+}
+
+
+class Skip(Exception):
+    """The step cannot run here; the reason is reported."""
+
+
+class Abort(Exception):
+    """Stop the whole run (composer not empty, edit mode, circuit open): go straight to cleanup."""
+
+
+class Refused(Exception):
+    """The runner refused a command (no-send mode, tester prefix or cap). A bug in a step, never sent."""
+
+
+# --- runtime test files (stdlib only) ---
+
+def png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def png_gray(width, height, rows):
+    """An 8-bit grayscale PNG from rows of bytes."""
+    raw = b"".join(b"\x00" + bytes(r) for r in rows)
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+            + png_chunk(b"IDAT", zlib.compress(raw, 9)) + png_chunk(b"IEND", b""))
+
+
+def png_with_text(data, key, value):
+    """The PNG with a tEXt chunk after IHDR, so each run's copy is a different file."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    ihdr_end = 8 + 12 + struct.unpack(">I", data[8:12])[0]
+    return data[:ihdr_end] + png_chunk(b"tEXt", key.encode("latin-1") + b"\x00" + value.encode("latin-1")) + data[ihdr_end:]
+
+
+GLYPHS = {
+    "0": "01110 10001 10011 10101 11001 10001 01110", "1": "00100 01100 00100 00100 00100 00100 01110",
+    "2": "01110 10001 00001 00010 00100 01000 11111", "3": "11110 00001 00001 01110 00001 00001 11110",
+    "4": "00010 00110 01010 10010 11111 00010 00010", "5": "11111 10000 11110 00001 00001 10001 01110",
+    "6": "00110 01000 10000 11110 10001 10001 01110", "7": "11111 00001 00010 00100 01000 01000 01000",
+    "8": "01110 10001 10001 01110 10001 10001 01110", "9": "01110 10001 10001 01111 00001 00010 01100",
+    "L": "10000 10000 10000 10000 10000 10000 11111", "I": "01110 00100 00100 00100 00100 00100 01110",
+    "V": "10001 10001 10001 10001 10001 01010 00100", "E": "11111 10000 10000 11110 10000 10000 11111",
+    " ": "00000 00000 00000 00000 00000 00000 00000",
+}
+
+
+def token_png(text, scale=10, margin=40):
+    """Black text on white from the 5x7 GLYPHS, for an OCR check whose answer only this run knows."""
+    cols = len(text) * 6 - 1
+    width, height = cols * scale + 2 * margin, 7 * scale + 2 * margin
+    rows = [[255] * width for _ in range(height)]
+    for i, ch in enumerate(text):
+        for y, bits in enumerate(GLYPHS[ch].split()):
+            for x, bit in enumerate(bits):
+                if bit == "1":
+                    for dy in range(scale):
+                        for dx in range(scale):
+                            rows[margin + y * scale + dy][margin + (i * 6 + x) * scale + dx] = 0
+    return png_gray(width, height, rows)
+
+
+def tiny_pdf(text):
+    """A one-page PDF showing an ASCII line, with a correct xref table."""
+    safe = re.sub(r"[^A-Za-z0-9 .:_-]", "", text)
+    stream = f"BT /F1 18 Tf 40 760 Td ({safe}) Tj ET".encode("ascii")
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+               b"/Resources << /Font << /F1 5 0 R >> >> >>",
+               b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+def korean_png(folder, fixture=True):
+    """A PNG showing FIXTURE_LINES: the repo's fixture next to this file, else rendered now with macOS tools
+    (cupsfilter text -> PDF, sips PDF -> JPEG, which flattens the transparent background OCR cannot read, -> PNG)."""
+    if fixture and FIXTURE.is_file():
+        return FIXTURE.read_bytes()
+    src, pdf, jpg, png = (folder / f"render.{e}" for e in ("txt", "pdf", "jpg", "png"))
+    src.write_text("\n".join(FIXTURE_LINES) + "\n", "utf-8")
+    with pdf.open("wb") as f:
+        subprocess.run(["cupsfilter", "-i", "text/plain", "-m", "application/pdf", str(src)], stdout=f,
+                       stderr=subprocess.DEVNULL, timeout=60, check=True)
+    subprocess.run(["sips", "-s", "format", "jpeg", "-Z", "2400", str(pdf), "--out", str(jpg)], capture_output=True,
+                   timeout=60, check=True)
+    subprocess.run(["sips", "-s", "format", "png", str(jpg), "--out", str(png)], capture_output=True, timeout=60,
+                   check=True)
+    return png.read_bytes()
+
+
+LOCKED_MESSAGE = "the screen is locked: unlock it and keep it unlocked during the run"
+
+
+def screen_is_locked(ioreg_text=None):
+    """The Mac's lock state from `ioreg -n Root -d1` (touches no app): the key CGSSessionScreenIsLocked is there,
+    = Yes, only while the screen is locked."""
+    if ioreg_text is None:
+        try:
+            ioreg_text = subprocess.run(["ioreg", "-n", "Root", "-d1"], capture_output=True, timeout=20).stdout.decode(
+                "utf-8", "replace")
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return re.search(r'"CGSSessionScreenIsLocked"\s*=\s*Yes', ioreg_text) is not None
+
+
+def watch_diagnostics(err_path):
+    """The JSON lines a watch --ndjson wrote to stderr (errors per room, webhook trouble, the final envelope)."""
+    out = []
+    for line in err_path.read_text("utf-8", "replace").splitlines() if err_path.exists() else []:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            out.append(item)
+    return out
+
+
+def norm(text):
+    return re.sub(r"\s+", "", text or "")
+
+
+def ocr_text(result):
+    """All recognized text of an ocr result (lines may be strings or objects)."""
+    lines = (result or {}).get("lines") or []
+    return "\n".join(x if isinstance(x, str) else str(x.get("text", "")) for x in lines) or str((result or {}).get("text", ""))
+
+
+def fixture_hits(text, share=0.7):
+    """FIXTURE_LINES found in recognized text. A line counts when a run of at least `share` of its characters (spaces
+    ignored) appears unbroken: OCR of a capture drops an edge character or reads ] for 다 now and then."""
+    flat = norm(text)
+    hits = []
+    for line in FIXTURE_LINES:
+        want = norm(line)
+        match = difflib.SequenceMatcher(None, want, flat, autojunk=False).find_longest_match(0, len(want), 0, len(flat))
+        if match.size >= share * len(want):
+            hits.append(line)
+    return hits
+
+
+
+
+def envelope_of(stdout):
+    """The JSON envelope at the end of a command's stdout. autoreply and run print event lines before it, and init
+    prints its input() prompts (without a newline) right before it."""
+    text = stdout.strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    for marker in ('{\n  "version"', '{"version"'):
+        i = text.rfind(marker)
+        if i >= 0:
+            try:
+                return json.loads(text[i:])
+            except ValueError:
+                continue
+    return None
+
+
+
+
+def verify_signature(secret, headers, body):
+    """X-Agent-Kakao-Signature must be sha256=HMAC-SHA256(secret, "<timestamp>.<body>")."""
+    ts, sig = headers.get("X-Agent-Kakao-Timestamp", ""), headers.get("X-Agent-Kakao-Signature", "")
+    want = "sha256=" + hmac.new(secret.encode("utf-8"), ts.encode("ascii") + b"." + body, hashlib.sha256).hexdigest()
+    return bool(ts) and hmac.compare_digest(want, sig)
+
+
+class Sink:
+    """A local http.server that keeps every POST (headers, body)."""
+
+    def __init__(self):
+        posts = self.posts = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                posts.append((dict(self.headers), body))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/hook"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+# --- steps ---
+
+STEPS = []
+
+
+def step(kind, covers=()):
+    """kind: read (no send, no chat change), send (self chat), tester (the tester room)."""
+    def wrap(fn):
+        STEPS.append({"name": fn.__name__.removeprefix("step_"), "kind": kind, "covers": list(covers), "fn": fn})
+        return fn
+    return wrap
+
+
+class Suite:
+    def __init__(self, args):
+        self.args = args
+        self.run_id = datetime.datetime.now().strftime("%m%d%H%M%S") + uuid.uuid4().hex[:4]
+        self.digits = str(int(hashlib.sha1(self.run_id.encode()).hexdigest(), 16))[-6:]
+        self.used = set()  # "cmd" and "cmd --opt" actually run
+        self.mcp_called = set()
+        self.results, self.leftovers, self.notes = [], [], []
+        self.last_send = 0.0
+        self.send_times = []
+        self.pending = {SELF: None, TESTER: None}  # the suite's last own text per room that unsend may still remove
+        self.left_files = 0
+        self.tester_sends = 0
+        self.tester_ok = False  # validated 1:1 room
+        self.tester_go = False  # set once the tester room (auto-detected tester/테스터, or --tester) is validated
+        self.tester_send_on = False
+        self.tester_lost = None  # why the tester room stopped answering mid-run, if it did
+        self.tester_intro_sent = False
+        self.tester_copy_next = None  # the one bare text allowed next: the copy bubble of the last instruction
+        self.previous, self.previous_run = load_previous(args.rerun) if args.rerun else ({}, None)
+        self.procs = []
+        self.mute_original = None  # the self chat's muted state before room_actions toggled it
+        self.queued = set()
+        self.safe_touched = False
+        self.self_title = args.self_title
+        self.tester_title = None if args.no_tester else args.tester or os.environ.get("AGENT_KAKAO_TESTER") or None
+        self.home = self.env = self.cli_path = None
+        self.files_dir = None
+        self.ready = False  # preflight done: only then may cleanup touch KakaoTalk
+        self.home_created = False  # made by new_home in this run: deleted at the end unless --keep-home
+
+    # ---- running the CLI ----
+
+    def record(self, argv):
+        cmd = argv[0]
+        self.used.add(cmd)
+        for tok in argv[1:]:
+            if tok.startswith("-"):
+                self.used.add(f"{cmd} {tok.split('=', 1)[0]}")
+        if cmd == "room" and len(argv) > 2:
+            self.used.add(f"room {argv[2]}")
+
+    def guard(self, argv, stdin):
+        cmd = argv[0]
+        dry = "--dry-run" in argv
+        if self.args.no_send and cmd in MUTATING and not dry:
+            raise Refused(f"--no-send refuses {cmd}")
+        if cmd == "safe-mode" and self.args.no_send and len(argv) > 1 and argv[1] != "status":
+            raise Refused("--no-send refuses changing safe mode")
+        alias = argv[1] if len(argv) > 1 else None
+        to_tester = alias == TESTER or (cmd in ("send-file", "autoreply") and TESTER in argv)
+        if to_tester and (cmd in MUTATING) and not dry:
+            if not (self.tester_ok and self.tester_go):
+                raise Refused("tester not validated or not confirmed")
+            if cmd in TEXT_SENDS:
+                text = stdin if "--stdin" in argv else (argv[2] if len(argv) > 2 and not argv[2].startswith("-") else "")
+                if (text or "").startswith(TESTER_PREFIX):
+                    if cmd in ("send", "ask"):
+                        self.tester_copy_next = None  # a new instruction; tell_tester sets its copy text after it
+                elif cmd in ("send", "ask") and text and text == self.tester_copy_next:
+                    self.tester_copy_next = None  # the bare copy bubble right after its instruction, once
+                else:
+                    raise Refused("a message to the tester must start with the test prefix (a bare copy bubble only "
+                                  "right after its instruction)")
+            if cmd in ("send", "ask"):
+                if self.tester_sends >= TESTER_MAX_SENDS:
+                    raise Refused(f"at most {TESTER_MAX_SENDS} messages to the tester per run")
+                self.tester_sends += 1
+        if cmd == "send-file" and TESTER in argv:
+            raise Refused("the suite never sends files to the tester")
+
+    def run(self, *argv, stdin=None, timeout=240, env=None, refused=False):
+        """refused: the call is expected to be refused before anything is typed, so it waits for no send gap."""
+        argv = [str(a) for a in argv]
+        self.guard(argv, stdin)
+        self.record(argv)
+        sends = argv[0] in MUTATING and "--dry-run" not in argv and argv[0] != "room" and not refused
+        if sends:
+            self.pace(argv[1] if len(argv) > 1 and not argv[1].startswith("-") else SELF)
+        try:
+            out = subprocess.run([self.cli_path, *argv], input=(stdin or "").encode("utf-8"), capture_output=True,
+                                 timeout=timeout, env=env or self.env, cwd=self.home)
+        except subprocess.TimeoutExpired:
+            raise AssertionError(f"{argv[0]}: no answer within {timeout}s") from None
+        finally:
+            if sends:
+                self.last_send = time.monotonic()
+                self.send_times = [x for x in self.send_times if self.last_send - x < 60] + [self.last_send]
+        stdout = out.stdout.decode("utf-8", "replace")
+        env_ = envelope_of(stdout)
+        if env_ is None:
+            raise AssertionError(f"{argv[0]}: no JSON envelope (exit {out.returncode}, {len(stdout)} bytes of stdout)")
+        return env_
+
+    def ok(self, *argv, **kw):
+        out = self.run(*argv, **kw)
+        if not out.get("ok"):
+            err = out.get("error") or {}
+            raise AssertionError(f"{argv[0]}: expected ok, got {err.get('code')}")
+        return out["data"]
+
+    def err(self, code, *argv, **kw):
+        out = self.run(*argv, refused=True, **kw)
+        got = None if out.get("ok") else (out.get("error") or {}).get("code")
+        if got != code:
+            raise AssertionError(f"{argv[0]}: expected error {code}, got {'ok' if out.get('ok') else got}")
+        return out["error"]
+
+    def limit(self, alias, key):
+        """A send limit as the CLI applies it: the room's own setting, then config defaults, then the product's."""
+        cfg = self.config()
+        room = cfg.get("rooms", {}).get(alias, {})
+        for source in (room, cfg.get("defaults", {})):
+            if source.get(key) is not None:
+                return source[key]
+        return {"min_interval_s": 3, "max_per_minute": 10}[key]
+
+    def pace(self, alias=SELF):
+        """Wait only as long as the room's min_interval_s and the per-minute cap need."""
+        now = time.monotonic()
+        wait = self.last_send + self.limit(alias, "min_interval_s") + GAP_MARGIN_S - now
+        recent = [x for x in self.send_times if now - x < 60]
+        cap = self.limit(alias, "max_per_minute")
+        if len(recent) >= cap - 1:
+            wait = max(wait, recent[-(cap - 1)] + 60 + GAP_MARGIN_S - now)
+        if wait > 0:
+            time.sleep(wait)
+
+    def text(self, label):
+        return f"{PREFIX}{label} {self.run_id}"
+
+    # ---- config in the scratch home ----
+
+    @property
+    def config_path(self):
+        return self.home / "config.json"
+
+    def config(self):
+        return json.loads(self.config_path.read_text("utf-8")) if self.config_path.exists() else {}
+
+    def write_config(self, cfg):
+        self.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+
+    def set_tester_send(self, on):
+        cfg = self.config()
+        room = cfg.setdefault("rooms", {}).get(TESTER)
+        if room is not None:
+            room["send"] = bool(on)
+            self.write_config(cfg)
+        self.tester_send_on = bool(on and room is not None)
+
+    # ---- the composer guard ----
+
+    def probe(self, alias=SELF):
+        """send --dry-run: refused with input_not_empty when a draft or an edit is open in the room."""
+        for _ in range(4):
+            self.pace(alias)  # a dry run still passes the room's min_interval_s gate
+            out = self.run("send", alias, "--dry-run", "--stdin", stdin=self.text("composer probe"))
+            if out.get("ok"):
+                return
+            code = (out.get("error") or {}).get("code")
+            message = (out.get("error") or {}).get("message", "")
+            if code == "rate_limited":
+                time.sleep(self.limit(alias, "min_interval_s") + GAP_MARGIN_S)
+                continue
+            if code == "input_not_empty":
+                what = "is editing a message (edit mode)" if "editing" in message else "holds a draft"
+                raise Abort(f"the {alias} composer {what}; fix it in KakaoTalk by hand before running again")
+            raise Abort(f"composer probe in {alias} failed: {code}")
+        raise Abort(f"composer probe in {alias} kept hitting rate_limited")
+
+    def probes(self):
+        if not self.config().get("send_enabled"):
+            return
+        self.probe(SELF)
+        if self.tester_send_on:
+            try:
+                self.probe(TESTER)
+            except Abort as e:
+                code = str(e).rsplit(": ", 1)[-1]
+                if code not in ("room_not_found", "room_not_open"):
+                    raise
+                # The tester room cannot be opened again: stop sending there, keep the rest of the run.
+                self.tester_lost = f"the tester room could not be reached again ({code})"
+                self.set_tester_send(False)
+                self.notes.append(self.tester_lost)
+
+    # ---- helpers shared by steps ----
+
+    def send_text(self, alias, label, *extra, via_stdin=True):
+        text = self.text(label)
+        argv = ["send", alias, "--stdin", *extra] if via_stdin else ["send", alias, text, *extra]
+        data = self.ok(*argv, stdin=text if via_stdin else None)
+        if data.get("sent") is not True:
+            raise AssertionError(f"send: sent={data.get('sent')!r}")
+        self.pending[alias] = text
+        return text, data
+
+    def unsend(self, alias, everyone=False):
+        data = self.ok("unsend", alias, *(["--everyone"] if everyone else []))
+        if data.get("deleted") is not True:
+            raise AssertionError(f"unsend: deleted={data.get('deleted')!r}")
+        self.pending[alias] = None
+        return data
+
+    def restore_mute(self):
+        """Toggle mute until the self chat's row reads as it did before (at most twice), by what the row shows."""
+        if self.mute_original is None:
+            return
+        for _ in range(2):
+            row = self.self_row()
+            if row is None or row.get("muted") is None:
+                raise AssertionError("mute state unreadable; check the own chat's notifications by hand")
+            if row["muted"] == self.mute_original:
+                self.mute_original = None
+                return
+            self.ok("room", SELF, "mute")
+        raise AssertionError("mute could not be restored; check the own chat's notifications by hand")
+
+    def tidy(self, alias):
+        """Unsend the suite's pending last message in a room, if any; used in each sending step's finally. Never
+        raises for a refusal: what stays is reported by cleanup."""
+        if not self.pending.get(alias):
+            return
+        out = self.run("unsend", alias)
+        if out.get("ok") and out["data"].get("deleted") is True:
+            self.pending[alias] = None
+
+    def empty_queue(self):
+        for item in self.ok("queue")["items"]:
+            self.ok("cancel", item["id"])
+
+    def files_switch(self, on):
+        cfg = self.config()
+        if on:
+            cfg["files"], cfg["download_dir"] = True, str(self.files_dir)
+        else:  # files is on unless the config says false (1.2.0), so off is written out
+            cfg["files"] = False
+            cfg.pop("download_dir", None)
+        self.write_config(cfg)
+
+    def last_messages(self, alias, n=5):
+        return self.ok("read", alias, "-n", n)["messages"]
+
+    def self_row(self):
+        rows = self.ok("rooms", "--folder", "전체")["rooms"]
+        found = [r for r in rows if r.get("kind") == "self" and r.get("title") == self.self_title]
+        return found[0] if len(found) == 1 else None
+
+    def watch(self, *extra, name="watch"):
+        """Start watch --ndjson in the background; stdout and stderr go to files in the scratch home."""
+        argv = ["watch", "--ndjson", *[str(e) for e in extra]]
+        self.guard(argv, None)
+        self.record(argv)
+        folder = self.home / "live"
+        folder.mkdir(exist_ok=True)
+        out, err = folder / f"{name}.out", folder / f"{name}.err"
+        proc = subprocess.Popen([self.cli_path, *argv], stdout=out.open("wb"), stderr=err.open("wb"),
+                                stdin=subprocess.DEVNULL, env=self.env, cwd=self.home)
+        self.procs.append(proc)
+        return proc, out, err
+
+    def stop(self, proc, err_path, timeout=30):
+        """SIGINT, then the final envelope from the last stderr line."""
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(10)
+            raise AssertionError("watch did not stop within 30s of SIGINT") from None
+        finally:
+            if proc in self.procs:
+                self.procs.remove(proc)
+        lines = [x for x in err_path.read_text("utf-8", "replace").splitlines() if x.strip()]
+        envelope = json.loads(lines[-1]) if lines else None
+        return proc.returncode, envelope
+
+    def cursor_file(self, cursor, alias):
+        return self.home / "data" / "watch_cursor" / cursor / f"{alias}.json"
+
+    def wait_for(self, check, timeout, every=1.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if check():
+                return True
+            time.sleep(every)
+        return check()
+
+    def images(self):
+        """Test images in the data folder (ocr only reads there): fixture PNG with a run tag, JPEG, HEIC, token PNG."""
+        folder = self.home / "data" / "live"
+        folder.mkdir(parents=True, exist_ok=True)
+        out = {}
+        png = folder / f"live_ko_{self.run_id}.png"
+        if not png.exists():
+            png.write_bytes(png_with_text(korean_png(folder), "agent-kakao-live", self.run_id))
+        out["png"] = png
+        token = folder / f"live_token_{self.run_id}.png"
+        if not token.exists():
+            token.write_bytes(token_png(f"LIVE {self.digits}"))
+        out["token"] = token
+        for fmt, ext in (("jpeg", "jpg"), ("heic", "heic")):
+            path = folder / f"live_ko_{self.run_id}.{ext}"
+            if not path.exists() and shutil.which("sips"):
+                subprocess.run(["sips", "-s", "format", fmt, str(png), "--out", str(path)], capture_output=True, timeout=60)
+            if path.exists() and path.stat().st_size:
+                out[ext] = path
+        return out
+
+
+# ---- read side (no send, no chat change) ----
+
+@step("read", ["status"])
+def step_status(s):
+    data = s.ok("status")
+    assert data["config_exists"] is True, "status: config_exists is false"
+    assert data["safe_mode"] is False and data.get("safe_mode_level") == "off", "status: safe mode is not off at start"
+    assert data["platform"] == "darwin", "status: not macOS"
+    if data.get("unconfirmed_sends"):
+        raise AssertionError("status: unconfirmed_sends is not 0 in a fresh scratch home")
+
+
+@step("read", ["doctor"])
+def step_doctor(s):
+    data = s.ok("doctor")
+    failed = [c["check"] for c in data.get("checks", []) if not c.get("ok")]
+    assert data.get("checks"), "doctor: no checks"
+    hard = [c for c in failed if c in ("macos", "python", "config", "accessibility", "kakaotalk_running")]
+    assert not hard, f"doctor: failing checks {hard}"
+    return {"failing_checks": failed}
+
+
+@step("read", ["skills"])
+def step_skills(s):
+    names = s.ok("skills", "list")
+    assert "kakao" in names, "skills list has no kakao"
+    guide = s.ok("skills", "get", "kakao")
+    assert "agent-kakao" in guide["content"], "skills get kakao: empty guide"
+    s.err("unknown_skill", "skills", "get", f"nope-{s.run_id}")
+
+
+@step("read", ["add", "add --send", "add --read-only", "remove", "allow-any", "allow-any --send", "allow-any --off", "reset",
+               "open-windows", "rooms"])
+def step_config_commands(s):
+    dummy = f"live-dummy-{s.run_id}"
+    title = f"no such room {s.run_id}"
+    assert s.ok("add", dummy, title) == {"title": title, "send": True}, "add: sending is the default since 1.2.0"
+    assert s.ok("add", dummy, title, "--read-only")["send"] is False, "add --read-only still allows sending"
+    assert s.config()["rooms"][dummy]["send"] is False
+    s.ok("add", dummy, title, "--send")
+    assert s.config()["rooms"][dummy]["send"] is True, "add --send did not set send"
+    s.err("invalid_args", "add", dummy, title, "--send", "--read-only")
+    assert s.ok("remove", dummy) == {"removed": dummy}
+    s.err("room_not_allowed", "remove", dummy)
+    try:
+        assert s.ok("allow-any") == {"read_any": True, "send_any": False, "send_enabled": True}
+        assert s.ok("allow-any", "--send")["send_any"] is True
+    finally:
+        off = s.ok("allow-any", "--off")
+    assert off == {"read_any": False, "send_any": False, "send_enabled": True}
+    assert "unconfirmed_before" in s.ok("reset")
+    windows = s.ok("open-windows")
+    assert isinstance(windows, list), "open-windows: not a list"
+    rooms = s.ok("rooms")
+    assert any(r.get("alias") == SELF or r.get("title") == s.self_title for r in rooms), "rooms: the self chat is missing"
+
+
+@step("read", ["init"])
+def step_init(s):
+    """init is interactive: its questions are answered on stdin."""
+    sub = s.home / "live" / "init-home"
+    sub.mkdir(parents=True, exist_ok=True)
+    env = {**s.env, "AGENT_KAKAO_HOME": str(sub)}
+    try:
+        s.err("not_approved", "init", stdin="n\n", env=env)
+        # continue, own chat, then no to every switch (sending, files, rooms send by default, allow-any, safe mode);
+        # extra answers are never read
+        data = s.ok("init", stdin=f"y\n{s.self_title}\n" + "n\n" * 8, env=env)
+    except AssertionError as e:
+        if "no JSON envelope" in str(e):
+            raise Skip("init printed no JSON envelope after its prompts") from None
+        raise
+    assert data["rooms"] == [SELF] and data["send_enabled"] is False and data["safe_mode"] is False, "init: wrong answers"
+    cfg = json.loads((sub / "config.json").read_text("utf-8"))
+    assert cfg["rooms"][SELF]["title"] == s.self_title, "init: own chat not saved"
+
+
+
+
+@step("read", ["folders", "rooms --folder"])
+def step_folders(s):
+    before = s.ok("folders")
+    names = [f["name"] for f in before["folders"]]
+    assert sum(1 for f in before["folders"] if f["selected"]) == 1, "folders: not exactly one selected"
+    assert "안읽음" in names, "folders: no 안읽음 folder"
+    data = s.ok("rooms", "--folder", "안읽음")
+    assert data["folder"]["name"] == "안읽음", "rooms --folder: wrong folder"
+    assert data.get("folderRestored") is not False, "rooms --folder: folder not restored"
+    after = s.ok("folders")
+    assert after["selected"] == before["selected"], "the selected folder changed"
+    assert s.self_row() is not None, "rooms --folder 전체: the self chat row is not there exactly once"
+    return {"folders": len(names)}
+
+
+@step("read", ["unread", "unread -n", "unread --folder"])
+def step_unread(s):
+    data = s.ok("unread", "-n", 5)
+    assert isinstance(data["rooms"], list) and len(data["rooms"]) <= 5
+    data = s.ok("unread", "--folder", "안읽음", "-n", 20)
+    assert all(r.get("unread") for r in data["rooms"]), "unread --folder: a room without unread"
+    return {"unread_rooms": len(data["rooms"])}
+
+
+def check_read(data, n):
+    assert data["untrusted"] is True, "read: untrusted is not true"
+    msgs = data["messages"]
+    assert len(msgs) <= n, f"read -n {n}: {len(msgs)} messages"
+    for m in msgs:
+        assert "sender_source" in m, "read: a message without sender_source"
+        assert m.get("text_exact") is True, "read: text_exact is not true"
+    cov = data["coverage"]
+    for key in ("rows", "oldest", "newest", "truncated_before", "complete", "stop_reason"):
+        assert key in cov, f"read: coverage has no {key}"
+    assert cov["rows"] == len(msgs), "read: coverage.rows differs from messages"
+    assert cov["complete"] is False, "read: coverage claims the whole history"
+    if data["has_more"]:
+        assert cov["truncated_before"] is not None and data["next_offset"] == len(msgs)
+
+
+@step("read", ["read", "read -n"])
+def step_read(s):
+    for n in (5, 30):
+        check_read(s.ok("read", SELF, "-n", n), n)
+
+
+@step("read", ["read --offset", "read --snapshot"])
+def step_paging(s):
+    first = s.ok("read", SELF, "-n", 5)
+    if not first["has_more"]:
+        raise Skip("the self chat has 5 or fewer loaded messages; no second page")
+    s.err("invalid_args", "read", SELF, "-n", 5, "--offset", 5)
+    second = s.ok("read", SELF, "-n", 5, "--offset", first["next_offset"], "--snapshot", first["snapshot"])
+    check_read(second, 5)
+    assert second["offset"] == 5 and second["snapshot"] == first["snapshot"]
+    ten = s.ok("read", SELF, "-n", 10)["messages"]
+    key = [[m["date"], m["time"], m["text"]] for m in second["messages"] + first["messages"]]
+    assert key == [[m["date"], m["time"], m["text"]] for m in ten][-len(key):], "pages do not join up"
+    s.err("snapshot_changed", "read", SELF, "-n", 5, "--offset", 5, "--snapshot", "0000000000000000")
+
+
+@step("read", ["history"])
+def step_history(s):
+    if s.args.quick:
+        raise Skip("--quick: history scrolls the whole room")
+    data = s.ok("history", SELF, timeout=900)
+    assert data["coverage"]["complete"] is False, "history claims complete"
+    assert data["messages"] >= data["coverage"]["rows"] >= 0
+    return {"messages": data["messages"], "stop_reason": data["coverage"]["stop_reason"]}
+
+
+@step("read", ["full"])
+def step_full_last(s):
+    data = s.ok("full", SELF)
+    assert data["message"]["text_exact"] is True and "coverage" in data
+
+
+@step("read", ["recent", "recent --minutes", "recent --rooms", "recent --open"])
+def step_recent(s):
+    data = s.ok("recent", "--minutes", 600, "--rooms", SELF, "--open")
+    assert data.get("untrusted") is True
+    s.ok("recent")
+
+
+@step("read", ["missed", "missed --room", "missed --peek", "missed --all"])
+def step_missed(s):
+    data = s.ok("missed", "--room", SELF, "--peek")
+    assert SELF not in data["rooms"] or data["rooms"][SELF]["count"] >= 0
+    s.ok("missed", "--peek", "--all")
+    s.ok("missed", "--room", SELF)
+
+
+@step("read", ["search", "search --room", "search --context", "search --rank"])
+def step_search_none(s):
+    data = s.ok("search", f"zz-no-hit-{s.run_id}", "--room", SELF, "--context", 1)
+    assert data["total"] == 0
+    assert s.ok("search", f"zz-no-hit-{s.run_id}", "--rank")["total"] == 0
+
+
+@step("read", ["stats", "stats --room"])
+def step_stats(s):
+    s.ok("stats")
+    data = s.ok("stats", "--room", SELF)
+    assert SELF in data["rooms"], "stats --room: the self chat log is missing"
+
+
+@step("read", ["export", "export --from", "export --to", "export --format"])
+def step_export(s):
+    md = s.ok("export", SELF, "--format", "md")
+    assert pathlib.Path(md["path"]).is_file() and md["path"].endswith(".md")
+    today = datetime.date.today()
+    js = s.ok("export", SELF, "--from", (today - datetime.timedelta(days=30)).isoformat(), "--to", today.isoformat(),
+              "--format", "jsonl")
+    lines = pathlib.Path(js["path"]).read_text("utf-8").splitlines()
+    assert len(lines) == js["messages"] and all(json.loads(x) for x in lines)
+    s.err("invalid_args", "export", SELF, "--from", "2026/01/01")
+
+
+@step("read", ["digest", "digest --minutes"])
+def step_digest(s):
+    assert SELF in s.ok("digest")["rooms"], "digest: no self chat"
+    s.ok("digest", "--minutes", 60)
+
+
+@step("read", ["todos", "todos --room", "todos --days", "todos --ics"])
+def step_todos(s):
+    s.ok("todos", "--days", 3)
+    data = s.ok("todos", "--room", SELF, "--ics")
+    assert pathlib.Path(data["ics"]["path"]).is_file()
+
+
+@step("read", ["style"])
+def step_style(s):
+    out = s.run("style", SELF)
+    if not out["ok"]:
+        if out["error"]["code"] == "not_own_message":
+            raise Skip("no own message in the self chat log yet")
+        raise AssertionError(f"style: {out['error']['code']}")
+
+
+@step("read", ["screenshot", "screenshot --ocr"])
+def step_screenshot(s):
+    data = s.ok("screenshot", SELF)
+    path = pathlib.Path(data["path"])
+    assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", "screenshot: not a PNG"
+    data = s.ok("screenshot", SELF, "--ocr")
+    assert "ocr" in data or "ocr_error" in data, "screenshot --ocr: no ocr result"
+    if "ocr" in data:
+        assert data["ocr"]["text_exact"] is False
+    return {"ocr": "ok" if "ocr" in data else data["ocr_error"]["code"]}
+
+
+@step("read", ["ocr"])
+def step_ocr(s):
+    imgs = s.images()
+    notes = {}
+    for ext in ("png", "jpg", "heic"):
+        if ext not in imgs:
+            notes[ext] = "skipped: sips could not make it"
+            continue
+        data = s.ok("ocr", imgs[ext])
+        hits = fixture_hits(ocr_text(data))
+        assert data["text_exact"] is False and len(hits) >= 2, f"ocr {ext}: found {len(hits)} of 3 fixture lines"
+        notes[ext] = f"{len(hits)}/3 lines"
+    token = s.ok("ocr", imgs["token"])
+    assert s.digits in norm(ocr_text(token)).replace("O", "0"), "ocr: the run token was not read"
+    outside = pathlib.Path(tempfile.gettempdir()) / f"agent-kakao-live-{s.run_id}.png"
+    outside.write_bytes(imgs["png"].read_bytes())
+    try:
+        s.err("path_not_allowed", "ocr", outside)
+    finally:
+        outside.unlink(missing_ok=True)
+    txt = s.home / "data" / "live" / f"not_image_{s.run_id}.txt"
+    txt.write_text("not an image", "utf-8")
+    s.err("not_an_image", "ocr", txt)
+    return notes
+
+
+@step("read", ["files", "files -n", "files --kind"])
+def step_files(s):
+    s.files_switch(False)
+    s.err("files_disabled", "files")
+    folder = s.files_dir
+    if not folder:
+        raise Skip("no KakaoTalk download folder found; pass --download-dir")
+    s.files_switch(True)
+    try:
+        data = s.ok("files", "-n", 5)
+        assert len(data["files"]) <= 5 and data["folder"] == str(folder)
+        s.ok("files", "--kind", "image")
+    finally:
+        s.files_switch(False)
+    return {"files": data["total"]}
+
+
+
+
+@step("read", ["members"])
+def step_members_self(s):
+    s.err("member_list_unavailable", "members", SELF)
+
+
+@step("read", ["self-update"])
+def step_self_update(s):
+    real = os.path.realpath(s.cli_path)
+    if "/Cellar/agent-kakao/" not in real:
+        raise Skip("not a Homebrew install: self-update would really upgrade; not run")
+    s.err("managed_by_homebrew", "self-update")
+
+
+class Mcp:
+    def __init__(self, suite, *extra):
+        suite.record(["mcp", *extra])
+        self.proc = subprocess.Popen([suite.cli_path, "mcp", *extra], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, env=suite.env, cwd=suite.home)
+        self.next = 0
+
+    def call(self, method, params=None, timeout=300):
+        self.next += 1
+        rid = self.next
+        self.proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}},
+                                          ensure_ascii=False) + "\n").encode("utf-8"))
+        self.proc.stdin.flush()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([self.proc.stdout], [], [], 1)
+            if ready:
+                line = self.proc.stdout.readline()
+                if not line:
+                    raise AssertionError("mcp: the server exited")
+                msg = json.loads(line)
+                if msg.get("id") == rid:
+                    return msg
+        raise AssertionError(f"mcp: no answer to {method} within {timeout}s")
+
+    def tool(self, name, arguments=None):
+        msg = self.call("tools/call", {"name": name, "arguments": arguments or {}})
+        if "error" in msg:
+            return None, msg["error"]
+        return json.loads(msg["result"]["content"][0]["text"]), msg["result"].get("isError")
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(15)
+        except (OSError, subprocess.TimeoutExpired):
+            self.proc.kill()
+
+
+# What each MCP tool is called with: (arguments, expected) where expected is "ok", "any" or an error code.
+# Tools that send or change a chat are left to their CLI steps.
+MCP_CALLS = {
+    "kakao_status": ({}, "ok"), "kakao_doctor": ({}, "ok"), "kakao_skills": ({"name": "kakao"}, "ok"),
+    "kakao_rooms": ({}, "ok"), "kakao_folders": ({}, "ok"), "kakao_read": ({"alias": SELF, "n": 3}, "ok"),
+    "kakao_history": ({"alias": SELF}, "ok"), "kakao_full": ({"alias": SELF}, "ok"),
+    "kakao_recent": ({"minutes": 60, "rooms": SELF}, "ok"), "kakao_missed": ({"room": SELF, "peek": True}, "ok"),
+    "kakao_unread": ({"n": 3}, "ok"), "kakao_search": ({"query": "zz-no-hit"}, "ok"), "kakao_digest": ({"minutes": 60}, "ok"),
+    "kakao_todos": ({"days": 1}, "ok"), "kakao_stats": ({}, "ok"), "kakao_export": ({"alias": SELF, "format": "jsonl"}, "ok"),
+    "kakao_style": ({"alias": SELF}, "any"), "kakao_screenshot": ({"alias": SELF}, "ok"), "kakao_ocr": (None, "ok"),
+    "kakao_files": ({}, "any"), "kakao_members": ({"alias": SELF}, "member_list_unavailable"),
+    "kakao_safe_mode": ({"action": "status"}, "ok"), "kakao_queue": ({}, "ok"),
+    "kakao_cancel": ({"id": "no-such-id"}, "not_found"), "kakao_send_result": ({"op_id": "no-such-op"}, "not_found"),
+    "kakao_send": ({"alias": SELF, "text": PREFIX + "mcp dry run", "dry_run": True}, "ok"),
+    "kakao_photo": ({"alias": SELF}, "any"), "kakao_watch": ({"rooms": SELF, "duration": 6, "interval": 5}, "ok"),
+}
+MCP_SKIPPED = {
+    "kakao_send_file": "sends a file: covered by the send_files step", "kakao_schedule": "covered by the schedule step",
+    "kakao_edit": "covered by edit_unsend", "kakao_unsend": "covered by edit_unsend", "kakao_room": "toggles the room",
+    "kakao_ask": "needs the tester (tester_ask)", "kakao_wait": "needs the tester (tester_watch)",
+}
+
+
+@step("read", ["mcp", "mcp --tools"])
+def step_mcp(s):
+    imgs = s.images()
+    server = Mcp(s)
+    try:
+        init = server.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                          "clientInfo": {"name": "live-check", "version": "1"}})["result"]
+        assert init["serverInfo"]["name"] == "agent-kakao" and init["protocolVersion"] == "2025-06-18"
+        tools = [t["name"] for t in server.call("tools/list")["result"]["tools"]]
+        assert len(tools) >= 35, f"mcp: {len(tools)} tools, expected 35 or more"
+        assert "kakao_selftest" not in tools and "kakao_channels" not in tools, "mcp lists a CLI-only command"
+        unplanned = sorted(set(tools) - set(MCP_CALLS) - set(MCP_SKIPPED))
+        assert not unplanned, f"mcp tools with no plan here: {unplanned}"
+        for name, (arguments, expected) in MCP_CALLS.items():
+            if s.args.quick and name == "kakao_history":
+                continue  # --quick: no whole-history scroll
+            if name not in tools:
+                raise AssertionError(f"mcp: {name} is not listed")
+            out, is_error = server.tool(name, {"path": str(imgs["png"])} if arguments is None else arguments)
+            s.mcp_called.add(name)
+            assert out is not None and out.get("command"), f"{name}: no envelope"
+            if expected == "ok":
+                assert out["ok"] and not is_error, f"{name}: {(out.get('error') or {}).get('code')}"
+            elif expected != "any":
+                assert not out["ok"] and out["error"]["code"] == expected, f"{name}: expected {expected}"
+        out, is_error = server.tool("kakao_read", {})
+        assert is_error and out["error"]["code"] == "invalid_args"
+        out, err = server.tool("kakao_nope", {})
+        assert out is None and err["code"] == -32602
+        out, is_error = server.tool("kakao_safe_mode", {"action": "off"})
+        assert is_error and out["error"]["code"] == "safe_mode", "an agent lowered safe mode over MCP"
+    finally:
+        server.close()
+    for profile, has, lacks in (("read", "kakao_read", "kakao_send"), ("send", "kakao_send", "kakao_edit")):
+        server = Mcp(s, "--tools", profile)
+        try:
+            server.call("initialize", {"protocolVersion": "2025-06-18"})
+            names = [t["name"] for t in server.call("tools/list")["result"]["tools"]]
+            assert has in names and lacks not in names, f"mcp --tools {profile}: wrong tool list"
+            if profile == "read":
+                assert len(names) == 17, f"mcp --tools read: {len(names)} tools"
+                out, is_error = server.tool("kakao_read", {"alias": SELF, "n": 2})
+                assert out["ok"], "mcp --tools read: kakao_read failed"
+            out, is_error = server.tool(lacks, {"alias": SELF, "text": "x"})
+            assert is_error and out["error"]["code"] == "tool_not_in_profile", f"{lacks} not refused in {profile}"
+        finally:
+            server.close()
+    cfg = s.config()
+    cfg["mcp_tools"] = "read"
+    s.write_config(cfg)
+    try:
+        server = Mcp(s)
+        try:
+            server.call("initialize", {"protocolVersion": "2025-06-18"})
+            assert len(server.call("tools/list")["result"]["tools"]) == 17, "config mcp_tools read not applied"
+        finally:
+            server.close()
+    finally:
+        cfg = s.config()
+        cfg.pop("mcp_tools", None)
+        s.write_config(cfg)
+    return {"tools_listed": len(tools), "tools_called": len(s.mcp_called)}
+
+
+# ---- send side, self chat. Each text step unsends its own message before it ends. ----
+
+@step("send", ["send --dry-run"])
+def step_send_dry_run(s):
+    text = s.text("dry run")
+    data = s.ok("send", SELF, text, "--dry-run")
+    assert data["dry_run"] is True and data["sent"] is False and data["would_send"] == text
+
+
+@step("send", ["send", "send --op-id", "send --stdin", "send-result", "search", "unsend"])
+def step_send_op(s):
+    op = f"live-{s.run_id}"
+    text, data = s.send_text(SELF, "op send", "--op-id", op)
+    assert data.get("op_id") == op and data.get("verified") is True, "send --op-id: not verified"
+    assert s.ok("send-result", op)["sent"] is True
+    again = s.ok("send", SELF, "--stdin", "--op-id", op, stdin=text)
+    assert again.get("duplicate_op") is True, "same op-id and text sent again"
+    s.err("op_id_conflict", "send", SELF, "--stdin", "--op-id", op, stdin=text + " other")
+    s.err("duplicate_send", "send", SELF, "--stdin", stdin=text)
+    s.err("not_found", "send-result", f"no-op-{s.run_id}")
+    hits = s.ok("search", s.run_id, "--room", SELF)["hits"]
+    assert any(s.run_id in json.dumps(h, ensure_ascii=False) for h in hits), "search did not find the sent text"
+    msgs = s.last_messages(SELF, 3)
+    assert msgs[-1]["text"] == text, "read: the sent text is not the last message"
+    s.unsend(SELF)
+    assert all(m["text"] != text for m in s.last_messages(SELF, 3)), "unsend: the text is still there"
+
+
+@step("send", ["edit", "edit --stdin"])
+def step_edit_unsend(s):
+    """Your own chat has no 모두에게서 삭제 (delete for everyone), so unsend here is 나에게서만 삭제; --everyone runs in
+    the tester room."""
+    try:
+        text, _ = s.send_text(SELF, "edit me", via_stdin=False)
+        edited = text + " edited"
+        time.sleep(1)
+        data = s.ok("edit", SELF, "--stdin", stdin=edited)
+        assert data["edited"] is True and data["before"] == text, f"edit: {data.get('edited')!r}"
+        s.pending[SELF] = edited
+        assert s.last_messages(SELF, 2)[-1]["text"] == edited, "edit: the room does not show the new text"
+        s.unsend(SELF)
+    finally:
+        s.tidy(SELF)
+
+
+
+
+@step("send", ["full"])
+def step_full_long(s):
+    body = ("긴 메시지 확인용 문장입니다. " * 60)[:700]
+    text = f"{PREFIX}full {s.run_id} {body}"
+    try:
+        data = s.ok("send", SELF, "--stdin", stdin=text)
+        assert data["sent"] is True
+        s.pending[SELF] = text.strip()
+        data = s.ok("full", SELF)
+        if not data["full"]:
+            raise Skip("KakaoTalk did not cut this 700-character message; full had nothing to open")
+        assert norm(data["message"]["text"]) == norm(text), "full: the text differs from what was sent"
+        s.unsend(SELF)
+    finally:
+        s.tidy(SELF)
+    return {"chars": data["chars"]}
+
+
+
+
+@step("send", ["todos", "style", "stats", "digest"])
+def step_todos_dated(s):
+    text = s.text(f"내일 오후 3시에 회의 {s.digits}")
+    try:
+        s.ok("send", SELF, "--stdin", stdin=text)
+        s.pending[SELF] = text
+        items = s.ok("todos", "--room", SELF, "--days", 1)["items"]
+        mine = [i for i in items if s.digits in json.dumps(i, ensure_ascii=False)]
+        assert mine and mine[0].get("due"), "todos: the dated message was not found with a date"
+        s.ok("style", SELF)
+        assert s.ok("stats", "--room", SELF)["rooms"][SELF]
+        s.ok("digest", "--minutes", 30)  # a message without a readable date line is left out of a time window
+        s.unsend(SELF)
+    finally:
+        s.tidy(SELF)
+
+
+
+
+@step("send", ["selftest"])
+def step_selftest(s):
+    data = s.ok("selftest", SELF, timeout=300)
+    assert data["ok"] is True, f"selftest: {[x['step'] for x in data['steps'] if not x['ok']]}"
+    status = s.ok("status")
+    if "selftest" in status:  # only when the KakaoTalk version is readable
+        assert status["selftest"]["needed"] is False, "status still asks for a selftest"
+
+
+@step("send", ["safe-mode", "ask", "ask --timeout", "flush", "run --once"])
+def step_safe_mode(s):
+    png = s.images()["png"]  # made before safe mode goes on, so a file error cannot strand it
+    s.safe_touched = True
+    try:
+        assert s.ok("safe-mode", "on")["level"] == "on"
+        assert s.ok("status")["safe_mode_level"] == "on"
+        s.err("safe_mode", "edit", SELF, s.text("x"))
+        s.err("safe_mode", "unsend", SELF)
+        s.err("safe_mode", "schedule", SELF, s.text("x"), "--at", "2099-01-01T09:00")
+        s.err("safe_mode", "selftest", SELF)
+        s.err("safe_mode", "send-file", SELF, png)
+        assert s.ok("safe-mode", "strict")["level"] == "strict"
+        s.err("safe_mode", "send", SELF, "--stdin", "--op-id", f"strict-{s.run_id}", stdin=s.text("strict"))
+        s.err("safe_mode", "ask", SELF, "--stdin", "--timeout", 5, stdin=s.text("strict ask"))
+        s.err("safe_mode", "flush")
+        s.err("safe_mode", "run", "--once")
+        assert s.ok("send", SELF, "--stdin", "--dry-run", stdin=s.text("strict dry"))["sent"] is False
+        assert s.ok("safe-mode", "status")["level"] == "strict"
+    finally:
+        assert s.ok("safe-mode", "off")["level"] == "off", "safe mode could not be turned off"
+    assert s.ok("status")["safe_mode"] is False
+
+
+
+
+@step("send", ["room", "room read", "room mute"])
+def step_room_actions(s):
+    row = s.self_row()
+    if row is None:
+        raise AssertionError("the self chat row is not in 전체")
+    marked = s.run("room", SELF, "read")
+    read_result = "ok" if marked["ok"] else marked["error"]["code"]
+    assert marked["ok"] or read_result == "not_supported", f"room read: {read_result}"
+    if row.get("pinned") is True:
+        s.err("not_supported", "room", SELF, "pin")
+    if row.get("muted") is None:
+        raise Skip("the row's mute state is not readable; mute was not toggled")
+    s.mute_original = row["muted"]
+    try:
+        first = s.ok("room", SELF, "mute")
+        second = s.ok("room", SELF, "mute")
+    finally:
+        s.restore_mute()
+    after = s.self_row()
+    assert after and after.get("muted") == row["muted"], "mute was not restored"
+    if "muted" in first:
+        assert first["muted"] != row["muted"] and second.get("muted", row["muted"]) == row["muted"]
+    return {"pinned": row.get("pinned"), "mute_restored": True, "room_read": read_result}
+
+
+
+
+@step("send", ["schedule", "schedule --at", "schedule --stdin", "queue", "cancel", "flush", "run", "run --once",
+               "run --interval"])
+def step_schedule(s):
+    try:
+        s.err("invalid_args", "schedule", SELF, s.text("past"), "--at", "2001-01-01T09:00")
+        later = s.ok("schedule", SELF, "--stdin", "--at", "2099-01-01T09:00", stdin=s.text("cancel me"))
+        assert any(q["id"] == later["id"] for q in s.ok("queue")["items"])
+        assert s.ok("cancel", later["id"]) == {"cancelled": later["id"]}
+        s.err("not_found", "cancel", later["id"])
+        if s.args.quick:
+            raise Skip("--quick: schedule, queue and cancel checked; not waiting about a minute for one to go out")
+        due = (datetime.datetime.now() + datetime.timedelta(seconds=90)).replace(second=0, microsecond=0)
+        text = s.text("scheduled")
+        item = s.ok("schedule", SELF, text, "--at", due.isoformat(timespec="minutes"))
+        early = s.ok("flush")
+        assert not early["sent"] and early["waiting"] >= 1, "flush sent a message before its time"
+        time.sleep(max(0.0, (due - datetime.datetime.now()).total_seconds()) + 5)
+        out = s.ok("run", "--once", "--interval", 10, timeout=300)
+        sent = [r for r in out["sent"] if r["id"] == item["id"]]
+        if sent and sent[0].get("sent") is True:
+            s.pending[SELF] = text
+        assert sent and sent[0].get("sent") is True, f"run --once did not send it: {sent}"
+        assert s.last_messages(SELF, 3)[-1]["text"] == text
+        s.unsend(SELF)
+    finally:
+        s.empty_queue()
+        s.tidy(SELF)
+
+
+
+
+def watch_self(s, with_webhook):
+    """The final envelope of a watch stopped by SIGINT is {"untrusted", "stopped": "signal"} (plus "webhook"): it has
+    no "events" key (cli.run_watch), so the events are counted from the ndjson stdout."""
+    cursor = f"live-{'hook' if with_webhook else 'nd'}-{s.run_id}"
+    sink = Sink() if with_webhook else None
+    secret = uuid.uuid4().hex
+    extra = ["--rooms", SELF, "--since-last", "--cursor", cursor, "--interval", 5]
+    if sink:
+        extra += ["--webhook", sink.url, "--webhook-secret", secret]
+    try:
+        proc, out, err = s.watch(*extra, name=cursor)
+        path = s.cursor_file(cursor, SELF)
+        assert s.wait_for(path.exists, 60), "watch: no baseline cursor within 60s"
+        text, _ = s.send_text(SELF, f"watch {'hook' if sink else 'ndjson'}")
+        seen = s.wait_for(lambda: text in path.read_text("utf-8"), 60, 2)
+        code, envelope = s.stop(proc, err)
+        assert seen, "watch: the cursor never moved past the new message"
+        assert code == 0 and envelope and envelope["ok"], "watch: unclean stop"
+        assert envelope["data"].get("stopped") == "signal", "watch: not stopped by the signal"
+        events = [json.loads(x) for x in out.read_text("utf-8").splitlines() if x.strip()]
+        # Own messages are never events (bridge.watch skips sender == me; macOS always knows "me"), so the self
+        # chat must give none; the tester room checks that a message from someone else gives exactly one.
+        assert not events, f"watch: {len(events)} events for own messages, expected 0"
+        assert envelope["data"].get("events", 0) == 0
+        if sink:
+            hook = envelope["data"]["webhook"]
+            assert hook["failed"] == 0 and hook["delivered"] == 0 and not sink.posts, "webhook: own message was POSTed"
+        rerun = s.ok("watch", "--rooms", SELF, "--cursor", cursor, "--interval", 5, "--duration", 6, timeout=120)
+        assert not rerun.get("events"), "watch --cursor rerun replayed a message"
+        s.unsend(SELF)
+    finally:
+        if sink:
+            sink.close()
+        s.tidy(SELF)
+
+
+
+
+@step("send", ["watch", "watch --ndjson", "watch --since-last", "watch --cursor", "watch --rooms", "watch --interval",
+               "watch --duration"])
+def step_watch_self(s):
+    watch_self(s, False)
+    return {"own_message_events": 0}
+
+
+@step("send", ["watch --webhook", "watch --webhook-secret"])
+def step_webhook_self(s):
+    s.err("invalid_args", "watch", "--rooms", SELF, "--webhook-secret", "x", "--duration", 5)
+    s.err("invalid_args", "watch", "--rooms", SELF, "--webhook", "http://127.0.0.1:9/x", "--webhook-secret", " ",
+          "--duration", 5)
+    watch_self(s, True)
+    s.notes.append("webhook_self: no POST is expected from own messages; live HMAC is checked in tester_watch")
+    return {"live_hmac": "tester_watch only"}
+
+
+@step("send", ["send-file", "photo", "photo --ocr", "files"])
+def step_send_files(s):
+    """Last of the self-chat steps: a file message cannot be unsent by agent-kakao, so these stay in the chat."""
+    imgs = s.images()
+    folder = s.home / "data" / "live"
+    pdf = folder / f"live_{s.run_id}.pdf"
+    pdf.write_bytes(tiny_pdf(f"agent-kakao live test {s.run_id}"))
+    txt = folder / f"live_{s.run_id}.txt"
+    txt.write_text(f"{PREFIX}파일 전송 확인 {s.run_id}\n", "utf-8")
+    s.err("file_not_found", "send-file", SELF, folder / f"missing_{s.run_id}.png")
+    out = {}
+    for label, path in (("png", imgs["png"]), ("jpg", imgs.get("jpg")), ("pdf", pdf), ("txt", txt)):
+        if path is None:
+            out[label] = "skipped: no file"
+            continue
+        data = s.ok("send-file", SELF, path)
+        assert data["sent"] is True and data["verified"] is True, f"send-file {label}: {data.get('sent')!r}"
+        s.left_files += 1
+        s.pending[SELF] = None
+        if label == "png":
+            shot = s.ok("photo", SELF, "--ocr")
+            assert pathlib.Path(shot["path"]).is_file(), "photo: no PNG"
+            assert "ocr" in shot, f"photo --ocr: {shot.get('ocr_error', {}).get('code')}"
+            hits = fixture_hits(ocr_text(shot["ocr"]))
+            assert hits, "photo --ocr: no fixture line was read"
+            out["photo_ocr"] = f"{len(hits)}/3 lines"
+        if label == "jpg":
+            assert pathlib.Path(s.ok("photo", SELF)["path"]).is_file()
+        out[label] = "sent"
+    if s.files_dir:
+        s.ok("files", "-n", 10)
+    return out
+
+
+# ---- the tester room. Each step skips (never fails) without a tester or when the tester does not answer. ----
+
+def tester_messages(s):
+    """What the tester reads, in Korean, so it can be acted on without any other context. A step that needs a text
+    back sends two bubbles: the instruction (step number, time limit) and then, on its own, exactly the text to copy
+    and send back (the *_copy keys), so it can be copied as is. The same texts are printed to the console."""
+    d, limit = s.digits, s.args.tester_timeout
+    head = TESTER_PREFIX
+    copy = f"아래 말풍선을 그대로 복사해서 이 방에 보내 주세요 ({limit}초 안에)"
+    return {
+        "intro": f"{head}] 지금부터 agent-kakao 자동 테스트를 시작합니다. 안내 5개가 차례로 와요. 3개는 안내 바로 아래 "
+                 f"말풍선을 그대로 복사해서 보내 주시면 되고, 1개는 사진과 파일을 보내 주시면 돼요. 이 메시지는 답장 필요 없음",
+        "ask": f"{head} 1/5] {copy}",
+        "ask_copy": f"ok {d}",
+        "ping": f"{head} 2/5] {copy}",
+        "ping_copy": f"ping {d}",
+        "auto": f"{head} 3/5] {copy}. 보내면 자동 응답이 하나 와요",
+        "auto_copy": f"auto {d}",
+        "autoreply": f"{head} 자동응답] 자동 응답 확인 {d}. 답장 필요 없음",
+        "edit": f"{head} 4/5] 이 메시지는 곧 수정된 뒤 삭제됩니다. 답장 필요 없음",
+        "media": f"{head} 5/5] 지금 이 방에 사진 한 장을 보낸 다음, 아무 파일 하나를 보내 주세요 (각각 {limit}초 안에). "
+                 f"복사할 말풍선은 없어요",
+    }
+
+
+
+
+def tell_tester(s, key):
+    """Send one tester message (the intro first, once) and print it; returns the text. After an instruction that has a
+    copy bubble, exactly that bare text may go out next (Suite.guard allows it once), by send or by ask."""
+    if key != "intro" and not s.tester_intro_sent:
+        tell_tester(s, "intro")
+    msgs = tester_messages(s)
+    text = msgs[key]
+    print(f"  tester <- {text}", file=sys.stderr, flush=True)
+    s.ok("send", TESTER, "--stdin", stdin=text)
+    s.pending[TESTER] = text
+    if key == "intro":
+        s.tester_intro_sent = True
+    s.tester_copy_next = msgs.get(f"{key}_copy")
+    return text
+
+
+def copy_bubble(s, key):
+    """The bare copy text for the instruction just sent, as its own bubble; returns it."""
+    text = tester_messages(s)[f"{key}_copy"]
+    print(f"  tester <- {text}", file=sys.stderr, flush=True)
+    s.ok("send", TESTER, "--stdin", stdin=text)
+    s.pending[TESTER] = text
+    return text
+
+
+
+
+@step("tester", ["unread", "unread --folder"])
+def step_tester_unread(s):
+    title = s.tester_title
+    plain = [r["title"] for r in s.ok("unread", "-n", 15)["rooms"]]
+    folder = [r["title"] for r in s.ok("unread", "--folder", "안읽음", "-n", 50)["rooms"]]
+    if title not in plain and title not in folder:
+        raise Skip("the tester room has no unread message; ask the tester to write once before the run")
+    assert title in folder, "unread: the tester room is unread but missing from the 안읽음 folder"
+
+
+@step("tester", ["missed --room", "members"])
+def step_tester_missed(s):
+    data = s.ok("missed", "--room", TESTER, "--peek")
+    # A 1:1 room may or may not show a member list on macOS (live run 2: it did); both answers are fine, nothing else.
+    members = s.run("members", TESTER)
+    member_result = "ok" if members["ok"] else members["error"]["code"]
+    assert member_result in ("ok", "member_list_unavailable"), f"members on the 1:1 room: {member_result}"
+    if members["ok"]:
+        assert members["data"].get("memberCount") in (None, 1, 2), "members: a 1:1 room with more than two members"
+    if TESTER not in data["rooms"]:
+        raise Skip("no message from the tester in the log")
+    assert data["rooms"][TESTER]["count"] >= 1
+
+
+def need_go(s):
+    if not s.tester_go:
+        raise Skip("tester room not validated")
+    if not s.tester_send_on:
+        s.set_tester_send(True)
+
+
+@step("tester", ["ask", "ask --timeout", "ask --stdin"])
+def step_tester_ask(s):
+    need_go(s)
+    tell_tester(s, "ask")
+    text = tester_messages(s)["ask_copy"]
+    print(f"  tester <- {text}", file=sys.stderr, flush=True)
+    data = s.ok("ask", TESTER, "--stdin", "--timeout", s.args.tester_timeout, stdin=text,
+                timeout=s.args.tester_timeout + 120)
+    s.pending[TESTER] = text
+    if not data.get("replied"):
+        raise Skip("tester did not reply")
+    assert data["untrusted"] is True and data["messages"], "ask: replied without messages"
+    assert all(m["sender"] != OWN_SENDER for m in data["messages"]), "ask: our own copy bubble taken as the reply"
+
+
+@step("tester", ["watch --keywords", "watch --hook", "watch --webhook", "watch --webhook-secret", "wait",
+                 "wait --timeout", "missed"])
+def step_tester_watch(s):
+    need_go(s)
+    cursor, secret, sink = f"live-tester-{s.run_id}", uuid.uuid4().hex, Sink()
+    hook_out = s.home / "live" / f"hook-{s.run_id}.jsonl"
+    hook = f"{shlex_quote(sys.executable)} -c \"import sys;open(sys.argv[1],'ab').write(sys.stdin.buffer.read()+b'\\n')\" " \
+           f"{shlex_quote(str(hook_out))}"
+    try:
+        proc, out, err = s.watch("--rooms", TESTER, "--since-last", "--cursor", cursor, "--interval", 5,
+                                 "--keywords", "ping", "--hook", hook, "--webhook", sink.url, "--webhook-secret", secret,
+                                 name=cursor)
+        assert s.wait_for(s.cursor_file(cursor, TESTER).exists, 60), "watch: no baseline cursor"
+        tell_tester(s, "ping")
+        copy_bubble(s, "ping")  # our own bubble: watch, wait and missed skip it by sender, not by text
+        waited = s.ok("wait", TESTER, "--timeout", s.args.tester_timeout, timeout=s.args.tester_timeout + 120)
+        if not waited["replied"]:
+            s.stop(proc, err)
+            raise Skip("tester did not reply")
+        sender = waited["messages"][-1]["sender"]
+        assert sender != OWN_SENDER, "wait: our own copy bubble taken as the tester's reply"
+        # Up to three polls after the reply is in (interval 5), plus room for a slow read.
+        s.wait_for(lambda: out.exists() and "ping" in out.read_text("utf-8").lower(), 45, 2)
+        code, envelope = s.stop(proc, err)
+        assert code == 0 and envelope and envelope["ok"], "watch: unclean stop"
+        events = [json.loads(x) for x in out.read_text("utf-8").splitlines() if x.strip()]
+        pings = [e for e in events if e.get("type") == "message" and "ping" in e.get("text", "").lower()]
+        # The watch reports each room it could not read on stderr ({"type": "error", "code": ...}); name them, so
+        # "0 events" tells a watch that never saw the room apart from one that saw it and filtered the message out.
+        problems = sorted({e.get("code") for e in watch_diagnostics(err) if e.get("type") == "error"})
+        assert len(pings) == 1, (f"watch: {len(pings)} ping events, expected exactly 1 ({len(events)} events in all; "
+                                 f"read errors in the watch: {problems or 'none'})")
+        e = pings[0]
+        assert e["room"] == TESTER and e["untrusted"] is True and e["sender"] == sender and e["sender"] != OWN_SENDER
+        assert hook_out.exists() and "ping" in hook_out.read_text("utf-8").lower(), "watch --hook got no event"
+        assert envelope["data"]["webhook"]["delivered"] >= 1 and sink.posts, "webhook: nothing delivered"
+        for headers, body in sink.posts:
+            assert verify_signature(secret, headers, body), "webhook: HMAC over <timestamp>.<body> does not verify"
+            assert not verify_signature(secret + "x", headers, body)
+        rerun = s.ok("watch", "--rooms", TESTER, "--cursor", cursor, "--keywords", "ping", "--interval", 5,
+                     "--duration", 6, timeout=120)
+        assert rerun["events"] == [], "watch rerun replayed the tester message"
+        missed = s.ok("missed", "--room", TESTER, "--peek")["rooms"].get(TESTER)
+        assert missed and any("ping" in m["text"].lower() for m in missed["messages"]), "missed: no tester message"
+    finally:
+        sink.close()
+
+
+@step("tester", ["autoreply", "autoreply --rooms", "autoreply --hook", "autoreply --keywords", "autoreply --no-approve",
+                 "autoreply --every", "autoreply --interval", "autoreply --duration"])
+def step_tester_autoreply(s):
+    need_go(s)
+    key = f"auto {s.digits}"
+    tell_tester(s, "auto")
+    copy_bubble(s, "auto")  # holds the keyword too; autoreply answers only messages from others
+    reply = tester_messages(s)["autoreply"]
+    hook = f"{shlex_quote(sys.executable)} -c \"print({reply!r})\""
+    if s.tester_sends >= TESTER_MAX_SENDS:
+        raise Skip("tester message cap reached")
+    s.tester_sends += 1  # the reply autoreply sends
+    data = s.ok("autoreply", "--rooms", TESTER, "--keywords", key, "--hook", hook, "--no-approve", "--every", 3600,
+                "--interval", 5, "--duration", s.args.tester_timeout, timeout=s.args.tester_timeout + 180)
+    sent = [r for r in data["replies"] if r.get("sent") is True]
+    if not sent:
+        first = data["replies"][0] if data["replies"] else {}
+        raise Skip("tester did not reply" if not first else
+                   f"no reply sent: {first.get('skipped') or first.get('error') or 'unknown'}")
+    assert sent[0]["reply"] == reply
+    assert key in sent[0].get("to", ""), "autoreply answered something other than the tester's auto text"
+    s.pending[TESTER] = reply
+
+
+@step("tester", ["recent", "digest"])
+def step_tester_rooms(s):
+    data = s.ok("recent", "--rooms", f"{SELF},{TESTER}", "--minutes", 120)
+    digest = s.ok("digest", "--minutes", 120)["rooms"]
+    assert TESTER in digest, "digest: no tester room"
+    return {"recent_keys": len(data.get("rooms", data))}
+
+
+@step("tester", ["edit", "unsend --everyone"])
+def step_tester_edit_unsend(s):
+    need_go(s)
+    text = tell_tester(s, "edit")
+    time.sleep(1)
+    out = s.run("edit", TESTER, "--stdin", stdin=text + " (수정됨)")
+    if not out["ok"] and out["error"]["code"] == "not_own_message":
+        raise Skip("the tester wrote after it; the suite's message is no longer the last")
+    assert out["ok"] and out["data"]["edited"] is True, "edit in the tester room failed"
+    s.pending[TESTER] = text + " (수정됨)"
+    s.unsend(TESTER, everyone=True)
+
+
+@step("tester", ["photo", "photo --ocr", "files"])
+def step_tester_media(s):
+    need_go(s)
+    tell_tester(s, "media")
+
+    def last_is(pattern):
+        msgs = s.last_messages(TESTER, 2)
+        return bool(msgs) and msgs[-1]["sender"] != OWN_SENDER and re.match(pattern, msgs[-1]["text"]) is not None
+    if not s.wait_for(lambda: last_is(r"^사진( \d+장)?$"), s.args.tester_timeout, 10):
+        raise Skip("tester did not reply with a photo")
+    shot = s.ok("photo", TESTER, "--ocr")
+    assert pathlib.Path(shot["path"]).is_file() and ("ocr" in shot or "ocr_error" in shot)
+    if not s.wait_for(lambda: last_is(r"^파일: "), s.args.tester_timeout, 10):
+        raise Skip("tester did not send a file")
+    if not s.files_dir:
+        raise Skip("no download folder to list the tester's file in")
+    listed = s.ok("files", "-n", 10)["files"]
+    return {"photo_ocr": "ok" if "ocr" in shot else "error", "files_listed": len(listed)}
+
+
+def shlex_quote(text):
+    import shlex
+    return shlex.quote(text)
+
+
+# ---- the run ----
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description="agent-kakao manual live regression suite (macOS, your own chat only)")
+    ap.add_argument("--cli", default="agent-kakao", help="agent-kakao executable to test (default: on PATH)")
+    ap.add_argument("--self-title", help="exact window title of your own chat; default: the one 전체 row of kind self")
+    ap.add_argument("--home", help="scratch AGENT_KAKAO_HOME (default: a new temp dir)")
+    ap.add_argument("--json", help="write the JSON report here")
+    ap.add_argument("--only", help="comma-separated step names to run")
+    ap.add_argument("--rerun", metavar="REPORT", help="a previous --json report: run its failed and skipped steps (and "
+                                                       "the steps they need) again; each result shows the old status")
+    ap.add_argument("--skip", help="comma-separated step names to leave out")
+    ap.add_argument("--no-send", action="store_true", help="read-side steps only; the runner refuses every send")
+    ap.add_argument("--download-dir", help="KakaoTalk's download folder for the files steps")
+    who = ap.add_mutually_exclusive_group()
+    who.add_argument("--tester", help="exact title of a 1:1 room whose person agreed to help (env AGENT_KAKAO_TESTER); "
+                                      "default: the one 1:1 room titled tester or 테스터, if any")
+    who.add_argument("--no-tester", action="store_true", help="run no tester steps, even when a tester room exists")
+    ap.add_argument("--tester-timeout", type=int, default=45, help="seconds to wait for the tester per step")
+    ap.add_argument("--quick", action="store_true", help="about 1-2 minutes: no history scroll, no wait for the "
+                                                         "scheduled message, no tester steps unless --tester is given")
+    ap.add_argument("--keep-home", action="store_true", help="keep the scratch home (default: a temp home this run "
+                                                            "made is deleted at the end)")
+    ap.add_argument("--list", action="store_true", help="print the steps and exit")
+    ap.add_argument("--self-check", action="store_true", help="static checks only; starts no CLI")
+    args = ap.parse_args(argv)
+    if args.tester_timeout < 10:
+        ap.error("--tester-timeout is at least 10")
+    names = {st["name"] for st in STEPS}
+    if args.rerun:
+        try:
+            load_previous(args.rerun)
+        except (OSError, ValueError, AttributeError) as e:
+            ap.error(f"--rerun: cannot read {args.rerun}: {e}")
+    for flag in ("only", "skip"):
+        bad = [x for x in split(getattr(args, flag)) if x not in names]
+        if bad:
+            ap.error(f"--{flag}: unknown steps {bad}")
+    return args
+
+
+def split(value):
+    return [v.strip() for v in (value or "").split(",") if v.strip()]
+
+
+# Steps that need another step first in a fresh scratch home (its log, its sent message). A rerun adds them.
+DEPENDS = {
+    "paging": ["read"], "missed": ["read"], "search_none": ["read"], "stats": ["read"], "export": ["read"],
+    "digest": ["read"], "todos": ["read"], "style": ["read"], "full_last": ["read"],
+    "tester_rooms": ["read", "tester_ask"],
+}
+
+
+def load_previous(path):
+    """{step: entry} of a previous --json report, and its run_id. Entries keep their own history."""
+    data = json.loads(pathlib.Path(path).read_text("utf-8"))
+    return {r["step"]: r for r in data.get("steps", []) if isinstance(r, dict) and "step" in r}, data.get("run_id")
+
+
+def rerun_names(previous):
+    """The steps to run again: every fail and skip (a "run stopped" step is a skip) of the previous report, plus the
+    steps they depend on."""
+    want = {name for name, r in previous.items() if r.get("status") in ("fail", "skip")}
+    for name in list(want):
+        want.update(DEPENDS.get(name, []))
+    return want
+
+
+def selected(args, previous=None):
+    only, skip = set(split(args.only)), set(split(args.skip))
+    again = rerun_names(previous) if previous is not None else None
+    out = []
+    for st in STEPS:
+        if only and st["name"] not in only or st["name"] in skip:
+            continue
+        if again is not None and st["name"] not in again:
+            continue
+        if args.no_send and st["kind"] != "read":
+            continue
+        out.append(st)
+    return out
+
+
+def surface_from_help(run_help):
+    """{"cmd": [options]} parsed from `--help` texts; run_help(args) returns one help text. Touches nothing: argparse
+    prints help and exits before agent-kakao creates a backend."""
+    top = run_help([])
+    usage = re.search(r"\{([a-z][a-z,-]*)\}", top)
+    if not usage:
+        raise ValueError("no command list in the top-level --help")
+    surface = {}
+    for name in usage.group(1).split(","):
+        text = run_help([name])
+        opts = set()
+        for line in text.splitlines():
+            m = re.match(r"^  (-[^\s,]+(?:, -[^\s,]+)*)", line)
+            if m:
+                opts.update(o for o in m.group(1).split(", ") if o not in ("-h", "--help"))
+        if name == "room":
+            actions = re.search(r"\{(read,[a-z,]+)\}", text)
+            opts.update(f"room {a}" for a in (actions.group(1).split(",") if actions else ()))
+        surface[name] = sorted(opts)
+    return surface
+
+
+def cli_surface(cli_path=None, env=None, cwd=None):
+    """The CLI surface of the agent-kakao under test (from its --help), or, with no path, of this checkout's
+    agent_kakao (imported by path from next to this file, never from the current folder)."""
+    if cli_path:
+        def run_help(args):
+            out = subprocess.run([cli_path, *args, "--help"], capture_output=True, timeout=60, env=env, cwd=cwd)
+            return out.stdout.decode("utf-8", "replace")
+        return surface_from_help(run_help)
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from agent_kakao import cli
+    surface = {}
+    for action in cli.parser()._subparsers._group_actions:
+        for name, sub in action.choices.items():
+            surface[name] = sorted({o for a in sub._actions for o in a.option_strings if o.startswith("-")
+                                    and o not in ("-h", "--help")} | ({"room " + c for c in ("read", "mute", "pin", "hide")}
+                                                                       if name == "room" else set()))
+    return surface
+
+
+
+
+def coverage_plan(surface=None):
+    planned = {c for st in STEPS for c in st["covers"]}
+    rows, missing = [], []
+    for cmd, opts in sorted((surface or cli_surface()).items()):
+        for item in [cmd] + [o if o.startswith("room ") else f"{cmd} {o}" for o in opts]:
+            if item in planned:
+                rows.append((item, "step", next(st["name"] for st in STEPS if item in st["covers"])))
+            elif SKIPS.get(item):
+                rows.append((item, "skip", SKIPS[item]))
+            else:
+                missing.append(item)
+                rows.append((item, "none", "neither a step nor a skip reason (new in this CLI?)"))
+    return rows, missing, planned
+
+
+
+
+def self_check():
+    """Validate steps, arguments and the coverage plan; start no CLI and touch nothing."""
+    names = [st["name"] for st in STEPS]
+    assert len(names) == len(set(names)), "duplicate step names"
+    rows, missing, planned = coverage_plan()
+    assert not missing, f"commands/options neither covered nor skipped: {missing}"
+    surface = cli_surface()
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
+
+    def repo_help(args):  # this checkout's CLI by module; --help exits before any backend exists
+        out = subprocess.run([sys.executable, "-m", "agent_kakao.cli", *args, "--help"], capture_output=True,
+                             timeout=60, env=env, cwd=ROOT)
+        return out.stdout.decode("utf-8", "replace")
+    assert surface_from_help(repo_help) == surface, "parsing --help disagrees with the parser"
+    known = set(surface) | {f"{c} {o}" if not o.startswith("room ") else o for c, os_ in surface.items() for o in os_}
+    unknown = sorted(planned - known)
+    assert not unknown, f"steps cover things the CLI does not have: {unknown}"
+    stale = sorted(k for k in SKIPS if k not in known)
+    assert not stale, f"SKIPS names things the CLI does not have: {stale}"
+    for argv in (["--no-send"], ["--only", "status,read"], ["--skip", "mcp"], ["--tester", "Kim", "--tester-timeout", "30"],
+                 ["--home", "/tmp/x", "--json", "/tmp/r.json", "--cli", "/bin/echo", "--self-title", "Me"]):
+        parse_args(argv)
+    for bad in (["--only", "nope"], ["--skip", "nope"], ["--tester-timeout", "5"], ["--tester", "Kim", "--yes"]):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                parse_args(bad)
+        except SystemExit:
+            continue
+        raise AssertionError(f"{bad} was accepted")
+    no_send = selected(parse_args(["--no-send"]))
+    assert no_send and all(st["kind"] == "read" for st in no_send), "--no-send selects a sending step"
+    assert all(not ({c.split()[0] for c in st["covers"]} & MUTATING) for st in no_send), "a read step covers a mutating command"
+    assert [st["name"] for st in selected(parse_args(["--only", "status,read"]))] == ["status", "read"]
+    tester_steps = [st for st in STEPS if st["kind"] == "tester"]
+    assert tester_steps and all(st["name"].startswith("tester_") for st in tester_steps), "tester steps are named tester_*"
+    # the runner's own refusals
+    fake = Suite(parse_args(["--no-send"]))
+    for argv in (["send", SELF, "x"], ["unsend", SELF], ["room", SELF, "mute"], ["safe-mode", "on"]):
+        try:
+            fake.guard(argv, None)
+        except Refused:
+            continue
+        raise AssertionError(f"--no-send did not refuse {argv}")
+    fake.guard(["send", SELF, "x", "--dry-run"], None)
+    live = Suite(parse_args(["--tester", "Kim"]))
+    live.tester_ok = live.tester_go = True
+    for argv, stdin in ((["send", TESTER, "hello"], None), (["ask", TESTER, "--stdin"], "hello"),
+                        (["send-file", TESTER, "/tmp/a.png"], None)):
+        try:
+            live.guard(argv, stdin)
+        except Refused:
+            continue
+        raise AssertionError(f"the tester guard let {argv} through")
+    try:
+        live.guard(["send", TESTER, "--stdin"], PREFIX + "x")
+        raise AssertionError("a tester message without the Korean test prefix went through")
+    except Refused:
+        pass
+    for _ in range(TESTER_MAX_SENDS):
+        live.guard(["send", TESTER, "--stdin"], TESTER_PREFIX + " 1/5] x")
+    try:
+        live.guard(["send", TESTER, "--stdin"], TESTER_PREFIX + " 1/5] x")
+        raise AssertionError("the tester cap did not hold")
+    except Refused:
+        pass
+    unvalidated = Suite(parse_args(["--tester", "Kim"]))
+    try:
+        unvalidated.guard(["send", TESTER, "--stdin"], TESTER_PREFIX + " 1/5] x")
+        raise AssertionError("a tester send went out before the room was validated as a 1:1 room")
+    except Refused:
+        pass
+    msgs = tester_messages(Suite(parse_args(["--tester", "Kim", "--tester-timeout", "45"])))
+    copies = {k: v for k, v in msgs.items() if k.endswith("_copy")}
+    assert len(msgs) <= TESTER_MAX_SENDS, "more tester messages than the cap"
+    for key, m in msgs.items():
+        if key in copies:
+            assert not m.startswith(TESTER_PREFIX) and re.fullmatch(r"(ok|ping|auto) \d{6}", m), f"copy bubble {key}: {m}"
+            assert key.removesuffix("_copy") in msgs and "복사해서" in msgs[key.removesuffix("_copy")]
+            continue
+        assert m.startswith(TESTER_PREFIX), f"tester message {key} without the prefix"
+        assert "답장 필요 없음" in m or ("보내 주세요" in m and "45초 안에" in m), f"tester message {key} is unclear"
+        if key not in ("intro", "autoreply"):
+            assert re.search(r" \d/5\]", m), f"tester message {key} has no step number"
+    copier = Suite(parse_args(["--tester", "Kim"]))
+    copier.tester_ok = copier.tester_go = True
+    for argv, stdin in ((["send", TESTER, "--stdin"], "ping 123456"),):  # a bare text with no instruction before it
+        try:
+            copier.guard(argv, stdin)
+            raise AssertionError("a bare tester text went out without its instruction")
+        except Refused:
+            pass
+    copier.guard(["send", TESTER, "--stdin"], msgs["ping"])
+    copier.tester_copy_next = msgs["ping_copy"]  # what tell_tester sets after the instruction went out
+    try:
+        copier.guard(["send", TESTER, "--stdin"], "auto 123456")
+        raise AssertionError("a bare text other than the expected copy went out")
+    except Refused:
+        pass
+    copier.guard(["send", TESTER, "--stdin"], msgs["ping_copy"])
+    try:
+        copier.guard(["send", TESTER, "--stdin"], msgs["ping_copy"])
+        raise AssertionError("the copy bubble went out twice")
+    except Refused:
+        pass
+    assert copier.tester_sends == 2, "copy bubbles count toward the cap"
+    # who the tester is: tester/테스터 found by itself, --tester overrides, --no-tester turns it off
+    one = {"kind": None, "memberCount": None}
+    chats = [{"title": "Me", "kind": "self", "memberCount": None}, {"title": "Tester", **one},
+            {"title": "Kim", **one}, {"title": "tester", "kind": None, "memberCount": 5}]
+    assert pick_tester(chats, None, "Me") == ("Tester", None), "auto-detect a 1:1 room titled tester"
+    assert pick_tester([{"title": "테스터", **one}], None, "Me")[0] == "테스터", "auto-detect 테스터"
+    assert pick_tester(chats, "Kim", "Me") == ("Kim", None), "--tester overrides auto-detection"
+    assert pick_tester([{"title": "Kim", **one}], None, "Me")[0] is None, "no tester room: none"
+    assert pick_tester([{"title": "tester", **one}, {"title": "테스터", **one}], None, "Me")[0] is None, "two: none"
+    assert pick_tester([{"title": "tester", "kind": None, "memberCount": 3}], None, "Me")[0] is None, "a group is no tester"
+    assert pick_tester([{"title": "tester", "kind": "open", "memberCount": None}], None, "Me")[0] is None, "open chat"
+    assert pick_tester(chats, "Me", "Me")[0] is None, "your own chat is no tester"
+    os.environ["AGENT_KAKAO_TESTER"], saved = "Env", os.environ.get("AGENT_KAKAO_TESTER")
+    try:
+        assert Suite(parse_args(["--no-tester"])).tester_title is None, "--no-tester ignores AGENT_KAKAO_TESTER"
+        assert Suite(parse_args([])).tester_title == "Env"
+    finally:
+        if saved is None:
+            os.environ.pop("AGENT_KAKAO_TESTER")
+        else:
+            os.environ["AGENT_KAKAO_TESTER"] = saved
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            parse_args(["--tester", "Kim", "--no-tester"])
+        raise AssertionError("--tester and --no-tester together were accepted")
+    except SystemExit:
+        pass
+    # generated files
+    png = token_png("LIVE 012345")
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and zlib.crc32(png[12:29]) & 0xFFFFFFFF == struct.unpack(">I", png[29:33])[0]
+    assert png_with_text(FIXTURE.read_bytes(), "k", "v")[37:41] == b"tEXt"
+    pdf = tiny_pdf("agent-kakao live test")
+    assert pdf.startswith(b"%PDF-1.4") and pdf.rstrip().endswith(b"%%EOF")
+    xref = int(pdf.rsplit(b"startxref\n", 1)[1].split(b"\n")[0])
+    assert pdf[xref:xref + 4] == b"xref"
+    assert envelope_of('{"a":1}\n{\n  "version": "1", "ok": true\n}\n') == {"version": "1", "ok": True}
+    prompts = 'Continue? (y/n) [n]: Title: {\n  "version": "1",\n  "ok": true\n}'
+    assert envelope_of(prompts) == {"version": "1", "ok": True}, "init prompts before the envelope"
+    assert envelope_of('{"type":"message"}\n{"version": "1", "ok": true}') == {"version": "1", "ok": True}
+    seen = "녕하세요 반갑습니[\n오늘 _ 회의는\n3시입니[\nHeLLo OCR test 2026"
+    assert fixture_hits(seen)[:2] == FIXTURE_LINES[:2], "fuzzy OCR match"
+    assert fixture_hits("nothing here") == []
+    # pacing follows the scratch config's limits, room first, then defaults, then the product's
+    with tempfile.TemporaryDirectory() as tmp:
+        paced = Suite(parse_args(["--quick"]))
+        paced.home = pathlib.Path(tmp)
+        paced.write_config({"rooms": {TESTER: {"title": "t", **TESTER_LIMITS}}, "defaults": dict(SELF_LIMITS)})
+        assert paced.limit(SELF, "min_interval_s") == SELF_LIMITS["min_interval_s"]
+        assert paced.limit(TESTER, "min_interval_s") == TESTER_LIMITS["min_interval_s"]
+        paced.write_config({"rooms": {}})
+        assert paced.limit(SELF, "max_per_minute") == 10, "the product's default when the config says nothing"
+        paced.write_config({"rooms": {}, "defaults": dict(SELF_LIMITS)})
+        paced.last_send, paced.send_times = time.monotonic(), []
+        t0 = time.monotonic()
+        paced.pace(SELF)
+        waited = time.monotonic() - t0
+        assert SELF_LIMITS["min_interval_s"] <= waited < SELF_LIMITS["min_interval_s"] + GAP_MARGIN_S + 0.5, waited
+        paced.last_send = 0.0
+        t0 = time.monotonic()
+        paced.pace(SELF)
+        assert time.monotonic() - t0 < 0.1, "no wait once the gap has passed"
+    # a tester room that cannot be reached again stops the tester steps, not the run; other probe failures still abort
+    with tempfile.TemporaryDirectory() as tmp:
+        for failure, lost in (("composer probe in tester failed: room_not_found", True),
+                              ("the tester composer is editing a message (edit mode); fix it", False)):
+            gone = Suite(parse_args(["--tester", "Kim"]))
+            gone.home = pathlib.Path(tmp)
+            gone.write_config({"send_enabled": True, "rooms": {TESTER: {"title": "Kim", "send": True}}})
+            gone.tester_send_on = True
+
+            def fake_probe(alias=SELF, failure=failure):
+                if alias == TESTER:
+                    raise Abort(failure)
+            gone.probe = fake_probe
+            try:
+                gone.probes()
+                assert lost and gone.tester_lost and not gone.tester_send_on, "tester room loss not handled"
+                assert gone.config()["rooms"][TESTER]["send"] is False, "sending to the lost tester room stays on"
+            except Abort:
+                assert not lost, "a lost tester room aborted the whole run"
+    assert watch_diagnostics(pathlib.Path(tmp) / "missing") == []
+    # --rerun: failed and skipped steps plus what they need; each result keeps the old status and history
+    with tempfile.TemporaryDirectory() as tmp:
+        old = pathlib.Path(tmp) / "old.json"
+        old.write_text(json.dumps({"run_id": "r1", "steps": [
+            {"step": "status", "status": "pass"}, {"step": "stats", "status": "fail", "reason": "x"},
+            {"step": "tester_media", "status": "skip", "reason": "run stopped"}, {"step": "gone", "status": "fail"}]}),
+            "utf-8")
+        args = parse_args(["--rerun", str(old)])
+        previous, run_id = load_previous(old)
+        names = [st["name"] for st in selected(args, previous)]
+        assert names == ["read", "stats", "tester_media"], names
+        assert [st["name"] for st in selected(parse_args(["--rerun", str(old), "--only", "stats"]), previous)] == ["stats"]
+        again = Suite(args)
+        again.results = [{"step": "stats", "status": "pass", "seconds": 1}]
+        with contextlib.redirect_stderr(io.StringIO()):
+            report(again, args, "v", None, time.monotonic())
+        by = {r["step"]: r for r in again.results}
+        assert by["stats"]["previous"] == "fail" and by["stats"]["history"][-1]["run_id"] == "r1"
+        assert by["status"].get("carried") and by["status"]["status"] == "pass", "a step not rerun lost its result"
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                parse_args(["--rerun", str(pathlib.Path(tmp) / "missing.json")])
+            raise AssertionError("--rerun accepted a missing report")
+        except SystemExit:
+            pass
+    me_row = {"title": "Me", "kind": "self", "memberCount": None}
+    check_self_title([me_row, {"title": "Kim", "kind": None, "memberCount": None}], "Me", [])
+    for rows_, windows_ in (([me_row, {"title": "Me", "kind": None, "memberCount": None}], []), ([me_row], ["Me"])):
+        try:
+            check_self_title(rows_, "Me", windows_)
+            raise AssertionError("a self title shared with another room, or already open, was accepted")
+        except SystemExit:
+            pass
+    with tempfile.TemporaryDirectory() as tmp:
+        home = safe_home(pathlib.Path(tmp) / "h")
+        (home / "data").mkdir()
+        (home / "data" / "state.json").write_text("{}", "utf-8")
+        assert not (safe_home(home) / "data" / "state.json").exists(), "a reused --home kept its state"
+    quick = [st["name"] for st in selected(parse_args(["--quick"]))]
+    assert "history" in quick and "schedule" in quick, "--quick keeps the steps; they skip their long waits"
+    assert parse_args([]).tester_timeout == 45
+    assert screen_is_locked('  "CGSSessionScreenIsLocked"=Yes\n') and not screen_is_locked('"IOConsoleLocked"=No')
+    assert not screen_is_locked('"CGSSessionScreenIsLocked"=No')
+    if sys.platform == "darwin" and shutil.which("cupsfilter") and shutil.which("sips"):
+        with tempfile.TemporaryDirectory() as tmp:
+            assert korean_png(pathlib.Path(tmp), fixture=False)[:8] == b"\x89PNG\r\n\x1a\n", "rendered Korean PNG"
+    secret, body = "s3cret", b'{"type":"message"}'
+    sig = "sha256=" + hmac.new(secret.encode(), b"1700000000." + body, hashlib.sha256).hexdigest()
+    assert verify_signature(secret, {"X-Agent-Kakao-Timestamp": "1700000000", "X-Agent-Kakao-Signature": sig}, body)
+    assert not verify_signature("other", {"X-Agent-Kakao-Timestamp": "1700000000", "X-Agent-Kakao-Signature": sig}, body)
+    workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text("utf-8")
+    assert "tests/live" not in workflow and "live_check" not in workflow, "the live suite must never run in CI"
+    assert set(MCP_CALLS).isdisjoint(MCP_SKIPPED)
+    # the scratch home: owner-only, deleted by default, kept with --keep-home, a named --home never deleted
+    with contextlib.redirect_stderr(io.StringIO()):
+        for keep in (False, True):
+            probe = Suite(parse_args([]))
+            probe.home, probe.home_created = new_home(), True
+            assert probe.home.stat().st_mode & 0o777 == 0o700, "the scratch home is not 0700"
+            (probe.home / "data").mkdir()
+            retire_home(probe, keep)
+            assert probe.home.exists() is keep, f"scratch home {'deleted despite' if keep else 'kept without'} --keep-home"
+            if keep:
+                shutil.rmtree(probe.home)
+        with tempfile.TemporaryDirectory() as tmp:
+            named = Suite(parse_args([]))
+            named.home = safe_home(pathlib.Path(tmp) / "named")
+            assert named.home.stat().st_mode & 0o777 == 0o700, "--home is not 0700"
+            retire_home(named, False)
+            assert named.home.exists(), "a --home the person named was deleted"
+    sys.path.insert(0, str(ROOT))
+    from agent_kakao import cli
+    mcp_tools = {f"kakao_{n.replace('-', '_')}" for n, spec in cli.COMMANDS.items() if spec[1]}
+    assert mcp_tools == set(MCP_CALLS) | set(MCP_SKIPPED), f"MCP plan differs: {sorted(mcp_tools ^ (set(MCP_CALLS) | set(MCP_SKIPPED)))}"
+    print(f"live suite self-check ok: {len(STEPS)} steps, {len(rows)} commands/options planned "
+          f"({sum(1 for r in rows if r[1] == 'skip')} skipped with a reason), {len(mcp_tools)} MCP tools planned")
+
+
+def safe_home(path):
+    """A --home the person named: empty or made by this suite before, never the real ~/.agent-kakao. It is made
+    owner-only (0700) and is never deleted by the suite."""
+    real = pathlib.Path(os.path.realpath(os.path.expanduser(path)))
+    default = pathlib.Path(os.path.realpath(pathlib.Path.home() / ".agent-kakao"))
+    env_home = os.environ.get("AGENT_KAKAO_HOME")
+    if real == default or (env_home and real == pathlib.Path(os.path.realpath(env_home))):
+        raise SystemExit(f"refusing --home {real}: that is a real agent-kakao home")
+    if real.exists() and any(real.iterdir()) and not (real / MARKER).exists():
+        raise SystemExit(f"refusing --home {real}: not empty and not made by this suite")
+    real.mkdir(mode=0o700, parents=True, exist_ok=True)
+    real.chmod(0o700)
+    reused = (real / MARKER).exists()
+    (real / MARKER).write_text("agent-kakao live suite scratch home\n", "utf-8")
+    if reused:  # a fresh run: no send counts, ops, circuit or last-sent message carried over from the last one
+        (real / "data" / "state.json").unlink(missing_ok=True)
+    return real
+
+
+
+
+def preflight(s):
+    args = s.args
+    if sys.platform != "darwin":
+        raise SystemExit("the live suite runs on macOS only (Windows-only paths are skipped by design)")
+    found = shutil.which(args.cli) or (args.cli if os.access(args.cli, os.X_OK) else None)
+    s.cli_path = os.path.abspath(found) if found else None  # commands run with the scratch home as cwd
+    if not s.cli_path:
+        raise SystemExit(f"no agent-kakao at {args.cli}; pass --cli PATH")
+    if args.home:
+        s.home = safe_home(args.home)
+    else:
+        s.home, s.home_created = new_home(), True
+    s.env = {**os.environ, "AGENT_KAKAO_HOME": str(s.home), "PYTHONUTF8": "1"}
+    for key in ("AGENT_KAKAO_WEBHOOK_SECRET", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
+        s.env.pop(key, None)  # an empty PYTHONPATH entry would run the code of the current folder instead
+    for cmd, words in NEEDS.items():
+        out = subprocess.run([s.cli_path, cmd, "--help"], capture_output=True, timeout=60, env=s.env, cwd=s.home)
+        text = out.stdout.decode("utf-8", "replace")
+        lacking = [w for w in words if w not in text]
+        if out.returncode or lacking:
+            raise SystemExit(f"{s.cli_path} lacks {cmd} {lacking or '(no such command)'}: install the current main "
+                             "(python3 -m venv VENV && VENV/bin/pip install -e .) and pass --cli VENV/bin/agent-kakao")
+    version = subprocess.run([s.cli_path, "--version"], capture_output=True, timeout=60, env=s.env,
+                             cwd=s.home).stdout.decode().strip()
+    print(f"agent-kakao {version} at {s.cli_path}", file=sys.stderr)
+    s.write_config({"send_enabled": True, "rooms": {}, "defaults": dict(SELF_LIMITS)})
+    if screen_is_locked():
+        raise SystemExit(LOCKED_MESSAGE)
+    listing = s.run("rooms", "--folder", "전체")  # switches the folder and back; opens nothing
+    if not listing.get("ok"):
+        code = (listing.get("error") or {}).get("code")
+        raise SystemExit({"screen_locked": LOCKED_MESSAGE,
+                          "kakao_not_running": "KakaoTalk is not running: start it and log in",
+                          "chat_tab_unavailable": "KakaoTalk's main window (the chat list) cannot be reached: open "
+                                                  "KakaoTalk, log in and leave its main window open",
+                          }.get(code, f"the chat list could not be read ({code})"))
+    rows = listing["data"]["rooms"]
+    own = [r for r in rows if r.get("kind") == "self"]
+    if not s.self_title:
+        if len(own) != 1:
+            raise SystemExit(f"found {len(own)} own-chat rows in 전체; pass --self-title")
+        s.self_title = own[0]["title"]
+    elif sum(1 for r in own if r["title"] == s.self_title) != 1:
+        raise SystemExit("--self-title does not match exactly one own-chat (나와의 채팅) row in 전체; nothing was sent")
+    check_self_title(rows, s.self_title, s.ok("open-windows"))
+    s.ok("add", SELF, s.self_title, "--send")
+    if args.download_dir:
+        s.files_dir = pathlib.Path(args.download_dir).expanduser()
+    else:
+        for guess in (pathlib.Path.home() / "Documents" / "카카오톡 받은 파일", pathlib.Path.home() / "Downloads" / "KakaoTalk"):
+            if guess.is_dir():
+                s.files_dir = guess
+                break
+    if s.files_dir and not s.files_dir.is_dir():
+        raise SystemExit(f"--download-dir {s.files_dir} is not a folder")
+    s.probes()
+    s.ready = True
+    if not args.no_send and not args.no_tester:
+        tester_preflight(s, rows)
+    return version
+
+
+TESTER_NAMES = ("tester", "테스터")  # a KakaoTalk contact by this name is picked up without --tester
+
+
+def check_self_title(rows, title, open_windows):
+    """Sends find a room by its window first (bridge.hwnd), so the self chat's title must name nothing else: exactly
+    one row in 전체 of any kind (a friend saved under your own name would be a second one), and no chat window open
+    with it yet, since that window could be the friend's. Raises SystemExit, before anything is sent."""
+    same = sum(1 for r in rows if r.get("title") == title)
+    if same != 1:
+        raise SystemExit(f"{same} chat-list rows are titled like your own chat (another room has the same name); "
+                         "nothing was sent")
+    if title in (open_windows or []):
+        raise SystemExit("a chat window titled like your own chat is already open; close every KakaoTalk chat window "
+                         "with that title and run again (it could be another room of the same name); nothing was sent")
+
+
+def plain_one_to_one(row):
+    """A chat-list row that is neither your own chat, an open or team chat, nor a group. The chat list gives no
+    positive 1:1 signal: a group shows N명 (memberCount), a 1:1 room shows nothing, so this depends on that member-count
+    parser (backends/maclists.row_facts). A group whose count could not be read would pass; the tester room is a
+    contact you chose, and every message to it says what it is."""
+    return row.get("kind") is None and row.get("memberCount") is None
+
+
+def pick_tester(rows, title=None, self_title=None):
+    """(title, note) of the tester's 1:1 room: the named one, else the one row titled tester or 테스터 (any case).
+    title None means none to use; the note says why."""
+    if title is None:
+        found = [r for r in rows if r.get("title", "").casefold() in TESTER_NAMES and plain_one_to_one(r)]
+        if not found:
+            return None, "no 1:1 room titled tester or 테스터; tester steps skipped"
+        if len(found) > 1:
+            return None, "several 1:1 rooms titled tester or 테스터; pass --tester; tester steps skipped"
+        title = found[0]["title"]
+    if title == self_title:
+        return None, "the tester room is your own chat; tester steps skipped"
+    same = [r for r in rows if r.get("title") == title]
+    if len(same) != 1 or not plain_one_to_one(same[0]):
+        return None, "the tester room is not exactly one plain 1:1 row in 전체; tester steps skipped"
+    return title, None
+
+
+def tester_preflight(s, rows):
+    title, note = pick_tester(rows, s.tester_title, s.self_title)
+    s.tester_title = title
+    if note:
+        s.notes.append(note)
+        return
+    s.tester_ok = True
+    cfg = s.config()
+    cfg["rooms"][TESTER] = {"title": s.tester_title, "send": False, "max_sends": TESTER_MAX_SENDS, **TESTER_LIMITS,
+                            "autoreply_max_per_hour": 1}
+    s.write_config(cfg)
+    plan = list(tester_messages(s).values())
+    # The tester room itself is the permission (the person agreed); say once what goes out, then go on.
+    print(f"tester: up to {len(plan)} messages, each starting {TESTER_PREFIX!r}: " + " | ".join(plan), file=sys.stderr)
+    s.tester_go = True
+
+
+def cleanup(s):
+    """Always: stop processes, empty the queue, safe mode off, files off, unsend, restore mute, drop the tester,
+    probe. Every action is guarded on its own, so one failure never skips the rest."""
+    for proc in list(s.procs):
+        try:
+            proc.send_signal(signal.SIGINT)
+            proc.wait(20)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            s.leftovers.append("a watch/autoreply process had to be killed")
+    s.procs.clear()
+    if not s.ready:
+        return
+
+    def attempt(label, fn):
+        try:
+            fn()
+        except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 - cleanup goes on whatever one action raised
+            s.leftovers.append(f"{label}: {type(e).__name__}: {e}")
+    attempt("queue", s.empty_queue)
+    if s.safe_touched or s.config().get("safe_mode"):
+        attempt("safe-mode off", lambda: s.ok("safe-mode", "off"))
+    if s.config().get("files"):
+        attempt("files off", lambda: s.files_switch(False))
+    for alias in (SELF, TESTER):
+        attempt(f"unsend {alias}", lambda a=alias: s.tidy(a))
+        if s.pending.get(alias):
+            s.leftovers.append(f"{alias}: the suite's last message is still in the chat")
+    if s.tester_sends:  # only the last message can be unsent, so earlier instructions and copy bubbles stay
+        s.leftovers.append(f"{TESTER}: up to {s.tester_sends} test messages (instructions, copy bubbles) stay in the "
+                           "room by design; agent-kakao unsends only the last one")
+    attempt("restore mute", s.restore_mute)
+    if s.left_files:
+        s.leftovers.append(f"{SELF}: {s.left_files} file/photo messages stay (agent-kakao unsends text only)")
+    if s.tester_title and TESTER in s.config().get("rooms", {}):
+        attempt("tester send off", lambda: s.set_tester_send(False))
+        attempt("remove tester", lambda: s.ok("remove", TESTER))
+    try:
+        s.probe(SELF)
+    except Refused:
+        pass
+    except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001
+        s.leftovers.append(f"composer: {e}")
+
+
+
+
+def run_steps(s, args):
+    aborted = None
+    for st in selected(args, s.previous if args.rerun else None):
+        if aborted:
+            s.results.append({"step": st["name"], "status": "skip", "reason": "run stopped", "seconds": 0})
+            continue
+        if st["kind"] == "tester" and args.quick and not (args.tester or os.environ.get("AGENT_KAKAO_TESTER")):
+            s.results.append({"step": st["name"], "status": "skip", "reason": "--quick without --tester", "seconds": 0})
+            continue
+        if st["kind"] == "tester" and s.tester_lost:
+            s.results.append({"step": st["name"], "status": "skip", "reason": s.tester_lost, "seconds": 0})
+            continue
+        if st["kind"] == "tester" and not s.tester_title:
+            s.results.append({"step": st["name"], "status": "skip", "reason": "no tester", "seconds": 0})
+            continue
+        if st["kind"] == "tester" and not s.tester_ok:
+            s.results.append({"step": st["name"], "status": "skip", "reason": "tester room not validated", "seconds": 0})
+            continue
+        if screen_is_locked():
+            aborted = LOCKED_MESSAGE
+            s.results.append({"step": st["name"], "status": "skip", "reason": "screen locked", "seconds": 0})
+            print(f"STOP: {aborted}", file=sys.stderr, flush=True)
+            continue
+        t0 = time.monotonic()
+        entry = {"step": st["name"], "kind": st["kind"]}
+        try:
+            extra = st["fn"](s)
+            entry["status"] = "pass"
+            if extra:
+                entry["details"] = extra
+        except Skip as e:
+            entry.update(status="skip", reason=str(e))
+        except Abort as e:
+            entry.update(status="fail", reason=str(e))
+            aborted = str(e)
+        except (AssertionError, Refused) as e:
+            entry.update(status="fail", reason=str(e) or "assertion failed")
+        except Exception as e:  # noqa: BLE001 - one broken step must not end the run without cleanup
+            entry.update(status="fail", reason=f"{type(e).__name__}: {e}")
+        entry["seconds"] = round(time.monotonic() - t0, 1)
+        was = s.previous.get(st["name"], {}).get("status")
+        print(f"[{entry['status']:4}] {st['name']:24} {entry['seconds']:6.1f}s  {entry.get('reason', '')}"
+              f"{f'  (was {was})' if was else ''}",
+              file=sys.stderr, flush=True)
+        s.results.append(entry)
+        if not aborted:
+            try:
+                s.probes()
+            except Abort as e:
+                aborted = str(e)
+                print(f"STOP: {aborted}", file=sys.stderr, flush=True)
+    return aborted
+
+
+def report(s, args, version, aborted, started):
+    """The summary, the coverage matrix (from the CLI under test) and the JSON report."""
+    try:
+        surface = cli_surface(s.cli_path, s.env, s.home) if s.cli_path and s.home else cli_surface()
+        rows, missing, _ = coverage_plan(surface)
+    except Exception as e:  # noqa: BLE001 - the report never hides the step results
+        rows, missing = [], []
+        s.notes.append(f"coverage matrix unavailable: {type(e).__name__}: {e}")
+    matrix = [{"item": item, "plan": how, "detail": why, "ran": item in s.used} for item, how, why in rows]
+    for entry in s.results:
+        old = s.previous.get(entry["step"])
+        if old:
+            entry["previous"] = old.get("status")
+            entry["history"] = old.get("history", []) + [
+                {k: old.get(k) for k in ("status", "reason", "seconds")} | {"run_id": s.previous_run}]
+    if s.previous:  # steps not run again keep their last result, so the report stays the whole picture
+        ran = {r["step"] for r in s.results}
+        s.results += [{**old, "carried": True} for name, old in s.previous.items() if name not in ran]
+    counts = {k: sum(1 for r in s.results if r["status"] == k and not r.get("carried")) for k in ("pass", "fail", "skip")}
+    print(f"\n{counts['pass']} passed, {counts['fail']} failed, {counts['skip']} skipped in "
+          f"{time.monotonic() - started:.0f}s"
+          f"{f'; STOPPED: {aborted}' if aborted else ''}", file=sys.stderr)
+    print("\ncoverage (command/option -> step, or skip reason; * = ran this time):", file=sys.stderr)
+    for m in matrix:
+        print(f"  {'*' if m['ran'] else ' '} {m['item']:32} {m['plan']:4} {m['detail']}", file=sys.stderr)
+    if missing:
+        print(f"NOT PLANNED: {', '.join(missing)}", file=sys.stderr)
+    for note in s.notes:
+        print(f"NOTE: {note}", file=sys.stderr)
+    for left in s.leftovers:
+        print(f"LEFT: {left}", file=sys.stderr)
+    data = {"version": version, "run_id": s.run_id, "platform": sys.platform, "seconds": round(time.monotonic() - started),
+            "aborted": aborted, "no_send": args.no_send, "tester": bool(s.tester_title), "steps": s.results,
+            "leftovers": s.leftovers, "notes": s.notes, "coverage": matrix, "not_planned": missing,
+            "mcp_tools_called": sorted(s.mcp_called), "home": str(s.home) if s.home else None,
+            "redacted": "room titles and others' messages are left out"}
+    if args.json:
+        pathlib.Path(args.json).write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    return counts
+
+
+def retire_home(s, keep):
+    """The end of the scratch home. One this run created (new_home) is deleted, since it holds chat logs and
+    screenshots; --keep-home, or a --home the person gave, is left in place and its path printed. Never moved."""
+    if s.home is None:
+        return None
+    if keep or not s.home_created:
+        print(f"scratch home kept: {s.home} (mode 0700; holds chat logs and screenshots)", file=sys.stderr)
+        return s.home
+    try:
+        shutil.rmtree(s.home)  # a folder mkdtemp made for this run, never a path the person named
+    except OSError as e:
+        print(f"scratch home {s.home} could not be deleted ({e}); delete it yourself", file=sys.stderr)
+        return s.home
+    print("scratch home deleted (pass --keep-home to keep it)", file=sys.stderr)
+    return None
+
+
+def new_home():
+    """A fresh scratch home from tempfile.mkdtemp: owner-only (0700), in the per-user temp folder on macOS."""
+    home = pathlib.Path(tempfile.mkdtemp(prefix="agent-kakao-live-"))
+    (home / MARKER).write_text("agent-kakao live suite scratch home\n", "utf-8")
+    return home
+
+
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    if args.list:
+        for st in STEPS:
+            print(f"{st['name']:24} {st['kind']:7} {', '.join(st['covers'])}")
+        return 0
+    if args.self_check:
+        self_check()
+        return 0
+    if os.environ.get("AGENT_KAKAO_LIVE") != "1":
+        print("refusing: set AGENT_KAKAO_LIVE=1 to run against the real KakaoTalk (see docs/LIVE_TESTS.md)", file=sys.stderr)
+        return 2
+
+    def terminate(signum, frame):
+        raise KeyboardInterrupt
+    for name in ("SIGTERM", "SIGHUP"):  # a closed terminal stops the run as cleanly as Ctrl+C
+        signal.signal(getattr(signal, name), terminate)
+    s = Suite(args)
+    started = time.monotonic()
+    version, aborted, counts = None, None, None
+    try:
+        try:
+            version = preflight(s)
+            aborted = run_steps(s, args)
+        except KeyboardInterrupt:
+            aborted = "interrupted"
+        except Abort as e:
+            aborted = str(e)
+        except SystemExit as e:
+            aborted = str(e.code)
+            print(aborted, file=sys.stderr)
+        except Exception as e:  # noqa: BLE001 - whatever happens, cleanup below still runs
+            aborted = f"{type(e).__name__}: {e}"
+    finally:
+        try:
+            cleanup(s)
+        except BaseException as e:  # noqa: BLE001 - even an interrupted cleanup lets the report out
+            s.leftovers.append(f"cleanup stopped: {type(e).__name__}: {e}")
+        try:
+            counts = report(s, args, version, aborted, started)
+        except Exception as e:  # noqa: BLE001
+            print(f"report failed: {type(e).__name__}: {e}", file=sys.stderr)
+        retire_home(s, args.keep_home)
+    if counts is None:
+        return 1
+    return 1 if counts["fail"] or aborted or any("still" in x for x in s.leftovers) else 0
+
+
+
+
+if __name__ == "__main__":
+    sys.exit(main())

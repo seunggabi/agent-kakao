@@ -692,7 +692,7 @@ class MacOS:
         menus = [k for m in items for k in _kids(m) if _str(k, "AXRole") == "AXMenu"]
         chat = [i for m in menus for i in _kids(m) if _str(i, "AXTitle") == "채팅"]
         if len(chat) != 1:
-            raise KakaoError("chat_tab_unavailable", "the 창 > 채팅 menu item was not found")
+            self._list_unavailable("the 창 > 채팅 menu item was not found")
         _quiet(chat[0].perform, "AXPress")
         deadline = self.clock() + MODE_WAIT_S
         while True:
@@ -700,11 +700,18 @@ class MacOS:
             if main:
                 return main[0]
             if self.clock() >= deadline:
-                raise KakaoError("chat_tab_unavailable", "the main window did not come back")
+                self._list_unavailable("the main window did not come back")
             self.sleep(0.1)
 
-    @staticmethod
-    def _list_table(main):
+    def _list_unavailable(self, detail):
+        """The chat list cannot be reached. A locked screen hides KakaoTalk's windows and menus from Accessibility, so
+        it is told apart (screen_locked: wait and run again once unlocked) from a chat list that is really missing."""
+        if self.screen_locked():
+            raise KakaoError("screen_locked", "the screen is locked, or there is no GUI session (a login over SSH, "
+                             "the login window): unlock it, or run in the logged-in desktop session; nothing was done")
+        raise KakaoError("chat_tab_unavailable", detail)
+
+    def _list_table(self, main):
         tables, stack = [], [(0, main)]
         while stack:
             depth, el = stack.pop()
@@ -715,7 +722,7 @@ class MacOS:
             if depth < MAX_DEPTH and role not in SKIP_ROLES:
                 stack.extend((depth + 1, k) for k in _kids(el))
         if len(tables) != 1:
-            raise KakaoError("chat_tab_unavailable", f"expected one chat list, found {len(tables)}")
+            self._list_unavailable(f"expected one chat list, found {len(tables)}")
         return tables[0]
 
     # --- reading ---

@@ -1654,4 +1654,14 @@ with tempfile.TemporaryDirectory() as tmp:
     st = cli.status(b)
     assert st["open_windows"] == ["방"] and st["kakao_version"] is None and "windows_error" not in st, st
 
+# A locked screen hides KakaoTalk's windows and menus: the chat-list paths say screen_locked (wait), not
+# chat_tab_unavailable, and only then.
+for locked_now, want in ((True, "screen_locked"), (False, "chat_tab_unavailable")):
+    shut = mac.MacOS(pid_of=lambda b: 4242, trusted=lambda: True, app=lambda pid: El("AXApplication"),
+                     screen_locked=lambda v=locked_now: v,
+                     run=forbidden)
+    assert code(lambda: shut._list_table(El("AXWindow", El("AXGroup")))) == want, want
+    assert code(lambda: shut._main_window(El("AXApplication", AXMenuBar=None))) == want, want
+assert cli.RETRY["screen_locked"] == "wait"
+
 print("agent-kakao macos check ok")
