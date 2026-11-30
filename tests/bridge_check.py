@@ -501,6 +501,27 @@ def test_unsend_finds_the_sent_message_when_its_time_was_read_while_hovered():
         r = c.b.unsend("a")
         assert r["deleted"] is True, r
     win = ClockWin()
+    with room({"a": ROOM}, win=win) as c:  # an identical text sent later (by hand) must not pass for the sent one
+        win.lines, win.froms = ["[나] [09:58] 앞"], ["own"]
+        c.b.sync("a")
+        win.send_at = ("09:58", "previous")
+        assert c.b.send("a", "확인")["verified"] is True
+        win.lines[-1], win.froms[-1] = "[나] [09:59] 확인", "own"
+        win.lines.append("[나] [09:59] 확인")
+        win.froms.append("own")
+        assert code(lambda: c.b.unsend("a")) == "not_agent_message", "one more copy than at the send: ambiguous"
+        win.lines[-1], win.froms[-1] = "[나] [10:00] 확인", "previous"  # still a second copy, now inexact too
+        assert code(lambda: c.b.unsend("a")) == "not_agent_message"
+        assert win.lines[-1].endswith("확인") and len(win.lines) == 3, "nothing was deleted"
+    win = ClockWin()
+    with room({"a": ROOM}, win=win) as c:  # an inherited time far from the sent one is refused
+        win.lines, win.froms = ["[나] [09:50] 앞"], ["own"]
+        c.b.sync("a")
+        win.send_at = ("09:50", "previous")
+        assert c.b.send("a", "확인")["verified"] is True
+        win.lines[-1], win.froms[-1] = "[나] [09:53] 확인", "own"
+        assert code(lambda: c.b.unsend("a")) == "not_agent_message", "3 minutes apart is more than a hover explains"
+    win = ClockWin()
     with room({"a": ROOM}, win=win) as c:  # an exact time that differs is another message: refused as before
         win.lines, win.froms = ["[나] [09:58] 앞"], ["own"]
         c.b.sync("a")

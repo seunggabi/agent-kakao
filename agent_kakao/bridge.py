@@ -8,7 +8,7 @@ import stat
 import sys
 import time
 from .errors import KakaoError
-from .messages import (URL_RE, clock_fits, new_since, overview, parse, same_message, same_text, search_messages,
+from .messages import (URL_RE, clock_fits, minutes_apart, new_since, overview, parse, same_message, same_text, search_messages,
                        truncated, when)
 from . import backends
 from .backends import approve_dialog
@@ -56,6 +56,7 @@ def safe_level(cfg):
 
 
 CLOCKS_TAIL = 50  # newest log lines whose time source is kept beside the log (#53)
+LOOSE_LAST_MIN = 2  # edit/unsend: how far a hovered row's inherited time may be from the sent message's (#53)
 UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
@@ -555,6 +556,7 @@ class Bridge:
                 room_state["last_sent_msg"] = self._fingerprint(mine[-1])  # edit and unsend only touch this message
                 at = next(i for i, m in enumerate(self.current) if m is mine[-1])
                 room_state["last_sent_from"] = self._time_from(at)
+                room_state["last_sent_copies"] = self._copies(mine[-1])
                 state["unconfirmed"] = 0
                 self._save_state(state)
                 return {"sent": True, "verified": True}
@@ -622,20 +624,35 @@ class Bridge:
         clocks = (getattr(self, "current_meta", None) or {}).get("clocks")
         return clocks[index] if clocks and 0 <= index < len(clocks) else None
 
+    def _copies(self, message):
+        """How many messages of this read are message's sender, date and text: the sent one and identical ones."""
+        key = (message["sender"], message["date"], message["text"])
+        return sum(1 for m in (self.current or []) if (m["sender"], m["date"], m["text"]) == key)
+
     def _is_last_sent(self, message, message_from, room_state):
-        """The message is the one agent-kakao sent last: same date, text and time, or times that differ only where
-        one of the two readings was inexact and still fits the other (a hovered row hides its time label, #53)."""
+        """The message is the one agent-kakao sent last: same date, text and time. A time that differs passes only
+        when it is a hovered row's (#53), and fails closed otherwise: one of the two readings was inexact (previous or
+        next) and fits the other, they are at most LOOSE_LAST_MIN minutes apart, and the read holds exactly as many
+        copies of this text from this sender on this day as when it was sent, so an identical text sent again later
+        never passes for it. _last_own has already checked that the message is the last one and ours."""
         mark = room_state.get("last_sent_msg")
         if not mark or self._fingerprint(message) == mark:
             return bool(mark)
+        mark_from = room_state.get("last_sent_from")
+        gap = minutes_apart(message["time"], mark[1])
         return ([message["date"], message["text"]] == [mark[0], mark[2]]
-                and clock_fits(message["time"], message_from, mark[1], room_state.get("last_sent_from")))
+                and (message_from in ("next", "previous") or mark_from in ("next", "previous"))
+                and gap is not None and gap <= LOOSE_LAST_MIN
+                and clock_fits(message["time"], message_from, mark[1], mark_from)
+                and room_state.get("last_sent_copies") is not None
+                and self._copies(message) == room_state["last_sent_copies"])
 
     def _remember_last(self, alias, message, message_from=None):
         state = self.state()
         room_state = state["rooms"].setdefault(alias, {})
         room_state["last_sent_msg"] = self._fingerprint(message) if message else None
         room_state["last_sent_from"] = message_from if message else None
+        room_state["last_sent_copies"] = self._copies(message) if message else None
         self._save_state(state)
 
     def edit(self, alias, text):

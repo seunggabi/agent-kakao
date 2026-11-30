@@ -97,6 +97,12 @@ def _minutes(clock):
     return (int(m[2]) % 12 + (12 if m[1] in ("오후", "PM") else 0) if m[1] else int(m[2])) * 60 + int(m[3])
 
 
+def minutes_apart(a, b):
+    """How many minutes lie between two clock readings of one day, or None when either is not a clock."""
+    x, y = _minutes(a), _minutes(b)
+    return None if x is None or y is None else abs(x - y)
+
+
 def clock_fits(a, a_from, b, b_from):
     """Whether two readings of one message's time can be the same moment, given where each came from (see the macOS
     build_transcript): own is exact, next an upper bound (sent no later), previous a lower bound (sent no earlier).
