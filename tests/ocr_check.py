@@ -1,0 +1,202 @@
+"""Run: python tests/ocr_check.py. OCR without KakaoTalk: the shared result (untrusted, reading order, blank lines),
+the PNG reader, the CLI and MCP surface, Bridge's path gate and --ocr on screenshot and photo with fake engines, then
+the real engine of this OS (Vision on macOS, Windows.Media.Ocr on Windows) on tests/fixtures/ocr_ko.png."""
+import faulthandler
+import json
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+faulthandler.enable()  # a wrong WinRT vtable slot crashes without a traceback
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from agent_kakao import cli  # noqa: E402
+from agent_kakao.backends import ocr  # noqa: E402
+from agent_kakao.bridge import Bridge  # noqa: E402
+from agent_kakao.errors import KakaoError  # noqa: E402
+from agent_kakao.ui import png_bytes  # noqa: E402
+
+FIXTURE = ROOT / "tests/fixtures/ocr_ko.png"
+EXPECTED = ["안녕하세요 반갑습니다", "오늘 회의는 3시입니다", "Hello OCR test 2026"]
+
+
+def code(fn):
+    try:
+        fn()
+    except KakaoError as e:
+        return e.code
+    raise AssertionError("expected a KakaoError")
+
+
+# Importing the OCR modules loads no framework or DLL on any OS.
+lazy = subprocess.run([sys.executable, "-c", (
+    "import ctypes\n"
+    "def boom(*a, **k): raise AssertionError('library loaded at import')\n"
+    "ctypes.CDLL = ctypes.WinDLL = boom\n"
+    "import agent_kakao.backends.ocr, agent_kakao.backends.vision, agent_kakao.backends.winocr\n")],
+    cwd=ROOT, capture_output=True, text=True)
+assert lazy.returncode == 0, lazy.stderr
+
+# --- shared result ---
+out = ocr.shape([("  둘째   줄 ", 0.5, (10, 40, 50, 10)), ("", 1.0, (0, 0, 5, 5)), ("first", 0.91234, (10, 10, 50, 10)),
+                 ("오른쪽", None, (80, 42, 30, 10)), (None, None, None)], "fake")
+assert out["untrusted"] is True and out["may_be_inaccurate"] is True and out["engine"] == "fake", out
+assert [line["text"] for line in out["lines"]] == ["first", "둘째 줄", "오른쪽"], out["lines"]
+assert out["text"] == "first\n둘째 줄\n오른쪽"
+assert out["lines"][0] == {"text": "first", "confidence": 0.91, "box": [10.0, 10.0, 50.0, 10.0]}
+assert "confidence" not in out["lines"][2], "WinRT gives no confidence: none is made up"
+# Without boxes the engine's order stays.
+assert ocr.shape([("b", None, None), ("a", None, None)], "x")["text"] == "b\na"
+assert ocr.shape([], "x") == {"untrusted": True, "may_be_inaccurate": True, "engine": "x", "lines": [], "text": ""}
+
+# --- PNG reader: what ui.png_bytes writes (RGB, filter 0) and filtered RGBA/grey rows ---
+bgra = bytes([1, 2, 3, 255, 10, 20, 30, 255, 200, 100, 50, 255, 0, 0, 0, 255])
+assert ocr.read_png(png_bytes(2, 2, bgra)) == (2, 2, bgra)
+
+
+def png(width, height, color, rows):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    return (ocr.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, color, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+
+
+# RGBA, rows with filters 1 (sub) and 2 (up): pixels (10,20,30,40) (11,22,33,44) / (12,24,36,48) (13,26,39,52)
+rgba = png(2, 2, 6, [bytes([1, 10, 20, 30, 40, 1, 2, 3, 4]), bytes([2, 2, 4, 6, 8, 2, 4, 6, 8])])
+assert ocr.read_png(rgba) == (2, 2, bytes([30, 20, 10, 40, 33, 22, 11, 44, 36, 24, 12, 48, 39, 26, 13, 52]))
+# Grey with filter 4 (Paeth) and 3 (average).
+grey = png(2, 2, 0, [bytes([4, 100, 5]), bytes([3, 10, 10])])
+w, h, px = ocr.read_png(grey)
+assert px[0:4] == bytes([100, 100, 100, 255]) and px[4:8] == bytes([105, 105, 105, 255]), px
+assert px[8:12] == bytes([60, 60, 60, 255]) and px[12:16] == bytes([92, 92, 92, 255]), px
+assert ocr.read_png(FIXTURE.read_bytes())[:2] == (900, 300)
+for bad in (b"GIF89a", png(1, 1, 3, [b"\x00\x00"]), ocr.PNG_SIGNATURE + b"\x00" * 30):
+    assert code(lambda: ocr.read_png(bad)) == "ocr_failed"
+
+# --- engine choice and refusals ---
+assert code(lambda: ocr.engine_for("linux")) == "ocr_unsupported"
+assert code(lambda: ocr.recognize(ROOT / "nope.png", engine=("x", None))) == "file_not_found"
+seen = []
+res = ocr.recognize(FIXTURE, engine=("fake", lambda p, size: seen.append((p, size)) or [("가나", 0.8, None)]))
+assert seen == [(FIXTURE.resolve(), (900, 300))] and res["text"] == "가나" and res["untrusted"] is True, (seen, res)
+if sys.platform not in ("darwin", "win32"):
+    assert code(ocr.available) == "ocr_unsupported"
+
+# The Windows engine refuses to run elsewhere instead of loading a DLL.
+if sys.platform != "win32":
+    from agent_kakao.backends import winocr
+    assert code(lambda: winocr.recognize(FIXTURE, (900, 300))) == "ocr_unsupported"
+
+# --- CLI and MCP surface ---
+assert "ocr" in cli.NO_LOCK, "ocr never touches KakaoTalk"
+for name in ("screenshot", "photo"):
+    assert any(a[0] == "--ocr" and a[1]["type"] == "boolean" for a in cli.COMMANDS[name][2]), name
+    assert cli.checked(cli.COMMANDS[name][2], {"alias": "a", "ocr": True}) == {"alias": "a", "ocr": True}
+    assert code(lambda: cli.checked(cli.COMMANDS[name][2], {"alias": "a", "ocr": "yes"})) == "invalid_args"
+assert cli.COMMANDS["ocr"][1] and "untrusted" in cli.COMMANDS["ocr"][1]
+ns = cli.parser().parse_args(["screenshot", "me", "--ocr"])
+assert ns.ocr is True and cli.parser().parse_args(["photo", "me"]).ocr is False
+assert cli.envelope("ocr", lambda: (_ for _ in ()).throw(KakaoError("ocr_unsupported", "x")))["error"]["retry"] == "no"
+
+
+# --- Bridge: --ocr on screenshot and photo, the path gate of ocr ---
+class Win:
+    def chat_windows(self):
+        return {"나": 1}
+
+    def window_capture(self, hwnd):
+        return 2, 2, png_bytes(2, 2, bgra)
+
+    def newest_photo(self, hwnd):
+        return 2, 2, png_bytes(2, 2, bgra)
+
+    def read_chat(self, hwnd):
+        return "[나] [오후 1:00] 사진\n"
+
+
+engine_calls = []
+real_engine_for = ocr.engine_for
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = pathlib.Path(tmp)
+    cfg = tmp / "config.json"
+    cfg.write_text(json.dumps({"rooms": {"me": {"title": "나"}}}), "utf-8")
+    b = Bridge(win=Win(), approve=lambda t, x: True, data=tmp / "d", config=cfg, sleep=lambda s: None)
+    b.sync = lambda alias: setattr(b, "current", [{"sender": "나", "time": "오후 1:00", "text": "사진"}])
+    b.hwnd = lambda room: 1
+    ocr.engine_for = lambda platform=None: ("fake", lambda p, size: engine_calls.append(p) or [("사진 속 글자", 0.9, None)])
+    ocr.available = lambda: None
+    try:
+        plain = b.screenshot("me")
+        assert "ocr" not in plain and engine_calls == [], "no OCR unless asked"
+        shot = b.screenshot("me", ocr=True)
+        assert shot["ocr"]["text"] == "사진 속 글자" and shot["ocr"]["untrusted"] and shot["untrusted"], shot
+        assert engine_calls == [pathlib.Path(shot["path"]).resolve()]
+        photo = b.photo("me", ocr=True)
+        assert photo["ocr"]["lines"] == [{"text": "사진 속 글자", "confidence": 0.9}] and photo["path"].endswith(".png")
+        # A failed recognition keeps the PNG and says why.
+        ocr.engine_for = lambda platform=None: ("fake", lambda p, s: (_ for _ in ()).throw(KakaoError("ocr_unavailable", "no pack")))
+        kept = b.screenshot("me", ocr=True)
+        assert pathlib.Path(kept["path"]).is_file() and kept["ocr_error"] == {"code": "ocr_unavailable", "message": "no pack", "retry": "no"}
+        assert "ocr" not in kept
+        # ocr <path>: agent-kakao's own images only, the download folder only with files: true.
+        ocr.engine_for = lambda platform=None: ("fake", lambda p, size: [("ok", None, None)])
+        assert b.ocr(shot["path"])["text"] == "ok"
+        outside = tmp / "elsewhere.png"
+        outside.write_bytes(png_bytes(2, 2, bgra))
+        assert code(lambda: b.ocr(outside)) == "path_not_allowed"
+        assert code(lambda: b.ocr(tmp / "d" / ".." / "elsewhere.png")) == "path_not_allowed", "no escape through .."
+        downloads = tmp / "dl"
+        downloads.mkdir()
+        (downloads / "a.jpg").write_bytes(b"jpeg")
+        (downloads / "notes.txt").write_text("x")
+        assert code(lambda: b.ocr(downloads / "a.jpg")) == "path_not_allowed"
+        cfg.write_text(json.dumps({"rooms": {"me": {"title": "나"}}, "files": True, "download_dir": str(downloads)}), "utf-8")
+        assert b.ocr(downloads / "a.jpg")["untrusted"] is True
+        assert code(lambda: b.ocr(downloads / "notes.txt")) == "not_an_image"
+        # Where there is no engine, --ocr refuses before anything is captured.
+        ocr.available = lambda: (_ for _ in ()).throw(KakaoError("ocr_unsupported", "no"))
+        before = sorted((tmp / "d" / "screens").iterdir())
+        assert code(lambda: b.screenshot("me", ocr=True)) == "ocr_unsupported"
+        assert sorted((tmp / "d" / "screens").iterdir()) == before, "nothing was captured"
+    finally:
+        ocr.engine_for = real_engine_for
+        import importlib
+        importlib.reload(ocr)
+
+# --- the real engine of this OS on the fixture: a rendered Korean and English text, no chat content ---
+if sys.platform in ("darwin", "win32"):
+    from agent_kakao.backends import ocr  # noqa: E402,F811 - the reloaded module
+    try:
+        real = ocr.recognize(FIXTURE)
+    except KakaoError as e:
+        if e.code != "ocr_unavailable":
+            raise
+        # A runner without the Korean language pack (Windows Server images) still proved the engine loads and
+        # answers with the documented code.
+        print(f"agent-kakao ocr check: real engine unavailable here ({e})")
+        if sys.platform == "darwin":
+            raise
+        # Still drive the whole WinRT path (bitmap, async result, lines, words) with the English engine if present.
+        from agent_kakao.backends import winocr
+        try:
+            english = ocr.shape(winocr.recognize(FIXTURE, (900, 300), language="en-US"), "windows_ocr")
+        except KakaoError as e2:
+            assert e2.code == "ocr_unavailable", e2
+            print("agent-kakao ocr check: no en-US OCR either")
+        else:
+            print(f"agent-kakao ocr check: windows_ocr en-US read {english['text']!r}")
+            assert "Hello OCR test 2026" in english["text"], english
+    else:
+        got = [line["text"] for line in real["lines"]]
+        print(f"agent-kakao ocr check: {real['engine']} read {got}")
+        assert real["untrusted"] is True and all(line.get("box") for line in real["lines"]), real
+        if sys.platform == "darwin":
+            assert got == EXPECTED, got
+        else:  # Windows may space Hangul differently; the words must be there
+            flat = real["text"].replace(" ", "")
+            assert all(e.replace(" ", "") in flat for e in EXPECTED), got
+print("agent-kakao ocr check ok")

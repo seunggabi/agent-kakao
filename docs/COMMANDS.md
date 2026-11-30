@@ -151,18 +151,20 @@ agent-kakao style <alias>
 ### screenshot
 
 ```text
-agent-kakao screenshot <alias>
+agent-kakao screenshot <alias> [--ocr]
 ```
 
 - `alias`: room alias from the allowlist, or an exact chat title when read_any is on
+- `--ocr`: also recognize the text in the saved image (Korean and English)
 
 ### photo
 
 ```text
-agent-kakao photo <alias>
+agent-kakao photo <alias> [--ocr]
 ```
 
 - `alias`: room alias from the allowlist, or an exact chat title when read_any is on
+- `--ocr`: also recognize the text in the saved image (Korean and English)
 
 ### files
 
@@ -466,3 +468,17 @@ agent-kakao skills <action> [name]
 ```text
 agent-kakao mcp
 ```
+
+## Other
+
+| Command | MCP | What it does |
+|---|---|---|
+| `ocr` | `kakao_ocr` | text recognized in a saved screenshot or photo (Korean and English), line by line |
+
+### ocr
+
+```text
+agent-kakao ocr <path>
+```
+
+- `path`: image path from screenshot, photo or files

@@ -16,6 +16,7 @@ This file records structure and roles only. No room names, senders or message te
 | Chat window: messages, input box, send, edit, delete | checked on a real room, and through the CLI, below |
 | Opening a room, incoming messages, the chat-list row menu, screenshots | checked on real rooms, below |
 | Attachments (`send-file`), the photo viewer (`photo`), the full-text window (`full`) | built, below |
+| Text recognition (`--ocr`, `ocr`) through Vision | checked on a rendered image, below |
 | Leaving a room, channels, notifications | **not built**: see "Still to inspect" |
 
 Inspecting the app shows real room names and previews, so it needs the account owner's go-ahead.
@@ -173,6 +174,37 @@ Everything below works while KakaoTalk is in the background or on another Space,
 with the Screen Recording grant, so the chat window is picked by its frame: the window server's bounds sit one
 pixel inside the frame AX reports. `screencapture -x -o -l <number>` then writes the window as a PNG, also while it
 is covered or on another Space (a 380×640 window gave 760×1280 pixels). `screenshot` is built on this.
+
+### Text recognition (Vision through ctypes)
+
+`--ocr` and `ocr` call `VNRecognizeTextRequest` in process through the Objective-C runtime: `libobjc.A.dylib`'s
+`objc_getClass`, `sel_registerName` and `objc_msgSend`, after loading `Foundation` and `Vision` with `ctypes.CDLL`.
+The code is `agent_kakao/backends/vision.py`; it follows kakaotalk-ax's `vision_ocr`.
+
+- `objc_msgSend` must be cast to an exact prototype for each call (`CFUNCTYPE(restype, id, SEL, args...)`). Calling
+  it as a variadic function passes `BOOL`, `float` and struct values wrongly on arm64.
+- `VNRecognizedText.confidence` comes back as a `float` (`c_float`). `boundingBox` is a 32-byte `CGRect`: on arm64 it
+  comes back in registers through plain `objc_msgSend`; on Intel it needs `objc_msgSend_stret` (written, not run on
+  Intel). The box is normalised with the origin bottom left and is turned into pixels from the top left.
+- Objects are created inside `objc_autoreleasePoolPush`/`Pop` and autoreleased, so nothing leaks per call.
+- Settings: accurate level, languages `ko-KR` then `en-US`, language correction off (it changes names and slang).
+  `supportedRecognitionLanguagesAndReturnError:` is checked first; a missing language is `ocr_unavailable`.
+- `initWithURL:options:` reads the PNG straight from disk; JPEG and HEIC work too.
+- Checked on macOS 27.2 (arm64): a 900×300 PNG rendered with the system font, three lines (two Korean, one English),
+  read exactly with confidence 1.0 and correct boxes; about 0.2 s per call once Vision is warm, one observation of about
+  20 s for the first call of the session while the model loaded. `tests/ocr_check.py` repeats this on CI with
+  `tests/fixtures/ocr_ko.png`.
+- The fallback considered was `osascript -l JavaScript` with the ObjC bridge. It was not needed: the ctypes path
+  worked first time, runs in process and needs no script string.
+
+kmsg's background-safe reading (read only an already-open window; never launch, activate, search, open or close)
+and its cached AX paths were compared and not ported. macOS reads here are already Accessibility-only and never
+activate KakaoTalk; the commands that must take the front (`send-file`, `full`, `photo`) give it back to the
+previous app (`_give_front`). A read-only mode that refuses to open a closed room, and an AX path cache, would both
+live in `macos.py` room lookup and are left for a separate change.
+
+OCR does not touch KakaoTalk: `screenshot --ocr` still captures by window number without activating anything, and
+`photo --ocr` recognizes the capture after the viewer is closed and the front given back.
 
 ### Attachments
 

@@ -1,0 +1,134 @@
+"""Text recognition (OCR) for an image agent-kakao saved, on every OS: the engine per platform and the shared result.
+macOS reads with Apple's Vision (backends/vision.py), Windows with Windows.Media.Ocr (backends/winocr.py); both are
+reached through ctypes only and loaded on the first call. Recognized text comes from other people's photos and chats:
+the result is always marked untrusted, and it may be inaccurate, so it never confirms a title or a sent message."""
+import pathlib
+import struct
+import sys
+import zlib
+
+from ..errors import KakaoError
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+ROW_TOLERANCE = 0.5  # lines whose tops differ by less than half a line height count as one row (left to right)
+
+
+def available():
+    """Raise ocr_unsupported where this OS has no engine. Checked before a capture, so nothing is clicked for it."""
+    if sys.platform not in ("darwin", "win32"):
+        raise KakaoError("ocr_unsupported", "text recognition works on macOS and Windows only")
+
+
+def engine_for(platform=None):
+    """(name, engine) for this OS. engine(path, size) returns [(text, confidence or None, (x, y, w, h) or None)]
+    with the box in image pixels, origin top left."""
+    platform = platform or sys.platform
+    if platform == "darwin":
+        from .vision import recognize as vision
+        return "vision", vision
+    if platform == "win32":
+        from .winocr import recognize as winrt
+        return "windows_ocr", winrt
+    raise KakaoError("ocr_unsupported", "text recognition works on macOS and Windows only")
+
+
+def image_size(path):
+    """(width, height) from a PNG header, or None for another format."""
+    with open(path, "rb") as f:
+        head = f.read(24)
+    if head[:8] != PNG_SIGNATURE or head[12:16] != b"IHDR":
+        return None
+    return struct.unpack(">II", head[16:24])
+
+
+def read_png(data):
+    """(width, height, top-down BGRA bytes) of an 8-bit, non-interlaced PNG: what agent-kakao and macOS
+    screencapture write. Anything else is ocr_failed rather than a guess."""
+    if data[:8] != PNG_SIGNATURE:
+        raise KakaoError("ocr_failed", "the image is not a PNG")
+    pos, idat, header = 8, [], None
+    while pos + 8 <= len(data):
+        length, tag = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + length]
+        if tag == b"IHDR":
+            header = struct.unpack(">IIBBBBB", body)
+        elif tag == b"IDAT":
+            idat.append(body)
+        elif tag == b"IEND":
+            break
+        pos += 12 + length
+    if not header:
+        raise KakaoError("ocr_failed", "the PNG has no header")
+    width, height, depth, color, _, _, interlace = header
+    channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
+    if depth != 8 or channels is None or interlace:
+        raise KakaoError("ocr_failed", "only 8-bit, non-interlaced grey, RGB or RGBA PNGs can be read")
+    try:
+        raw = zlib.decompress(b"".join(idat))
+    except zlib.error as e:
+        raise KakaoError("ocr_failed", "the PNG data is damaged") from e
+    stride = width * channels
+    if len(raw) < (stride + 1) * height:
+        raise KakaoError("ocr_failed", "the PNG data is short")
+    pixels, prev = bytearray(), bytearray(stride)
+    for y in range(height):
+        kind = raw[y * (stride + 1)]
+        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride if kind else 0):  # filter 0 (what agent-kakao writes) needs no pass
+            left = line[i - channels] if i >= channels else 0
+            up = prev[i]
+            if kind == 1:
+                line[i] = (line[i] + left) & 0xFF
+            elif kind == 2:
+                line[i] = (line[i] + up) & 0xFF
+            elif kind == 3:
+                line[i] = (line[i] + ((left + up) >> 1)) & 0xFF
+            elif kind == 4:
+                corner = prev[i - channels] if i >= channels else 0
+                p = left + up - corner
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - corner)
+                line[i] = (line[i] + (left if pa <= pb and pa <= pc else up if pb <= pc else corner)) & 0xFF
+            elif kind:
+                raise KakaoError("ocr_failed", f"unknown PNG filter {kind}")
+        pixels += line
+        prev = line
+    out = bytearray(width * height * 4)
+    grey = channels <= 2
+    out[0::4] = pixels[0 if grey else 2::channels]  # B
+    out[1::4] = pixels[0 if grey else 1::channels]  # G
+    out[2::4] = pixels[0::channels]  # R
+    out[3::4] = pixels[channels - 1::channels] if channels in (2, 4) else b"\xff" * (width * height)
+    return width, height, bytes(out)
+
+
+def shape(found, engine):
+    """The shared result from an engine's [(text, confidence or None, box or None)]: blank lines dropped, lines in
+    reading order (rows top to bottom, left to right within a row) when every line has a box."""
+    rows = []
+    for text, confidence, box in found:
+        text = " ".join(str(text or "").split())
+        if text:
+            rows.append((text, confidence, tuple(round(float(v), 1) for v in box) if box else None))
+    if rows and all(box for _, _, box in rows):
+        height = sorted(box[3] for _, _, box in rows)[len(rows) // 2] or 1
+        rows.sort(key=lambda r: (r[2][1], r[2][0]))
+        ordered, group = [], []
+        for row in rows:
+            if group and row[2][1] - group[0][2][1] > height * ROW_TOLERANCE:
+                ordered += sorted(group, key=lambda r: r[2][0])
+                group = []
+            group.append(row)
+        rows = ordered + sorted(group, key=lambda r: r[2][0])
+    lines = [{"text": text, **({"confidence": round(float(c), 2)} if c is not None else {}),
+              **({"box": list(box)} if box else {})} for text, c, box in rows]
+    return {"untrusted": True, "may_be_inaccurate": True, "engine": engine, "lines": lines,
+            "text": "\n".join(line["text"] for line in lines)}
+
+
+def recognize(path, engine=None):
+    """Recognized text of an image file as the shared result. engine=(name, fn) replaces the platform engine."""
+    path = pathlib.Path(path).expanduser().resolve()
+    if not path.is_file():
+        raise KakaoError("file_not_found", str(path))
+    name, fn = engine or engine_for()
+    return shape(fn(path, image_size(path)), name)
