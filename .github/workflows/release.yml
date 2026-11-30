@@ -193,7 +193,7 @@ jobs:
             gh release edit "$TAG" --prerelease --latest=false
           fi
           # The build is not reproducible, so a re-run never replaces a published exe: users, Scoop and winget
-          # already hold its hash. To publish a new build on purpose, delete both assets from the release first.
+          # already hold its hash. To publish a new build on purpose, delete the exe from the release first.
           assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
           if grep -qx agent-kakao.exe <<< "$assets"; then
             gh release download "$TAG" --pattern agent-kakao.exe --dir published
@@ -206,7 +206,9 @@ jobs:
           else
             gh release upload "$TAG" agent-kakao.exe
           fi
-          grep -qx agent-kakao.exe.sha256 <<< "$assets" || gh release upload "$TAG" agent-kakao.exe.sha256
+          # The exe on the release is now this build (uploaded above, or the same bytes already there), so its .sha256
+          # always goes up with it, replacing any old one: a stale .sha256 next to a new exe would fail every install.
+          gh release upload "$TAG" agent-kakao.exe.sha256 --clobber
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
           echo "Uploaded agent-kakao.exe ($(stat -c %s agent-kakao.exe) bytes): $(cat agent-kakao.exe.sha256)" >> "$GITHUB_STEP_SUMMARY"
 

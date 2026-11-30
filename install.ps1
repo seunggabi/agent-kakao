@@ -3,7 +3,12 @@
 # (or pipx when present), puts Python's Scripts folder on the user PATH, and runs doctor. Without it: offers the
 # standalone agent-kakao.exe from the latest GitHub release instead, installed only if it matches the release's
 # published SHA-256. Set $env:AGENT_KAKAO_EXE = "1" to take the exe anyway (or without a prompt). Running it again over
-# an exe install updates the exe.
+# an exe install updates the exe. -Yes answers the exe question with yes; irm | iex cannot pass it, so run
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/seunggabi/agent-kakao/vX.Y.Z/install.ps1))) -Yes
+# Back from the exe to pip, once Python 3.11 or later is installed: delete the exe's folder, then run this again.
+#   Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\agent-kakao"
+# That folder stays on your user PATH, harmlessly empty; remove it there too if you like.
+param([switch]$Yes)
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $api = "https://api.github.com/repos/seunggabi/agent-kakao/releases/latest"
@@ -88,16 +93,26 @@ if (-not $pythonOk -and -not $useExe) {
     } else {
         Write-Host "Python 3.11 or later was not found." -ForegroundColor Yellow
     }
-    # Without a console to ask (Read-Host fails), nothing is downloaded; set AGENT_KAKAO_EXE=1 to take the exe there.
-    try { $answer = Read-Host "Download the standalone agent-kakao.exe instead (no Python needed)? [Y/n]" } catch { $answer = "n" }
-    if ($answer -match "^\s*n") {
-        Write-Host "Install Python first: winget install Python.Python.3.12" -ForegroundColor Yellow
+    # Only an explicit y downloads. Without a console Read-Host fails, and with stdin redirected it returns "" each
+    # time: neither may count as yes. -Yes or AGENT_KAKAO_EXE=1 takes the exe without asking.
+    $answer = ""
+    if ($Yes) {
+        $answer = "y"
+    } else {
+        try { $answer = "" + (Read-Host "Download the standalone agent-kakao.exe instead (no Python needed)? [y/n]") } catch { $answer = "" }
+    }
+    if ($answer -notmatch '^\s*y') {
+        Write-Host "Nothing was installed. Install Python first: winget install Python.Python.3.12" -ForegroundColor Yellow
+        Write-Host 'Or take the exe: answer y, run this with -Yes, or set $env:AGENT_KAKAO_EXE = "1" first.' -ForegroundColor Yellow
         return
     }
     $useExe = $true
 }
 
 if ($useExe) {
+    if ($pythonOk -and $env:AGENT_KAKAO_EXE -ne "1") {
+        Write-Host "Updating the agent-kakao.exe install. To use pip instead, delete $exeDir and run this again."
+    }
     if (-not (Install-Exe)) { return }
 } else {
     $source = Get-ReleaseSource
