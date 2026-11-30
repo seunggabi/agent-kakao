@@ -35,8 +35,8 @@ Things it leaves behind on purpose:
 
 - **Files and photos in your own chat.** The `send_files` step sends a PNG, a JPEG, a PDF and a .txt, and
   agent-kakao only unsends text. The step runs last among the self-chat steps.
-- **The tester's room keeps up to five instruction messages,** each starting with `[agent-kakao test] `, plus one
-  automatic reply. The edit/unsend test message is deleted for everyone.
+- **The tester's room keeps the instruction messages.** That means an intro, up to five numbered instructions (one
+  of them is deleted again for everyone) and one automatic reply. Each starts with `[agent-kakao 테스트`.
 
 ## Run it
 
@@ -59,13 +59,20 @@ AGENT_KAKAO_LIVE=1 python3 tests/live/live_check.py \
 ```
 
 Without `--self-title` the suite looks for the one `나와의 채팅` row in the 전체 folder and stops if there is not
-exactly one.
+exactly one. Sends find a room by its open window first, so before anything is sent the suite also stops in two
+cases:
+
+- Another row in 전체 has the same title (a friend saved under your own name).
+- A chat window with that title is already open.
+
+Close it and run again.
 
 | Option | Meaning |
 |---|---|
 | `--quick` | About 1–2 minutes. Skips the whole-history scroll and the wait for a scheduled message to go out (schedule, queue and cancel are still checked). Runs the tester steps only when `--tester` (or `AGENT_KAKAO_TESTER`) names the room. |
 | `--no-send` | Read-side steps only. The runner itself refuses every command that sends or changes a chat. |
 | `--only a,b` / `--skip a,b` | Pick steps by name (`--list` prints them). |
+| `--rerun REPORT` | Run again the failed and skipped steps (including `run stopped`) of an earlier `--json` report, plus the steps they need in a fresh home. Each result shows `(was …)` and keeps a `history`. Steps not run again are carried over (`carried: true`), so the new report stays complete. |
 | `--home DIR` | Scratch home to use instead of a new temp folder. |
 | `--keep-home` | Keep the temp scratch home after the run instead of deleting it. |
 | `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps. Default: `~/Documents/카카오톡 받은 파일` if it exists; otherwise those steps skip. |
@@ -140,7 +147,13 @@ suite checks that it is exactly one such row in 전체.
 1. Ask the tester to send you one message before the run while the room is closed, so `unread` has something to find.
 2. Run the suite. The tester room being there (or named with `--tester`) is the permission: nothing else is asked. The
    suite prints one line listing every message it will send, then goes on.
-3. Each message starts with `[agent-kakao test] ` and says what to send back, for example `Please reply: ok 123456`.
-   At most six go out per run, and the tester room is capped in the scratch config too (`max_sends`,
-   `autoreply_max_per_hour: 1`).
-4. If the tester does not answer within `--tester-timeout`, the step is skipped with `tester did not reply`.
+3. An intro message goes first. It says that a test is starting, and that four of the five messages that follow ask
+   for a reply. Every message is a Korean instruction that can be followed without any other context: its step
+   number, the exact text to send back (or `답장 필요 없음`, no reply needed) and the time limit. For example:
+   `[agent-kakao 테스트 2/5] 지금 이 방에 ping 123456 라고만 보내 주세요 (45초 안에)`. The same text is printed on the
+   console as it goes out.
+4. At most seven messages go out per run: the intro, five instructions and one automatic reply. The tester room is
+   capped in the scratch config too (`max_sends`, `autoreply_max_per_hour: 1`).
+5. If the tester does not answer within `--tester-timeout`, the step is skipped with `tester did not reply`.
+6. If the tester room cannot be opened again mid-run (`room_not_found`), the remaining tester steps are skipped and the
+   rest of the run goes on.

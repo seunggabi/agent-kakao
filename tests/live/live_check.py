@@ -314,13 +314,13 @@ class Suite:
         self.left_files = 0
         self.tester_sends = 0
         self.tester_ok = False  # validated 1:1 room
-        self.tester_go = False  # set once the tester room is validated (--tester is the permission)
+        self.tester_go = False  # set once the tester room (auto-detected tester/테스터, or --tester) is validated
         self.tester_send_on = False
         self.tester_lost = None  # why the tester room stopped answering mid-run, if it did
         self.tester_intro_sent = False
         self.previous, self.previous_run = load_previous(args.rerun) if args.rerun else ({}, None)
         self.procs = []
-        self.mute_toggles = 0
+        self.mute_original = None  # the self chat's muted state before room_actions toggled it
         self.queued = set()
         self.safe_touched = False
         self.self_title = args.self_title
@@ -498,6 +498,20 @@ class Suite:
         self.pending[alias] = None
         return data
 
+    def restore_mute(self):
+        """Toggle mute until the self chat's row reads as it did before (at most twice), by what the row shows."""
+        if self.mute_original is None:
+            return
+        for _ in range(2):
+            row = self.self_row()
+            if row is None or row.get("muted") is None:
+                raise AssertionError("mute state unreadable; check the own chat's notifications by hand")
+            if row["muted"] == self.mute_original:
+                self.mute_original = None
+                return
+            self.ok("room", SELF, "mute")
+        raise AssertionError("mute could not be restored; check the own chat's notifications by hand")
+
     def tidy(self, alias):
         """Unsend the suite's pending last message in a room, if any; used in each sending step's finally. Never
         raises for a refusal: what stays is reported by cleanup."""
@@ -635,9 +649,12 @@ def step_config_commands(s):
     s.err("invalid_args", "add", dummy, title, "--send", "--read-only")
     assert s.ok("remove", dummy) == {"removed": dummy}
     s.err("room_not_allowed", "remove", dummy)
-    assert s.ok("allow-any") == {"read_any": True, "send_any": False, "send_enabled": True}
-    assert s.ok("allow-any", "--send")["send_any"] is True
-    assert s.ok("allow-any", "--off") == {"read_any": False, "send_any": False, "send_enabled": True}
+    try:
+        assert s.ok("allow-any") == {"read_any": True, "send_any": False, "send_enabled": True}
+        assert s.ok("allow-any", "--send")["send_any"] is True
+    finally:
+        off = s.ok("allow-any", "--off")
+    assert off == {"read_any": False, "send_any": False, "send_enabled": True}
     assert "unconfirmed_before" in s.ok("reset")
     windows = s.ok("open-windows")
     assert isinstance(windows, list), "open-windows: not a list"
@@ -1136,15 +1153,12 @@ def step_room_actions(s):
         s.err("not_supported", "room", SELF, "pin")
     if row.get("muted") is None:
         raise Skip("the row's mute state is not readable; mute was not toggled")
+    s.mute_original = row["muted"]
     try:
         first = s.ok("room", SELF, "mute")
-        s.mute_toggles += 1
         second = s.ok("room", SELF, "mute")
-        s.mute_toggles -= 1
     finally:
-        if s.mute_toggles % 2:
-            s.ok("room", SELF, "mute")
-            s.mute_toggles -= 1
+        s.restore_mute()
     after = s.self_row()
     assert after and after.get("muted") == row["muted"], "mute was not restored"
     if "muted" in first:
@@ -1414,7 +1428,9 @@ def step_tester_autoreply(s):
                 "--interval", 5, "--duration", s.args.tester_timeout, timeout=s.args.tester_timeout + 180)
     sent = [r for r in data["replies"] if r.get("sent") is True]
     if not sent:
-        raise Skip("tester did not reply" if not data["replies"] else f"no reply sent: {data['replies'][0]}")
+        first = data["replies"][0] if data["replies"] else {}
+        raise Skip("tester did not reply" if not first else
+                   f"no reply sent: {first.get('skipped') or first.get('error') or 'unknown'}")
     assert sent[0]["reply"] == reply
     s.pending[TESTER] = reply
 
@@ -1794,6 +1810,19 @@ def self_check():
             raise AssertionError("--rerun accepted a missing report")
         except SystemExit:
             pass
+    me_row = {"title": "Me", "kind": "self", "memberCount": None}
+    check_self_title([me_row, {"title": "Kim", "kind": None, "memberCount": None}], "Me", [])
+    for rows_, windows_ in (([me_row, {"title": "Me", "kind": None, "memberCount": None}], []), ([me_row], ["Me"])):
+        try:
+            check_self_title(rows_, "Me", windows_)
+            raise AssertionError("a self title shared with another room, or already open, was accepted")
+        except SystemExit:
+            pass
+    with tempfile.TemporaryDirectory() as tmp:
+        home = safe_home(pathlib.Path(tmp) / "h")
+        (home / "data").mkdir()
+        (home / "data" / "state.json").write_text("{}", "utf-8")
+        assert not (safe_home(home) / "data" / "state.json").exists(), "a reused --home kept its state"
     quick = [st["name"] for st in selected(parse_args(["--quick"]))]
     assert "history" in quick and "schedule" in quick, "--quick keeps the steps; they skip their long waits"
     assert parse_args([]).tester_timeout == 45
@@ -1846,7 +1875,10 @@ def safe_home(path):
         raise SystemExit(f"refusing --home {real}: not empty and not made by this suite")
     real.mkdir(mode=0o700, parents=True, exist_ok=True)
     real.chmod(0o700)
+    reused = (real / MARKER).exists()
     (real / MARKER).write_text("agent-kakao live suite scratch home\n", "utf-8")
+    if reused:  # a fresh run: no send counts, ops, circuit or last-sent message carried over from the last one
+        (real / "data" / "state.json").unlink(missing_ok=True)
     return real
 
 
@@ -1896,6 +1928,7 @@ def preflight(s):
         s.self_title = own[0]["title"]
     elif sum(1 for r in own if r["title"] == s.self_title) != 1:
         raise SystemExit("--self-title does not match exactly one own-chat (나와의 채팅) row in 전체; nothing was sent")
+    check_self_title(rows, s.self_title, s.ok("open-windows"))
     s.ok("add", SELF, s.self_title, "--send")
     if args.download_dir:
         s.files_dir = pathlib.Path(args.download_dir).expanduser()
@@ -1916,8 +1949,24 @@ def preflight(s):
 TESTER_NAMES = ("tester", "테스터")  # a KakaoTalk contact by this name is picked up without --tester
 
 
+def check_self_title(rows, title, open_windows):
+    """Sends find a room by its window first (bridge.hwnd), so the self chat's title must name nothing else: exactly
+    one row in 전체 of any kind (a friend saved under your own name would be a second one), and no chat window open
+    with it yet, since that window could be the friend's. Raises SystemExit, before anything is sent."""
+    same = sum(1 for r in rows if r.get("title") == title)
+    if same != 1:
+        raise SystemExit(f"{same} chat-list rows are titled like your own chat (another room has the same name); "
+                         "nothing was sent")
+    if title in (open_windows or []):
+        raise SystemExit("a chat window titled like your own chat is already open; close every KakaoTalk chat window "
+                         "with that title and run again (it could be another room of the same name); nothing was sent")
+
+
 def plain_one_to_one(row):
-    """A chat-list row that is neither your own chat, an open or team chat, nor a group (groups show N명)."""
+    """A chat-list row that is neither your own chat, an open or team chat, nor a group. The chat list gives no
+    positive 1:1 signal: a group shows N명 (memberCount), a 1:1 room shows nothing, so this depends on that member-count
+    parser (backends/maclists.row_facts). A group whose count could not be read would pass; the tester room is a
+    contact you chose, and every message to it says what it is."""
     return row.get("kind") is None and row.get("memberCount") is None
 
 
@@ -1976,7 +2025,7 @@ def cleanup(s):
     def attempt(label, fn):
         try:
             fn()
-        except Exception as e:  # noqa: BLE001 - cleanup goes on whatever one action raised
+        except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 - cleanup goes on whatever one action raised
             s.leftovers.append(f"{label}: {type(e).__name__}: {e}")
     attempt("queue", s.empty_queue)
     if s.safe_touched or s.config().get("safe_mode"):
@@ -1987,8 +2036,7 @@ def cleanup(s):
         attempt(f"unsend {alias}", lambda a=alias: s.tidy(a))
         if s.pending.get(alias):
             s.leftovers.append(f"{alias}: the suite's last message is still in the chat")
-    if s.mute_toggles % 2:
-        attempt("restore mute", lambda: s.ok("room", SELF, "mute"))
+    attempt("restore mute", s.restore_mute)
     if s.left_files:
         s.leftovers.append(f"{SELF}: {s.left_files} file/photo messages stay (agent-kakao unsends text only)")
     if s.tester_title and TESTER in s.config().get("rooms", {}):
@@ -1998,7 +2046,7 @@ def cleanup(s):
         s.probe(SELF)
     except Refused:
         pass
-    except Exception as e:  # noqa: BLE001
+    except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001
         s.leftovers.append(f"composer: {e}")
 
 
@@ -2140,7 +2188,8 @@ def main(argv=None):
 
     def terminate(signum, frame):
         raise KeyboardInterrupt
-    signal.signal(signal.SIGTERM, terminate)
+    for name in ("SIGTERM", "SIGHUP"):  # a closed terminal stops the run as cleanly as Ctrl+C
+        signal.signal(getattr(signal, name), terminate)
     s = Suite(args)
     started = time.monotonic()
     version, aborted, counts = None, None, None

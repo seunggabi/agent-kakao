@@ -686,7 +686,8 @@ class MacOS:
         """The chat list cannot be reached. A locked screen hides KakaoTalk's windows and menus from Accessibility, so
         it is told apart (screen_locked: wait and run again once unlocked) from a chat list that is really missing."""
         if self.screen_locked():
-            raise KakaoError("screen_locked", "the screen is locked: unlock it and keep it unlocked; nothing was done")
+            raise KakaoError("screen_locked", "the screen is locked, or there is no GUI session (a login over SSH, "
+                             "the login window): unlock it, or run in the logged-in desktop session; nothing was done")
         raise KakaoError("chat_tab_unavailable", detail)
 
     def _list_table(self, main):
