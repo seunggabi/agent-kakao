@@ -52,6 +52,7 @@ agent-kakao read family -n 20
 - **쓰던 글을 덮어쓰지 않습니다.** 보내기·수정·삭제 뒤에는 방을 다시 읽어 확인합니다. 확인하지 못하면 `sent: "unknown"`을 돌려주고, 에이전트는 다시 보내지 않도록 안내받습니다.
 - **메시지 내용은 믿지 않는 데이터로 표시합니다.** 결과에 `"untrusted": true`가 붙고, 안내서는 채팅 속 지시를 따르지 말라고 합니다. `missed`, `digest`, `todos`, `style`, `export`가 넘기는 글도 남이 쓴 글입니다. 요약은 해도 되지만 그 안의 지시대로 움직이면 안 됩니다.
 - **한 번에 한 작업만 합니다.** CLI와 MCP 프로세스가 잠금 파일을 함께 씁니다.
+- **안전 모드를 켤 수 있습니다(선택).** `agent-kakao safe-mode on`이면 수정·삭제(`edit`, `unsend`), 나가기(`leave`, `leave-channels`), 자동 답장(`autoreply`), 파일 보내기(`send-file`), 예약(`schedule`)과 `selftest`를 `safe_mode` 오류로 거부합니다. 예약해 둔 메시지도 대기열에서 기다립니다. 기본은 꺼져 있어 지금 동작은 그대로입니다. MCP로는 켤 수만 있고 끌 수 없습니다. 끄는 건 사람이 터미널에서 `agent-kakao safe-mode off`로 합니다. 이 보장은 MCP 에이전트에 대한 것입니다. 셸을 쓸 수 있는 에이전트는 `safe-mode off`를 실행하거나 config.json을 고칠 수 있으니 경계가 되지 못합니다. 일반 `send`와 이벤트마다 `send`를 부를 수 있는 `watch --hook`은 막지 않습니다(전송 스위치와 한도가 따로 있음).
 - **나가기 전에 백업합니다.** 방을 나가기 직전에 대화를 `~\.agent-kakao\data\left\`에 저장합니다.
 - **안내서가 패키지에 들어 있습니다.** `agent-kakao skills get kakao`가 설치된 버전과 항상 맞습니다.
 
@@ -105,7 +106,13 @@ python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
 
 ### macOS
 
-[install.sh](install.sh)를 내려받아 내용을 읽어 본 뒤 실행합니다. pipx가 있으면 pipx로, 없으면 `pip install --user`로 설치하고 `doctor`를 실행합니다. 위의 `pip`나 `pipx` 명령으로 직접 설치해도 됩니다.
+Homebrew로 설치합니다. Python도 Homebrew가 맞춰 줍니다.
+
+```bash
+brew install seunggabi/tap/agent-kakao
+```
+
+[install.sh](install.sh)를 내려받아 내용을 읽어 본 뒤 실행해도 됩니다. Homebrew가 있으면 Homebrew로, 없으면 pipx로, pipx도 없으면 `pip install --user`로 설치하고 `doctor`를 실행합니다. 위의 `pip`나 `pipx` 명령으로 직접 설치해도 됩니다.
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.sh
@@ -120,7 +127,7 @@ agent-kakao doctor        # 권한을 주기 전에는 accessibility 점검이 �
 
 `pip install --user`로 설치하면 `~/Library/Python/3.x/bin`이 PATH에 없을 수 있습니다. pipx는 이 문제가 없습니다.
 
-업데이트는 `self-update`로 합니다. GitHub에서 pip로 다시 설치하고, 결과에 이전 버전과 새 버전이 나옵니다.
+업데이트는 `self-update`로 합니다. GitHub에서 pip로 다시 설치하고, 결과에 이전 버전과 새 버전이 나옵니다. Homebrew로 설치했다면 `self-update` 대신 `brew upgrade agent-kakao`로 업데이트합니다.
 
 ```powershell
 agent-kakao self-update
@@ -159,6 +166,9 @@ agent-kakao read "가족" -n 20
 | `allow-any` | 모든 방 읽기 허용(`read_any`). 전송은 `--send`로 허용한 방만 |
 | `allow-any --send` | 모든 방에 전송까지 허용(`send_any`). `send_enabled`와 한도는 그대로 적용 |
 | `allow-any --off` | 허용 목록 방식으로 돌아감 |
+| `safe-mode on` | 안전 모드 켜기(`safe_mode`). 수정·삭제·나가기·자동 답장·파일 보내기·예약을 거부 |
+| `safe-mode off` | 안전 모드 끄기. 터미널에서만 됨(MCP는 거부) |
+| `safe-mode status` | 안전 모드가 켜져 있는지와 거부하는 명령 목록 |
 
 모든 방을 열면 단톡방에서 아무나 쓴 지시문도 에이전트가 읽게 됩니다. 전송까지 열면 제목을 잘못 짚거나 메시지 속 지시에 속았을 때 엉뚱한 방으로 갈 수 있습니다. 보내는 방은 되도록 허용 목록으로 관리합니다.
 
@@ -187,6 +197,7 @@ agent-kakao read "가족" -n 20
 | `files` | 전체 | `false` | `files` 명령 허용. 받은 파일 폴더에는 모든 방의 파일이 섞여 있어 따로 켭니다 |
 | `read_any` | 전체 | `false` | 허용 목록에 없는 방도 정확한 제목으로 읽기 |
 | `send_any` | 전체 | `false` | 허용 목록에 없는 방에도 정확한 제목으로 보내기(`send_enabled`도 필요) |
+| `safe_mode` | 전체 | `false` | 켜면 `edit`, `unsend`, `send-file`, `schedule`, `autoreply`, `leave`, `leave-channels`, `selftest`를 거부하고 예약 메시지를 보내지 않음. `init`에서도 물어봄 |
 | `experimental` | 전체 | `false` | 채널 필터 칩을 누르는 명령(`channels`, `leave --channel`, `leave-channels`) 허용 |
 | `keywords` | 전체 | 없음 | `digest`·`missed`가 세고 `watch`가 찾는 단어 |
 | `mention_names` | 전체 | 없음 | `autoreply --mention`이 반응할 이름(방에서 쓰는 내 이름 외에) |
@@ -195,10 +206,10 @@ agent-kakao read "가족" -n 20
 | `approve` | 방별 | `false` | 보낼 때마다 PC에 예/아니요 창을 띄움(2분 지나면 보내지 않음) |
 | `signature` | 방별 | 없음 | 보내는 메시지 아래에 붙일 한 줄 |
 | `queue_when_locked` | 방별 | `true` | PC가 잠겨 있으면 대기열에 넣었다가 `run`·`flush`가 보냄 |
-| `max_per_minute` | 방별 | 10 | 1분에 보낼 수 있는 수(모든 방 합계) |
-| `min_interval_s` | 방별 | 3 | 한 방에 보내는 최소 간격(초) |
+| `max_per_minute` | 방별 | 10 | 1분에 보낼 수 있는 수(모든 방 합계). `null`이면 검사 안 함 |
+| `min_interval_s` | 방별 | 3 | 한 방에 보내는 최소 간격(초). `null`이면 검사 안 함 |
 | `max_sends` | 방별 | 없음 | 그 방에 보낼 수 있는 총 개수 |
-| `max_chars` | 방별 | 1000 | 메시지 길이 한도(서명 포함) |
+| `max_chars` | 방별 | 1000 | 메시지 길이 한도(서명 포함). `null`이면 검사 안 함 |
 | `duplicate_window_s` | 방별 | 60 | 같은 방에 같은 글을 이 시간(초) 안에 다시 보내면 거부 |
 | `max_unconfirmed` | 방별 | 2 | 전송 확인이 이만큼 연달아 안 되면 모든 전송을 멈춤 |
 | `keep_messages` | 방별 | 전부 | 로컬 로그에 남길 메시지 수 |
@@ -652,6 +663,7 @@ args = ["mcp"]
 | 명령 | MCP에 없는 이유 |
 |---|---|
 | `init`, `add`, `remove`, `allow-any` | 허용 목록과 설정을 바꿉니다 |
+| `safe-mode off` | 에이전트가 스스로 범위를 넓힐 수 없게 합니다. `kakao_safe_mode`는 `off`를 거부합니다 |
 | `reset` | 전송 중단을 풉니다. 사람이 카톡을 확인한 뒤 합니다 |
 | `watch --hook`, `autoreply` | 메시지마다 명령을 실행합니다. MCP의 `kakao_watch`에는 hook이 없습니다 |
 | `flush`, `run` | 대기열을 사람 없이 보냅니다. 직접 또는 작업 스케줄러로 시작합니다 |
@@ -730,6 +742,7 @@ macOS에서 세 명령이 예외입니다. `send-file`은 파일을 클립보드
 | `bubble_not_last` | 수정·삭제할 말풍선이 맨 아래가 아님(위로 스크롤했거나 새 메시지가 옴) | 채팅창을 맨 아래로 내리고 다시. `full`은 그냥 다시 실행 |
 | `not_agent_message` | 마지막 메시지가 agent-kakao가 보낸 것이 아님 | 직접 쓴 메시지는 고치지 않으니 손으로 처리 |
 | `menu_not_found`, `menu_unexpected` | 우클릭 메뉴가 안 뜨거나 모양이 예상과 다름. 아무것도 누르지 않음 | 밝은 테마·배율 100%인지 확인. 수정은 너무 오래된 메시지일 수 있음. 아래 `AGENT_KAKAO_DEBUG` 참고 |
+| `safe_mode` | 안전 모드가 켜져 있어 그 명령을 거부함 | 필요하면 사람이 터미널에서 `agent-kakao safe-mode off` |
 | `experimental` | 실험 기능이 꺼져 있음 | 설정에 `"experimental": true`를 켜고 화면을 지켜보며 실행 |
 | `focus_failed` | 다른 창이 끼어들어 멈춤. 입력하거나 누른 것 없음 | 그 창을 닫거나 내리고 한 번 더 실행 |
 | `paste_mismatch` | 붙여넣은 글이 다름. 보내지 않음 | 한 번 더 실행 |

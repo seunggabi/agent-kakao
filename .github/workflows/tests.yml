@@ -21,18 +21,41 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e .
+      - name: coverage tool (CI only; the package itself stays stdlib-only)
+        run: python -m pip install coverage==7.18.0
       - name: syntax warnings are errors
         run: python -W error::SyntaxWarning -m compileall -q agent_kakao tests
-      - run: python tests/check.py
-      - run: python tests/cli_check.py
-      - run: python tests/ui_check.py
-      - run: python tests/logs_check.py
-      - run: python tests/modules_check.py
-      - run: python tests/docs_check.py
-      - run: python tests/ax_check.py
-      - run: python tests/macos_check.py
-      - run: python tests/maclists_check.py
-      - run: python tests/macinput_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/cli_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/ui_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/logs_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/modules_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/docs_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/ax_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/macos_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/maclists_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/macinput_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/gates_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/bridge_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/cli_main_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/mcp_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/parse_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/safe_mode_check.py
+      - name: coverage report
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python -m coverage combine
+          python -m coverage report -m
+          python -m coverage xml
+          echo "### Coverage: ${{ matrix.os }}, Python ${{ matrix.python }}" >> "$GITHUB_STEP_SUMMARY"
+          python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: coverage-${{ matrix.os }}-py${{ matrix.python }}
+          path: coverage.xml
+          if-no-files-found: warn
       - name: non-editable install ships every subpackage
         shell: bash
         run: |

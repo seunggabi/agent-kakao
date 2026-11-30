@@ -40,7 +40,10 @@ def when(message):
     if not day or not clock:
         return None
     hour = int(clock[2]) % 12 + (12 if clock[1] in ("오후", "PM") else 0) if clock[1] else int(clock[2])
-    return datetime.datetime(int(day[1]), int(day[2]), int(day[3]), hour, int(clock[3]))
+    try:
+        return datetime.datetime(int(day[1]), int(day[2]), int(day[3]), hour, int(clock[3]))
+    except ValueError:  # 13월 40일 or 25:99, from a message line that only looks like a date or a header
+        return None
 
 
 def search_messages(messages, query, context=2):
