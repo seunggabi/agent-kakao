@@ -237,10 +237,12 @@ class Bridge:
         if window is not None and any(t == key and now - at < window for at, t in recent):
             raise KakaoError("duplicate_send", f"the same thing went to this room less than {window}s ago")
         state["sends"] = [t for t in state["sends"] if now - t < 60]
-        if len(state["sends"]) >= self.var(room, "max_per_minute"):
+        per_minute = self.var(room, "max_per_minute")
+        if per_minute is not None and len(state["sends"]) >= per_minute:
             raise KakaoError("rate_limited", "per-minute send limit")
         room_state = state["rooms"].get(alias, {})
-        if now - room_state.get("last_sent", 0) < self.var(room, "min_interval_s"):
+        gap = self.var(room, "min_interval_s")
+        if gap is not None and now - room_state.get("last_sent", 0) < gap:
             raise KakaoError("rate_limited", "minimum interval between sends")
         max_sends = self.var(room, "max_sends")
         if max_sends is not None and room_state.get("count", 0) >= max_sends:
@@ -317,7 +319,7 @@ class Bridge:
         if signature := self.var(room, "signature"):
             text = f"{text}\n{signature}"  # marks messages the tool sent, when the room asks for it
         limit = self.var(room, "max_chars")
-        if len(text) > limit:
+        if limit is not None and len(text) > limit:
             raise KakaoError("too_long", f"{len(text)} characters, limit {limit}. Shorten it; do not split it")
         state, now = self._gates(alias, room, text)
         if dry_run:
@@ -428,7 +430,7 @@ class Bridge:
         if not text:
             raise KakaoError("empty_text")
         limit = self.var(room, "max_chars")
-        if len(text) > limit:
+        if limit is not None and len(text) > limit:
             raise KakaoError("too_long", f"{len(text)} characters, limit {limit}")
         last = self._last_own(alias, room)
         if same_text(last["text"], text) and not truncated(last["text"]):
@@ -610,6 +612,15 @@ class Bridge:
     def stats(self, alias=None):
         from . import logs
         return {"rooms": {name: logs.stats(messages, when) for name, messages in self._logs(alias)}}
+
+    def style(self, alias):
+        """How I write in a room, from my own messages in its saved log. No KakaoTalk access."""
+        from . import logs
+        _, messages = next(self._logs(alias))
+        me = self._me(alias)
+        if not me:
+            raise KakaoError("not_own_message", "send one message to this room with agent-kakao first, so it knows your name")
+        return logs.style(messages, me)
 
     def export(self, alias, start=None, end=None, fmt="md"):
         """Write a room's saved log for a date range (YYYY-MM-DD) to a Markdown or JSONL file."""
@@ -798,7 +809,7 @@ class Bridge:
             raise KakaoError("empty_text")
         signature = self.var(room, "signature")
         size = len(text.strip()) + (len(signature) + 1 if signature else 0)
-        if size > self.var(room, "max_chars"):
+        if self.var(room, "max_chars") is not None and size > self.var(room, "max_chars"):
             raise KakaoError("too_long", f"{size} characters with the signature, limit {self.var(room, 'max_chars')}")
         return self._enqueue(alias, text.strip(), due.isoformat(timespec="minutes"))
 
@@ -837,12 +848,19 @@ class Bridge:
                     out = self.send(item["room"], item["text"], queue=False)
                 except KakaoError as e:
                     out = {"error": e.code}
+                    if e.code in ("rate_limited", "awaiting_reply"):  # a wait, not a refusal: keep it for the next pass
+                        state = self.state()
+                        state.setdefault("queue", []).insert(0, item)
+                        self._save_state(state)
+                        out["requeued"] = True
                 except Exception as e:  # noqa: BLE001 - one bad item must not hide the others
                     out = {"error": "internal", "message": f"{type(e).__name__}: {e}"}
             result = {"id": item["id"], "room": item["room"], **out}
             results.append(result)
             if on_result:
                 on_result(result)
+            if out.get("requeued"):
+                break  # it is first in line again; `run` tries it on its next pass
             self.sleep(1)
         waiting = len(self.state().get("queue", []))
         return {"sent": results, "waiting": waiting, "locked": self.win.locked()}
@@ -905,10 +923,10 @@ class Bridge:
             result = {"room": event["room"], "to": text[:200], "reply": reply, **out}
             replies.append(result)
             if on_event:
-                on_event({"event": "auto_reply", **result})
+                on_event({"event": "auto_reply", "untrusted": True, **result})  # "to" quotes someone else
 
         self.watch(rooms, (), interval, duration, handle)
-        return {"replies": replies}
+        return {"untrusted": True, "replies": replies}
 
     def _experimental(self, name):
         if not self.config().get("experimental"):
