@@ -287,7 +287,7 @@ class Suite:
         self.queued = set()
         self.safe_touched = False
         self.self_title = args.self_title
-        self.tester_title = args.tester or os.environ.get("AGENT_KAKAO_TESTER") or None
+        self.tester_title = None if args.no_tester else args.tester or os.environ.get("AGENT_KAKAO_TESTER") or None
         self.home = self.env = self.cli_path = None
         self.files_dir = None
         self.ready = False  # preflight done: only then may cleanup touch KakaoTalk
@@ -1370,7 +1370,10 @@ def parse_args(argv=None):
     ap.add_argument("--skip", help="comma-separated step names to leave out")
     ap.add_argument("--no-send", action="store_true", help="read-side steps only; the runner refuses every send")
     ap.add_argument("--download-dir", help="KakaoTalk's download folder for the files steps")
-    ap.add_argument("--tester", help="exact title of a 1:1 room whose person agreed to help (env AGENT_KAKAO_TESTER)")
+    who = ap.add_mutually_exclusive_group()
+    who.add_argument("--tester", help="exact title of a 1:1 room whose person agreed to help (env AGENT_KAKAO_TESTER); "
+                                      "default: the one 1:1 room titled tester or 테스터, if any")
+    who.add_argument("--no-tester", action="store_true", help="run no tester steps, even when a tester room exists")
     ap.add_argument("--tester-timeout", type=int, default=120, help="seconds to wait for the tester per step")
     ap.add_argument("--keep-home", action="store_true", help="keep the scratch home (default: a temp home this run "
                                                             "made is deleted at the end)")
@@ -1530,6 +1533,33 @@ def self_check():
         raise AssertionError("a tester send went out before the room was validated as a 1:1 room")
     except Refused:
         pass
+    # who the tester is: tester/테스터 found by itself, --tester overrides, --no-tester turns it off
+    one = {"kind": None, "memberCount": None}
+    chats = [{"title": "Me", "kind": "self", "memberCount": None}, {"title": "Tester", **one},
+            {"title": "Kim", **one}, {"title": "tester", "kind": None, "memberCount": 5}]
+    assert pick_tester(chats, None, "Me") == ("Tester", None), "auto-detect a 1:1 room titled tester"
+    assert pick_tester([{"title": "테스터", **one}], None, "Me")[0] == "테스터", "auto-detect 테스터"
+    assert pick_tester(chats, "Kim", "Me") == ("Kim", None), "--tester overrides auto-detection"
+    assert pick_tester([{"title": "Kim", **one}], None, "Me")[0] is None, "no tester room: none"
+    assert pick_tester([{"title": "tester", **one}, {"title": "테스터", **one}], None, "Me")[0] is None, "two: none"
+    assert pick_tester([{"title": "tester", "kind": None, "memberCount": 3}], None, "Me")[0] is None, "a group is no tester"
+    assert pick_tester([{"title": "tester", "kind": "open", "memberCount": None}], None, "Me")[0] is None, "open chat"
+    assert pick_tester(chats, "Me", "Me")[0] is None, "your own chat is no tester"
+    os.environ["AGENT_KAKAO_TESTER"], saved = "Env", os.environ.get("AGENT_KAKAO_TESTER")
+    try:
+        assert Suite(parse_args(["--no-tester"])).tester_title is None, "--no-tester ignores AGENT_KAKAO_TESTER"
+        assert Suite(parse_args([])).tester_title == "Env"
+    finally:
+        if saved is None:
+            os.environ.pop("AGENT_KAKAO_TESTER")
+        else:
+            os.environ["AGENT_KAKAO_TESTER"] = saved
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            parse_args(["--tester", "Kim", "--no-tester"])
+        raise AssertionError("--tester and --no-tester together were accepted")
+    except SystemExit:
+        pass
     # generated files
     png = token_png("LIVE 012345")
     assert png[:8] == b"\x89PNG\r\n\x1a\n" and zlib.crc32(png[12:29]) & 0xFFFFFFFF == struct.unpack(">I", png[29:33])[0]
@@ -1602,7 +1632,8 @@ def preflight(s):
     args = s.args
     if sys.platform != "darwin":
         raise SystemExit("the live suite runs on macOS only (Windows-only paths are skipped by design)")
-    s.cli_path = shutil.which(args.cli) or (args.cli if os.access(args.cli, os.X_OK) else None)
+    found = shutil.which(args.cli) or (args.cli if os.access(args.cli, os.X_OK) else None)
+    s.cli_path = os.path.abspath(found) if found else None  # commands run with the scratch home as cwd
     if not s.cli_path:
         raise SystemExit(f"no agent-kakao at {args.cli}; pass --cli PATH")
     if args.home:
@@ -1643,17 +1674,42 @@ def preflight(s):
         raise SystemExit(f"--download-dir {s.files_dir} is not a folder")
     s.probes()
     s.ready = True
-    if s.tester_title and not args.no_send:
-        tester_preflight(s)
+    if not args.no_send and not args.no_tester:
+        tester_preflight(s, rows)
     return version
 
 
-def tester_preflight(s):
-    if s.tester_title == s.self_title:
-        raise SystemExit("--tester is your own chat")
-    rows = [r for r in s.ok("rooms", "--folder", "전체")["rooms"] if r.get("title") == s.tester_title]
-    if len(rows) != 1 or rows[0].get("kind") is not None or rows[0].get("memberCount") is not None:
-        s.notes.append("tester room is not exactly one plain 1:1 row in 전체; tester steps skipped")
+TESTER_NAMES = ("tester", "테스터")  # a KakaoTalk contact by this name is picked up without --tester
+
+
+def plain_one_to_one(row):
+    """A chat-list row that is neither your own chat, an open or team chat, nor a group (groups show N명)."""
+    return row.get("kind") is None and row.get("memberCount") is None
+
+
+def pick_tester(rows, title=None, self_title=None):
+    """(title, note) of the tester's 1:1 room: the named one, else the one row titled tester or 테스터 (any case).
+    title None means none to use; the note says why."""
+    if title is None:
+        found = [r for r in rows if r.get("title", "").casefold() in TESTER_NAMES and plain_one_to_one(r)]
+        if not found:
+            return None, "no 1:1 room titled tester or 테스터; tester steps skipped"
+        if len(found) > 1:
+            return None, "several 1:1 rooms titled tester or 테스터; pass --tester; tester steps skipped"
+        title = found[0]["title"]
+    if title == self_title:
+        return None, "the tester room is your own chat; tester steps skipped"
+    same = [r for r in rows if r.get("title") == title]
+    if len(same) != 1 or not plain_one_to_one(same[0]):
+        return None, "the tester room is not exactly one plain 1:1 row in 전체; tester steps skipped"
+    return title, None
+
+
+def tester_preflight(s, rows):
+    title, note = pick_tester(rows, s.tester_title, s.self_title)
+    s.tester_title = title
+    if note:
+        s.notes.append(note)
         return
     s.tester_ok = True
     cfg = s.config()

@@ -69,7 +69,8 @@ exactly one.
 | `--keep-home` | Keep the temp scratch home after the run instead of deleting it. |
 | `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps. Default: `~/Documents/카카오톡 받은 파일` if it exists; otherwise those steps skip. |
 | `--json FILE` | Machine-readable report: steps, timings, reasons, leftovers and coverage. It holds no room titles and no message text except the suite's own test strings. |
-| `--tester TITLE` | Exact title of the tester's 1:1 room (or env `AGENT_KAKAO_TESTER`). Naming it is the permission to send there. |
+| `--tester TITLE` | Exact title of the tester's 1:1 room (or env `AGENT_KAKAO_TESTER`). Default: the one 1:1 room titled `tester` or `테스터`. |
+| `--no-tester` | Run no tester steps. |
 | `--tester-timeout S` | How long each tester step waits for the tester (default 120). A timeout is a skip, never a failure. |
 | `--self-check` | Static checks only: the step list, the argument parsing, the coverage plan, the runner's refusals and the generated test files. Starts no CLI and touches nothing. |
 
@@ -109,15 +110,22 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
 ## With a tester
 
 Some features need a second person: `ask`, `wait`, a watch event from someone else, `autoreply`, `missed` and `unread`
-for a real incoming message, a photo and a file received from them. Without `--tester`, every one of those steps is
-skipped with `no tester`.
+for a real incoming message, a photo and a file received from them.
 
-The tester must be a real person who **has agreed** to take part, in a plain 1:1 room: not a group, not your own chat,
-not an open chat. Before any message goes out, the suite checks that the room is exactly one such row in 전체.
+The tester is a real person who **has agreed** to take part. Save them in KakaoTalk under the name `tester` (or
+`테스터`) and the suite finds their 1:1 room by itself, with no flag and no question. The match is the exact title, in any
+case. To pick the room:
+
+- `--tester "<title>"` (or env `AGENT_KAKAO_TESTER`) uses another room instead.
+- `--no-tester` runs no tester steps, even when such a room exists.
+- With no such room, or with more than one, every tester step is skipped (`no tester`, never a failure).
+
+The room must be a plain 1:1 room: not a group, not your own chat, not an open chat. Before any message goes out, the
+suite checks that it is exactly one such row in 전체.
 
 1. Ask the tester to send you one message before the run while the room is closed, so `unread` has something to find.
-2. Run with `--tester "<their room title>"`. Naming the room is the permission: nothing else is asked. The suite
-   prints one line listing every message it will send, then goes on.
+2. Run the suite. The tester room being there (or named with `--tester`) is the permission: nothing else is asked. The
+   suite prints one line listing every message it will send, then goes on.
 3. Each message starts with `[agent-kakao test] ` and says what to send back, for example `Please reply: ok 123456`.
    At most six go out per run, and the tester room is capped in the scratch config too (`max_sends`,
    `autoreply_max_per_hour: 1`).
