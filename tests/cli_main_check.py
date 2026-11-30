@@ -216,7 +216,14 @@ def test_signer_reads_a_real_signature_on_windows():
     import os
     notepad = os.path.join(os.environ["SystemRoot"], "System32", "notepad.exe")
     status, subject = cli.signer(notepad)
-    assert status == "Valid" and "Microsoft" in subject, (status, subject)
+    if status != "Valid":  # show what PowerShell said
+        import base64
+        script = "Get-AuthenticodeSignature -LiteralPath $env:AGENT_KAKAO_EXE | Format-List *"
+        raw = subprocess.run(["powershell", "-NoProfile", "-EncodedCommand",
+                              base64.b64encode(script.encode("utf-16-le")).decode()], capture_output=True,
+                             env={**os.environ, "AGENT_KAKAO_EXE": notepad})
+        raise AssertionError((status, subject, raw.stdout[-800:], raw.stderr[-800:]))
+    assert "Microsoft" in subject, subject
     assert cli.signer(os.path.join(os.environ["SystemRoot"], "no such file.exe"))[0] != "Valid"
 
 

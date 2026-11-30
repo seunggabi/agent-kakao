@@ -1,4 +1,5 @@
 """The policy layer agents call: allowlist, send limits, approvals, logs and state, on top of a platform backend."""
+import hashlib
 import json
 import os
 import pathlib
@@ -33,12 +34,23 @@ DEFAULTS = {
     "signature": None,
     "queue_when_locked": True,
     "max_unconfirmed": 2,
+    "autoreply_max_per_hour": None,  # opt-in cap: autoreply sends at most this many replies per room per hour
 }
 TESTED_KAKAO = ("26.10.0",)  # KakaoTalk versions this release was tried against
 
 # Refused while the config's "safe_mode" is on: they change or remove what is already in a chat, leave rooms,
 # send files, or send later without anyone watching. selftest edits and unsends its own message.
 SAFE_MODE_BLOCKS = ("edit", "unsend", "send-file", "schedule", "autoreply", "leave", "leave-channels", "selftest")
+# Refused as well under "safe_mode": "strict": every message going out, including queued ones and a hook's send.
+# `send --dry-run` sends nothing and stays allowed.
+STRICT_BLOCKS = ("send", "ask", "flush", "run")
+SAFE_LEVELS = ("off", "on", "strict")
+
+
+def safe_level(cfg):
+    """0 off, 1 on (any other truthy value, as before), 2 strict. Older versions read "strict" as plain on."""
+    value = cfg.get("safe_mode")
+    return 2 if value == "strict" else int(bool(value))
 
 UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
@@ -135,10 +147,12 @@ class Bridge:
         return json.loads(self.config_path.read_text("utf-8"))
 
     def _safe(self, action):
-        """Refuse a higher-risk action while safe mode is on. Only a person at a terminal turns it off."""
-        if self.config().get("safe_mode"):
-            raise KakaoError("safe_mode", f"{action} is refused in safe mode. A person can turn it off in a terminal "
-                             "with `agent-kakao safe-mode off`")
+        """Refuse a higher-risk action while safe mode is on (or, for sends, strict). Only a person at a terminal
+        lowers it."""
+        level = safe_level(self.config())
+        if (level >= 1 and action in SAFE_MODE_BLOCKS) or (level >= 2 and action in STRICT_BLOCKS):
+            raise KakaoError("safe_mode", f"{action} is refused in safe mode{' (strict)' if level >= 2 else ''}. A "
+                             "person can turn it off in a terminal with `agent-kakao safe-mode off`")
 
     def var(self, room, key):
         for source in (room, self.config().get("defaults", {}), DEFAULTS):
@@ -268,19 +282,22 @@ class Bridge:
         self.win.check_input(self.hwnd(room))
         return state, now
 
-    def send(self, alias, text, queue=True, approved=False, dry_run=False, op_id=None):
+    def send(self, alias, text, queue=True, approved=False, dry_run=False, op_id=None, from_queue=False):
         """Send one message. dry_run shows what would happen and sends nothing. op_id makes the send idempotent:
-        the same id never sends twice, and send_result(op_id) reports its outcome."""
-        if op_id and not dry_run:
+        the same id never sends twice, and send_result(op_id) reports its outcome. from_queue is flush sending a
+        queued op_id's item: past its "queued" record, which flush then settles."""
+        if op_id and not dry_run and not from_queue:
             done = self.state().get("ops", {}).get(op_id)
-            if done:
+            if done:  # sends nothing, so it answers even in strict mode
                 if done["room"] != alias or done.get("asked") != text.strip():
                     raise KakaoError("op_id_conflict", "this op_id was used for another room or text")
                 return {"op_id": op_id, "duplicate_op": True, **done["result"]}
+        if not dry_run:
+            self._safe("send")  # strict only; also catches sends from flush, autoreply and a watch hook's CLI call
         try:
             result = self._send(alias, text, queue, approved, dry_run, op_id)
         except KakaoError:
-            if op_id and not dry_run:  # every raise in _send comes before Enter: nothing was sent
+            if op_id and not dry_run and not from_queue:  # every raise in _send comes before Enter: nothing was sent
                 state = self.state()
                 if state.get("ops", {}).pop(op_id, None) is not None:
                     self._save_state(state)
@@ -328,7 +345,7 @@ class Bridge:
         if not text:
             raise KakaoError("empty_text")
         if queue and not dry_run and self.var(room, "queue_when_locked") and self.win.locked():
-            return self._enqueue(alias, text, None)  # unsigned: flush sends it through here again
+            return self._enqueue(alias, text, None, op_id)  # unsigned: flush sends it through here again
         if signature := self.var(room, "signature"):
             text = f"{text}\n{signature}"  # marks messages the tool sent, when the room asks for it
         limit = self.var(room, "max_chars")
@@ -345,9 +362,11 @@ class Bridge:
             mine = sum(1 for m in (self.current or []) if me and m["sender"] == me and same_text(m["text"], text))
             state.setdefault("ops", {})[op_id] = {"room": alias, "asked": asked, "text": text, "at": now,
                                                   "mine_before": mine if me else None, "result": {"sent": "pending"}}
-            if len(state["ops"]) > 200:
-                for old in sorted(state["ops"], key=lambda k: state["ops"][k]["at"])[:-200]:
-                    del state["ops"][old]
+            if len(state["ops"]) > 200:  # the oldest go, but never one whose item still waits in the queue
+                waiting = {q.get("op_id") for q in state.get("queue", [])}
+                old = sorted((k for k in state["ops"] if k not in waiting), key=lambda k: state["ops"][k]["at"])
+                for k in old[:len(state["ops"]) - 200]:
+                    del state["ops"][k]
             self._save_state(state)  # recorded before Enter, so a crash still leaves "pending" to check
         if self.var(room, "approve") and not approved and not self.approve(room["title"], text):
             raise KakaoError("not_approved")
@@ -400,6 +419,7 @@ class Bridge:
         return {"untrusted": True, "replied": False, "messages": []}
 
     def ask(self, alias, text, timeout=None):
+        self._safe("ask")
         with self.lock():
             sent = self.send(alias, text, queue=False)  # ask waits for a reply, so it cannot wait in a queue
         if not sent["verified"]:
@@ -697,10 +717,22 @@ class Bridge:
         if not rooms:
             raise KakaoError("no_rooms", "no open allowlisted room to watch; open one or name rooms")
         since_last = since_last or bool(cursor)
-        folder = self.data / "watch_cursor" / (UNSAFE_NAME.sub("_", cursor or "default").strip(" .") or "default")
+        def encoded(name):  # a name that needs no sanitising keeps its v1.1.0 form, which cannot collide
+            plain = UNSAFE_NAME.sub("_", name).strip(" .")
+            return plain if plain == name else f"{plain}~{hashlib.sha256(name.encode('utf-8')).hexdigest()[:12]}"
+        folder = self.data / "watch_cursor" / encoded(cursor or "default")
+        # How v1.1.0 named them: a/b and a_b shared one file, and one --cursor folder.
+        legacy_folder = self.data / "watch_cursor" / (UNSAFE_NAME.sub("_", cursor or "default").strip(" .") or "default")
+
+        def legacy_path(alias):
+            return legacy_folder / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".json")
 
         def cursor_path(alias):
-            return folder / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".json")
+            return folder / (encoded(alias) + ".json")
+
+        def load(alias):
+            path = cursor_path(alias)
+            return stream.load_cursor(path if path.exists() else legacy_path(alias))  # else a cursor from v1.1.0
         seen, events, errors = {}, [], {}
 
         def emit(event):
@@ -735,7 +767,7 @@ class Bridge:
                 report(alias, e.code)
                 return
             current = list(self.current)
-            before = seen[alias] if alias in seen else stream.load_cursor(cursor_path(alias)) if since_last else None
+            before = seen[alias] if alias in seen else load(alias) if since_last else None
             seen[alias] = current
             if before is None:  # first look without a cursor: the baseline
                 remember(alias, current)
@@ -877,14 +909,23 @@ class Bridge:
 
     # --- queue and schedule: messages that go out later, through send() and all its gates ---
 
-    def _enqueue(self, alias, text, at):
+    def _enqueue(self, alias, text, at, op_id=None):
         import uuid
         item = {"id": uuid.uuid4().hex[:8], "room": alias, "text": text, "at": at, "added": self.now()}
+        if op_id:
+            item["op_id"] = op_id  # flush records the outcome under it, so send-result stops saying "queued"
         with self.lock():
             state = self.state()
             state.setdefault("queue", []).append(item)
             self._save_state(state)
         return {"queued": True, "id": item["id"], "at": at, "note": "sent later by `agent-kakao run` or `flush`, under the same limits"}
+
+    def _settle_op(self, op_id, op, result):
+        """The outcome of a queued op_id send, under its original request (asked), so a repeat stays a duplicate."""
+        state = self.state()
+        entry = state.setdefault("ops", {}).get(op_id) or op
+        state["ops"][op_id] = {**entry, "asked": op.get("asked"), "result": result}
+        self._save_state(state)
 
     def schedule(self, alias, text, at):
         """Send text at a local time (YYYY-MM-DDTHH:MM). Checked now against the room's switches, sent by `run`."""
@@ -927,6 +968,7 @@ class Bridge:
         """Send queued and due scheduled messages, oldest first, while the PC is unlocked. Items are taken out of the
         queue one at a time under the lock, so two runners never send the same item; every outcome is reported."""
         import datetime
+        self._safe("flush")
         results, held = [], set()
         while True:
             with self.lock():
@@ -934,7 +976,10 @@ class Bridge:
                     break
                 state = self.state()
                 now = datetime.datetime.now()
-                paused = self.config().get("safe_mode")  # scheduled items wait in the queue while safe mode is on
+                cfg = self.config()
+                if safe_level(cfg) >= 2:  # strict turned on mid-pass: leave every item in the queue, unsent
+                    break
+                paused = cfg.get("safe_mode")  # scheduled items wait in the queue while safe mode is on
                 due = sorted((q for q in state.get("queue", []) if q["room"] not in held
                               and (not q["at"] or not paused and datetime.datetime.fromisoformat(q["at"]) <= now)),
                              key=lambda q: q["at"] or "")
@@ -943,11 +988,19 @@ class Bridge:
                 item = due[0]
                 state["queue"] = [q for q in state["queue"] if q["id"] != item["id"]]
                 self._save_state(state)  # out before sending: a crash must not send it twice
+                op_id = item.get("op_id")
+                op = state.get("ops", {}).get(op_id) if op_id else None
                 try:
-                    out = self.send(item["room"], item["text"], queue=False)
+                    # A queued op_id goes through send() and every gate there, past its own "queued" record.
+                    out = self.send(item["room"], item["text"], queue=False, op_id=op_id if op else None,
+                                    from_queue=bool(op))
+                    if op:
+                        self._settle_op(op_id, op, {k: v for k, v in out.items() if k != "op_id"})
                 except KakaoError as e:
                     out = {"error": e.code}
-                    if e.code in ("rate_limited", "awaiting_reply"):  # a wait, not a refusal: keep it for the next pass
+                    if op and e.code not in ("rate_limited", "awaiting_reply", "safe_mode"):  # nothing was sent
+                        self._settle_op(op_id, op, {"sent": False, "error": e.code})
+                    if e.code in ("rate_limited", "awaiting_reply", "safe_mode"):  # a wait, not a refusal: keep it
                         state = self.state()
                         state.setdefault("queue", []).insert(0, item)
                         self._save_state(state)
@@ -957,6 +1010,8 @@ class Bridge:
                         out = {"held": e.code}  # top-level "waiting" stays the count still queued
                 except Exception as e:  # noqa: BLE001 - one bad item must not hide the others
                     out = {"error": "internal", "message": f"{type(e).__name__}: {e}"}
+                    if op and self.state().get("ops", {}).get(op_id, {}).get("result", {}).get("sent") == "queued":
+                        self._settle_op(op_id, op, {"sent": False, "error": "internal"})  # failed before Enter
             result = {"id": item["id"], "room": item["room"], **out}
             results.append(result)
             if on_result:
@@ -967,6 +1022,7 @@ class Bridge:
 
     def run(self, interval=30, once=False, on_result=None):
         """Keep flushing the queue and schedule. For Task Scheduler, run `agent-kakao run --once` every minute."""
+        self._safe("run")
         done = []
         while True:
             out = self.flush(on_result)
@@ -991,6 +1047,14 @@ class Bridge:
         for r in rules:
             if not r.get("keywords") and not r.get("mention") and not r.get("all"):
                 raise KakaoError("invalid_args", "give keywords or mention (or all) for each room")
+            cap = self.var(self.room(r["room"]), "autoreply_max_per_hour")
+            if cap is not None and (type(cap) is not int or cap < 0):
+                raise KakaoError("invalid_args", f"autoreply_max_per_hour must be a whole number or null, not {cap!r}")
+
+        def capped(room):
+            cap = self.var(self.room(room), "autoreply_max_per_hour")
+            hour = [t for t in self.state()["rooms"].get(room, {}).get("autoreplies", []) if self.now() - t < 3600]
+            return cap is not None and len(hour) >= cap
 
         def handle(event):
             if event.get("gap"):
@@ -1011,6 +1075,9 @@ class Bridge:
             if self.config().get("safe_mode"):  # turned on while the loop runs: stop replying
                 replies.append({"room": event["room"], "skipped": "safe_mode"})
                 return
+            if capped(event["room"]):  # before the hook: nothing is asked or sent past the cap
+                replies.append({"room": event["room"], "skipped": "autoreply_cap"})
+                return
             reply = (ask_reply(event) or "").strip()
             if not reply:
                 replies.append({"room": event["room"], "skipped": "no_reply"})
@@ -1024,7 +1091,13 @@ class Bridge:
                 return
             try:
                 with self.lock():
+                    if capped(event["room"]):  # again under the lock: another autoreply process may have replied
+                        raise KakaoError("autoreply_cap")
                     out = self.send(event["room"], reply, queue=False, approved=rule.get("approve", True))
+                    state = self.state()
+                    times = state["rooms"].setdefault(event["room"], {}).get("autoreplies", [])
+                    state["rooms"][event["room"]]["autoreplies"] = [t for t in times if self.now() - t < 3600] + [self.now()]
+                    self._save_state(state)
                 sent_texts.add(reply)
             except KakaoError as e:
                 out = {"error": e.code}
@@ -1138,14 +1211,27 @@ class Bridge:
         self.win.backup = self._backup_left
         self.win.full_backup = bool(full)
 
-    def leave_channels(self, only=None, keep=(), limit=30, older_than=None, unknown="stop", preview=False, full_backup=False):
+    def leave_channels(self, only=None, keep=(), limit=None, older_than=None, unknown="stop", preview=False, full_backup=False):
         """Leave many channel rooms in one pass (CLI only, experimental). No dialogs: the caller already chose.
-        older_than (days) leaves only rooms whose newest message is older than that, oldest first."""
+        older_than (days) leaves only rooms whose newest message is older than that, oldest first.
+        With leave_channels_max set, one run checks (so leaves) at most that many rows; asking for more is refused."""
         import datetime
         self._safe("leave-channels")
         self._experimental("leave-channels")
-        if not self.config().get("send_enabled"):
+        cfg = self.config()
+        if not cfg.get("send_enabled"):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
+        cap = cfg.get("leave_channels_max")
+        if cap is not None and (type(cap) is not int or cap < 0):
+            raise KakaoError("invalid_args", f"leave_channels_max must be a whole number or null, not {cap!r}")
+        if cap is not None and not preview:
+            asked = len(only) if only else limit
+            if cap < 1 or (asked is not None and asked > cap):
+                raise KakaoError("leave_cap", f"{asked} rooms asked, but one run leaves at most {cap} "
+                                 "(leave_channels_max in config.json). Run it again for the rest")
+            if limit is None and not only:  # without --only, every row checked may be left
+                limit = cap
+        limit = 30 if limit is None else limit
         self._arm_backup(full_backup)
         if older_than:
             cutoff = datetime.datetime.now() - datetime.timedelta(days=older_than)
@@ -1226,8 +1312,14 @@ class Bridge:
     def write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.config_path.with_name(f"{self.config_path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
-        os.replace(tmp, self.config_path)  # a reader never sees a half-written file
+        try:
+            tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+            os.replace(tmp, self.config_path)  # a reader never sees a half-written file
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)  # gone after a replace; after a failure, never left behind
+            except OSError:
+                pass
 
     def files(self, limit=20, kind=None):
         """List what KakaoTalk saved to its download folder, newest first. Off unless config sets files: true,
@@ -1259,17 +1351,20 @@ class Bridge:
         return {"read_any": cfg["read_any"], "send_any": cfg["send_any"], "send_enabled": bool(cfg.get("send_enabled"))}
 
     def safe_mode(self, action="status", cli=False):
-        """on, off or status. Turning it off is for a person at the CLI: an agent may narrow its scope, never widen it."""
+        """on, strict, off or status. Lowering the level is for a person at the CLI: an agent may raise it
+        (off -> on -> strict), never lower it."""
         cfg = self.config()
-        if action == "off" and not cli:
-            raise KakaoError("safe_mode", "an agent cannot turn safe mode off. A person can, in a terminal: "
-                             "`agent-kakao safe-mode off`")
-        if action in ("on", "off"):
-            cfg["safe_mode"] = action == "on"
+        if action not in SAFE_LEVELS + ("status",):
+            raise KakaoError("invalid_args", "action is on, strict, off or status")
+        if action != "status":
+            if not cli and (action == "off" or SAFE_LEVELS.index(action) < safe_level(cfg)):
+                raise KakaoError("safe_mode", f"an agent cannot lower safe mode to {action}. A person can, in a "
+                                 "terminal: `agent-kakao safe-mode off`")
+            cfg["safe_mode"] = "strict" if action == "strict" else action == "on"  # on stays true, as before
             self.write_config(cfg)
-        elif action != "status":
-            raise KakaoError("invalid_args", "action is on, off or status")
-        return {"safe_mode": bool(cfg.get("safe_mode")), "refuses": list(SAFE_MODE_BLOCKS)}
+        level = safe_level(cfg)
+        return {"safe_mode": level >= 1, "level": SAFE_LEVELS[level],
+                "refuses": list(SAFE_MODE_BLOCKS) + (list(STRICT_BLOCKS) if level >= 2 else [])}
 
     def remove_room(self, alias):
         cfg = self.config()
