@@ -222,6 +222,7 @@ class Win32:
         self.u.GetWindowRect(control, ctypes.byref(rect))
         point = (((rect.top + rect.bottom) // 2) << 16) | ((rect.left + rect.right) // 2)
         raw, stable = self.read_raw(hwnd), 0
+        self.last_load = {"stop_reason": "limit"}  # why loading stopped, for Bridge; never proof the history is whole
         for _ in range(HISTORY_MAX_ROUNDS):
             for _ in range(10):
                 self.u.SendMessageW(control, 0x020A, 120 << 16, point)
@@ -231,6 +232,7 @@ class Win32:
             stable = stable + 1 if len(longer) <= len(raw) else 0
             raw = max(raw, longer, key=len)
             if stable >= HISTORY_STABLE_ROUNDS:
+                self.last_load = {"stop_reason": "no_new_rows"}
                 break
         return raw
 

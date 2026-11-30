@@ -85,6 +85,26 @@ agent-kakao skills get kakao       # this guide; `skills list` for the others
 
 `read` sees only what the window has loaded (about 10 messages when it opens). Use `history` for older messages, then read the log file it returns. Logs are JSON lines: `date`, `time`, `sender`, `text`.
 
+### How much a read covers
+
+`read`, `history`, `full`, `recent` (per room, in `data.coverage`), `search` and `missed` (per room) add `coverage`:
+
+- `rows`: messages in the reply. `oldest` and `newest`: their `date` and `time`. `date` is null when the copy had no date line.
+- `truncated_before`: set when a limit (`-n`, `keep_messages`, the 100/2000 cap of `missed`, search's limit) dropped older messages. It holds the oldest message still in the reply.
+- `complete`: true only when the reply provably holds everything in its scope. For `read` and `history` that is the room's whole history: macOS shows no `지난 대화 보기` row, nothing was skipped or cut, and `history` stopped at `end_of_list`. For `recent` it is the whole time range, because the window reaches back past `--minutes`. For `missed` it is everything since the anchor, which is still in the window just read. On Windows, `read` and `history` are never complete, because the copy cannot show whether older history exists. `search` and `full` are never complete.
+- `stop_reason`: `limit`, `end_of_list`, `loaded_window` (the window's loaded part ended; older history may exist), `no_new_rows`, `server_refused` (KakaoTalk keeps nothing older), `timeout`, `blocked`, `since_reached`, `anchor_reached`, `end_of_log`, `last_message` or `unknown`.
+
+Unless `complete` is true, never say "nothing else was said", "that's everything" or "they never mentioned X". Say what range you read (`oldest` to `newest`) and that older messages may exist. Offer `history` or a larger `-n`.
+
+Paging: `read` returns `snapshot`, `has_more` and `next_offset`. For the next older page, run `read <alias> -n 30 --offset <next_offset> --snapshot <snapshot>`. `snapshot_changed` (retry safe) means the room changed between pages, so start again without `--offset`. Pages cover only what the window has loaded.
+
+Messages from `read`, `recent` and `full` also carry:
+
+- `sender_source`: `explicit` (the name is shown on that message; every Windows copy is like this), `grouped` (macOS: carried over from the first message of the same sender's run) or `self_position` (macOS: yours, told from where the bubble sits). It is null when the sender is unknown.
+- `text_exact`: true for copied text. OCR text (`screenshot`/`photo --ocr`, `ocr`) has `text_exact: false` and may be wrong. Quote it as recognized text, not as what was written.
+
+Logs and other outputs keep their old shape. These fields are only added.
+
 ## CLI-only: ask the person
 
 These are not MCP tools. Do not run them unless the user asks in their own words; otherwise tell the user what to run. They widen access, run commands, act on many rooms at once, or need someone watching the screen.
@@ -146,6 +166,7 @@ If you have a shell, still never run `leave` or `leave-channels` unless the user
 | `folder_not_restored` | | `--folder`: switching back failed; KakaoTalk may still show the other folder | tell the user to pick the folder by hand; do not repeat |
 | `folder_not_found` / `folder_select_not_observed` / `folder_selection_unknown` / `room_search_active` / `folders_unavailable` / `folder_unsupported` | | `--folder` / `folders`: no such folder (the message lists them), KakaoTalk would not select it (ChatGPT), the current folder is unknown, a room search is typed, no folder bar, or Windows | tell the user; do not repeat |
 | `not_supported` | | `room`: that action is not in the menu for this room, or it is a channel room | tell the user |
+| `snapshot_changed` | safe | the room changed between `read` pages | read again from the first page (no `--offset`) |
 | **Edit, unsend, full** | | | |
 | `not_own_message` / `not_agent_message` | | the last message is not the one agent-kakao sent, or the chat changed during approval | stop; never edit or delete other messages |
 | `bubble_not_found` / `bubble_not_last` / `bubble_mismatch` / `edit_unverified` | | the screen did not match the message; nothing changed. In `full`, `bubble_not_last` means a new message arrived, and `bubble_mismatch` leaves the cut text in `message` | tell the user; do not repeat (for `full`, read the room first) |
