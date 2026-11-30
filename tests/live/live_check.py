@@ -1958,7 +1958,9 @@ def windows_self_check():
         assert failure == "mcp: the server exited", f"a call after the server quit: {failure!r}"
     finally:
         client.close()
-    # a real child stopped the way watch is stopped: SIGINT, or CTRL_BREAK_EVENT to its own group on Windows
+    # a real child stopped the way watch is stopped: SIGINT, or CTRL_BREAK_EVENT to its own group on Windows. It
+    # sleeps in short steps as watch's poll does: on Windows only SIGINT cuts a time.sleep short, so SIGBREAK's
+    # handler runs once the current sleep ends.
     child = ("import signal, sys, time\n"
              "def stop(*a):\n"
              "    raise KeyboardInterrupt\n"
@@ -1967,7 +1969,8 @@ def windows_self_check():
              "        signal.signal(getattr(signal, name), stop)\n"
              "print('ready', flush=True)\n"
              "try:\n"
-             "    time.sleep(60)\n"
+             "    for _ in range(600):\n"
+             "        time.sleep(0.1)\n"
              "except KeyboardInterrupt:\n"
              "    print('stopped', flush=True)\n")
     proc = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE, creationflags=popen_flags())
