@@ -1280,7 +1280,7 @@ with tempfile.TemporaryDirectory() as tmp:
                                "rooms": {"f": {"title": "파일방", "send": True}}}), "utf-8")
     fb = Bridge(win=d.backend, approve=lambda t, x: True, data=pathlib.Path(tmp) / "fd", config=cfg, now=d.clock,
                 sleep=d.clock.sleep)
-    if pathlib.Path(path).is_file():  # Bridge resolves a real file; on Windows that path is not a POSIX one
+    if sys.platform != "win32":  # Bridge resolves the path; on Windows it becomes C:\..., which no Mac path is
         out = fb.send_file("f", path)
         assert out["sent"] is True and out["verified"] is True, out
 
