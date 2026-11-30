@@ -35,7 +35,7 @@ Things it leaves behind on purpose:
 
 - **Files and photos in your own chat.** The `send_files` step sends a PNG, a JPEG, a PDF and a .txt, and
   agent-kakao only unsends text. The step runs last among the self-chat steps.
-- **The tester's room keeps the instruction messages.** That means an intro, up to five numbered instructions (one
+- **The tester's room keeps the instruction messages.** That means an intro, up to six numbered instructions (one
   of them is deleted again for everyone), three bare copy bubbles and one automatic reply. All but the copy bubbles
   start with `[agent-kakao 테스트`.
 
@@ -161,7 +161,7 @@ suite checks that it is exactly one such row in 전체.
    goes out.
 4. Every message carries the `[agent-kakao 테스트` prefix, except a copy bubble. The runner allows one bare copy bubble,
    and only its exact text, right after its own instruction.
-5. At most ten messages go out per run: the intro, five instructions, three copy bubbles and one automatic reply. The
+5. At most eleven messages go out per run: the intro, six instructions (the photo and the file are asked for separately), three copy bubbles and one automatic reply. The
    tester room is capped in the scratch config too (`max_sends`, `autoreply_max_per_hour: 1`).
 6. The tester's replies are told apart from the suite's own copy bubbles by **sender**, never by their text:
    - `ask`, `wait`, `watch`, `missed` and `autoreply` skip your own messages;
