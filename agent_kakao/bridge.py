@@ -113,10 +113,17 @@ def broad_folder(folder):
         except (OSError, RuntimeError):
             p = p.expanduser().absolute()
         return os.path.normcase(str(p))
+    def same(a, b):  # also on a case-insensitive disk, where ~/downloads is ~/Downloads
+        if key(a) == key(b):
+            return True
+        try:
+            return os.path.samefile(a.expanduser(), b)
+        except (OSError, ValueError):
+            return False
     home = pathlib.Path.home()
-    here = key(folder)
-    return (here in {key(home / "Downloads"), key(home / "Documents"), key(documents_dir())}
-            or here in {key(p) for p in (home, *home.parents)} or here == key(pathlib.Path(here).parent))
+    here = pathlib.Path(key(folder))
+    return here == here.parent or any(same(folder, p) for p in (
+        home / "Downloads", home / "Documents", documents_dir(), home, *home.parents))
 
 
 def download_folder(cfg, platform=None):
@@ -903,7 +910,7 @@ class Bridge:
             # Else a cursor from v1.1.0. Its name may also be another alias's (or --cursor's) own file now (a/b falls
             # back to a_b.json): one that names its owner belongs to that one and is not taken.
             return stream.load_cursor(legacy_path(alias), owner(alias))
-        seen, events, errors = {}, [], {}
+        seen, events, errors, failing = {}, [], {}, {}
 
         def emit(event):
             events.append(event)
@@ -934,9 +941,11 @@ class Bridge:
                 with self.lock():  # per poll, so a long watch does not block sends
                     self.sync(alias)
             except KakaoError as e:
-                if errors.get(alias) != e.code:  # a room that keeps failing the same way is reported once
+                if failing.get(alias) != e.code:  # a room that keeps failing the same way is reported once
                     report(alias, e.code)
+                failing[alias] = e.code
                 return
+            failing.pop(alias, None)  # read again: its next failure is reported again
             current = list(self.current)
             before = seen[alias] if alias in seen else load(alias) if since_last else None
             seen[alias] = current

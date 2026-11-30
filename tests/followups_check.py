@@ -209,6 +209,17 @@ def test_a_failed_cursor_write_leaves_no_temp_file():
 
 # --- #34 safety and correctness ---
 
+def test_the_unread_note_says_whether_channel_rooms_were_told_apart():
+    with room({"a": ROOM}) as c:
+        assert "counted, not named" in c.b.unread()["note"], "Windows: channel rows are counted"
+        c.win.unread_rooms = lambda limit: {"rooms": [], "channels": 0, "channelsDetected": False}
+        assert "listed like any room" in c.b.unread()["note"], "macOS until channel_row() can tell"
+        c.win.folder_rooms = lambda folder, limit, unread_only: {"rooms": [], "channelsDetected": False}
+        assert "listed like any room" in c.b.folder_rooms("전체")["note"]
+        c.win.folder_rooms = lambda folder, limit, unread_only: {"rooms": [], "channelsDetected": True}
+        assert "counted, not named" in c.b.folder_rooms("전체")["note"]
+
+
 def test_history_stats_and_unread_mark_what_others_control():
     """Sender names and room titles are other people's text: the Bridge results say untrusted themselves, as read,
     folders and members do, not only once the CLI/MCP envelope adds it."""
@@ -287,8 +298,28 @@ def test_a_room_that_could_not_be_read_is_tried_again_and_never_holds_up_the_oth
         assert sorted(r["rooms"]) == ["a", "b"]
 
 
+def test_a_room_that_fails_again_after_recovering_is_reported_again():
+    win = TwoRooms(fail=0)
+    with room({"a": {"title": "방"}, "b": {"title": "다른방"}}, win=win) as c:
+        c.win.lines = ["[갑] [09:00] 하나"]
+        errors, polls = [], []
+        real_read = win.read_raw
+
+        def read(hwnd):  # b: fails, answers, fails
+            if hwnd == 2:
+                polls.append(1)
+                if len(polls) in (1, 3):
+                    raise KakaoError("read_failed", "stuck")
+            return real_read(hwnd)
+        win.read_raw = read
+        c.b.watch(["a", "b"], (), interval=5, duration=11, on_error=errors.append)
+        assert [e["room"] for e in errors] == ["b", "b"], errors
+
+
 def test_a_broad_download_dir_is_read_at_its_top_level():
     home = pathlib.Path.home()
+    if (home / "Downloads").is_dir() and pathlib.Path(str(home).swapcase()).exists():  # a case-insensitive disk
+        assert bridge.broad_folder(pathlib.Path(str(home / "Downloads").swapcase())), "~/downloads is ~/Downloads"
     for broad in (home, home / "Downloads", home / "Documents", home.parent, pathlib.Path(home.anchor)):
         assert bridge.download_folder({"download_dir": str(broad)}) == (broad, True), broad
         assert bridge.download_folder({"download_dir": str(broad), "download_recursive": True})[1] is False
