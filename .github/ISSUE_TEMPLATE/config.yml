@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Homepage / 홈페이지
+    url: https://seunggabi.github.io/agent-kakao/
+    about: Install, safety model, MCP setup and FAQ. 설치, 안전장치, MCP 설정, 자주 묻는 질문.
+  - name: Command reference / 명령 레퍼런스
+    url: https://github.com/seunggabi/agent-kakao/blob/main/docs/COMMANDS.md
+    about: Every command and flag, generated from the code. 코드에서 생성한 모든 명령과 옵션.
+  - name: Security problem / 보안 문제
+    url: https://github.com/seunggabi/agent-kakao/blob/main/SECURITY.md
+    about: Please report privately, not in a public issue. 공개 이슈 대신 비공개로 알려 주세요.

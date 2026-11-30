@@ -1,5 +1,11 @@
 # agent-kakao
 
+[![tests](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml/badge.svg)](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml)
+[![release](https://img.shields.io/github/v/release/seunggabi/agent-kakao)](https://github.com/seunggabi/agent-kakao/releases)
+[![license: MIT](https://img.shields.io/github/license/seunggabi/agent-kakao)](LICENSE)
+
+**Homepage: https://seunggabi.github.io/agent-kakao/en/** (install, safety model, MCP setup, comparison)
+
 KakaoTalk for AI agents: read, send and organize KakaoTalk chats through the **KakaoTalk desktop app on Windows or macOS**, as a CLI and an MCP server.
 
 > **Unofficial.** Not made or endorsed by Kakao Corp. Automating KakaoTalk can break its terms, and Kakao can restrict your account. Use it on your own account, at a human pace, at your own risk. Read [Responsible use](#responsible-use) first.
@@ -504,6 +510,30 @@ The send switches, limits, duplicate check, circuit breaker and draft protection
 ### Contact
 
 If you are from Kakao Corp. and want something changed, including the project's name, please open an issue at https://github.com/seunggabi/agent-kakao/issues or contact the maintainer through the GitHub profile. Requests will be answered promptly.
+
+## FAQ
+
+**Does this break KakaoTalk's terms?** There is a risk. The terms and operating policy have broad clauses against automated use, and Kakao can restrict accounts. agent-kakao only does what a person at the computer can do, at a human pace. Use it on your own account, for messages you would type yourself. See [Responsible use](#responsible-use).
+
+**Why not decrypt the database?** It would be faster, but database decryption, reading keys from memory, the LOCO protocol and code injection are the methods most often linked to account bans and legal trouble. Instead, `history` fills a local log and `search`, `stats` and `export` work on it.
+
+**What do I need on Windows and macOS?** A logged-in KakaoTalk and Python 3.11 or later. On Windows 10 or 11, KakaoTalk for Windows (default light theme, 100% scale). On macOS, KakaoTalk from the Mac App Store and the Accessibility permission for the app that runs the command. Both expect the Korean UI.
+
+**What stops the agent from messaging anyone?** Rooms you have not added cannot be read or sent to, and sending needs both the global and the room switch. Over MCP the allowlist cannot be widened. Turn on `approve` for a room to get a Yes/No dialog before each send.
+
+**Where do I report a problem?** [Open an issue](https://github.com/seunggabi/agent-kakao/issues/new/choose) with the output of `agent-kakao doctor`. Security problems: [SECURITY.md](SECURITY.md). How to help: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Comparison
+
+Several open-source projects connect KakaoTalk to agents, and each made different choices. In short (the full table is [on the homepage](https://seunggabi.github.io/agent-kakao/en/#compare)):
+
+| | agent-kakao | [kakaotalk-ax](https://github.com/HyunSeob/kakaotalk-ax) | [kmsg](https://github.com/channprj/kmsg) | [kakaocli](https://github.com/silver-flight-group/kakaocli) |
+|---|---|---|---|---|
+| Reads through | app UI | app UI (AX, Win32 and OCR) | app UI (AX) | decrypted local database |
+| OS | Windows, macOS | macOS, Windows | macOS | macOS |
+| Ships as | Python stdlib | Rust single binary | Swift, Homebrew | Swift, Homebrew |
+
+Based on each README as of November 30, 2026. If something is wrong, please open an issue.
 
 ## Development
 

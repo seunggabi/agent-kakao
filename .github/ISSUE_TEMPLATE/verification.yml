@@ -1,0 +1,83 @@
+name: Verification report / 동작 확인 보고
+description: Which commands work on your Windows or macOS setup, for example after a KakaoTalk update. 카톡이나 OS 업데이트 뒤 어떤 명령이 되는지 알려 주세요.
+title: "Verification: <OS> / KakaoTalk <version>"
+labels: [verification]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks. Test in your own chat (`agent-kakao add me "<your name>" --send`) and never paste real chats.
+        고맙습니다. 자기 채팅방에서 시험하고, 실제 대화는 붙이지 마세요.
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version / OS 버전
+      placeholder: "Windows 11 24H2, macOS 26.1"
+    validations:
+      required: true
+  - type: input
+    id: kakao-version
+    attributes:
+      label: KakaoTalk version / 카카오톡 버전
+      description: "`kakao_version` in `agent-kakao status`"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: agent-kakao version / 버전
+      description: "`agent-kakao --version`"
+    validations:
+      required: true
+  - type: input
+    id: display
+    attributes:
+      label: Display / 화면
+      description: Scale, theme and UI language. 배율, 테마, 카톡 UI 언어.
+      placeholder: "100%, light, Korean"
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`agent-kakao doctor` output / 출력"
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: selftest
+    attributes:
+      label: "`agent-kakao selftest me` result / 결과"
+      description: It sends, reads, edits and deletes one message in your own chat. Watch it run. 자기 채팅방에 메시지 하나를 보내고, 읽고, 고치고, 지웁니다. 지켜봐 주세요.
+      render: json
+  - type: checkboxes
+    id: works
+    attributes:
+      label: Commands that worked / 된 명령
+      options:
+        - label: status
+        - label: read
+        - label: history
+        - label: missed / unread
+        - label: send
+        - label: send-file
+        - label: edit / unsend
+        - label: full / photo
+        - label: screenshot
+        - label: room (read, mute, pin, hide)
+        - label: MCP (`agent-kakao mcp` from an agent)
+  - type: textarea
+    id: failed
+    attributes:
+      label: What failed / 안 된 것
+      description: Command and error envelope, with titles and text replaced. 명령과 오류 JSON. 방 이름과 내용은 바꿔 주세요.
+      render: text

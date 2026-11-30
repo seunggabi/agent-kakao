@@ -1,0 +1,40 @@
+name: Feature request / 기능 제안
+description: A command, flag or behaviour you would like. 원하는 명령, 옵션, 동작.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        agent-kakao only does what a person at the computer can do, at a human pace. Requests for bulk sending, friend-adding, the LOCO protocol, token reuse or database decryption will be closed (see Responsible use in the README).
+        agent-kakao는 사람이 PC 앞에서 할 수 있는 일만, 사람 속도로 합니다. 대량 전송, 친구 추가 자동화, LOCO 프로토콜, 토큰 재사용, DB 복호화 요청은 받지 않습니다.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do / 하고 싶은 일
+      description: The situation, in your words. Example prompts to your agent help. 상황을 설명해 주세요. 에이전트에게 하는 말 예시도 좋습니다.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed command or behaviour / 제안하는 명령이나 동작
+      render: text
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      multiple: true
+      options:
+        - Windows
+        - macOS
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety / 안전
+      options:
+        - label: This should stay behind the allowlist and send switches. 허용 목록과 전송 스위치 뒤에 있어야 합니다.
+        - label: This should be CLI only (it widens access, runs programs or needs a person watching). CLI 전용이어야 합니다.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else / 그 밖에
