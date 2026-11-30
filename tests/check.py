@@ -115,7 +115,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 for label, kw, rooms, expected in (
     ("master switch off", {"send_enabled": False}, {"a": ROOM}, "send_disabled"),
-    ("room switch off", {}, {"a": {"title": "방"}}, "send_disabled"),
+    ("room switch off", {}, {"a": {"title": "방", "send": False}}, "send_disabled"),
     ("human says no", {"approve": False}, {"a": {**ROOM, "approve": True}}, "not_approved"),
 ):
     with tempfile.TemporaryDirectory() as tmp:
@@ -312,7 +312,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code(lambda: b.edit("a", "y")) == "not_own_message", "only when our message is the last one"
 
 with tempfile.TemporaryDirectory() as tmp:
-    b, win, clock, asked = bridge(tmp, {"a": {"title": "방"}})
+    b, win, clock, asked = bridge(tmp, {"a": {"title": "방", "send": False}})
     fake_edit(win)
     assert code(lambda: b.unsend("a")) == "send_disabled", "edit and delete need the send switches"
 with tempfile.TemporaryDirectory() as tmp:

@@ -213,7 +213,7 @@ agent-kakao read "가족" -n 20
 | `keywords` | 전체 | 없음 | `digest`·`missed`가 세고 `watch`가 찾는 단어 |
 | `mention_names` | 전체 | 없음 | `autoreply --mention`이 반응할 이름(방에서 쓰는 내 이름 외에) |
 | `download_dir` | 전체 | `문서\카카오톡 받은 파일` | 카톡이 파일을 저장하는 폴더 |
-| `send` | 방별 | `false` | 이 방에 보내기. `add`는 `true`, `add --read-only`는 `false`로 적습니다. 손으로 쓴 방에 이 키가 없으면 읽기 전용 |
+| `send` | 방별 | `true` | 이 방에 보내기. `false`면 읽기 전용. `add`는 `true`, `add --read-only`는 `false`로 적습니다. `defaults`에 `"send": false`를 두면 키가 없는 방이 모두 읽기 전용 |
 | `approve` | 방별 | `false` | 보낼 때마다 PC에 예/아니요 창을 띄움(2분 지나면 보내지 않음) |
 | `signature` | 방별 | 없음 | 보내는 메시지 아래에 붙일 한 줄 |
 | `queue_when_locked` | 방별 | `true` | PC가 잠겨 있으면 대기열에 넣었다가 `run`·`flush`가 보냄 |
@@ -236,6 +236,7 @@ agent-kakao read "가족" -n 20
 - `send_enabled`가 없는 설정은 이제 켜진 것으로 봅니다. 그래서 `"send": true`인 방에 보내기·수정·삭제·방 정리가 되고, 전체 스위치만 보는 `leave`와 `leave-channels`(실험 기능)도 됩니다. 예전처럼 막으려면 `"send_enabled": false`를 적습니다.
 - `files`가 없으면 받은 파일 목록(`files`)과 그 폴더의 `ocr`가 켜집니다. 막으려면 `"files": false`를 적습니다.
 - `add`는 이제 보낼 수 있는 방을 만듭니다. 읽기만 하려면 `add --read-only`를 씁니다. 예전에 `--send` 없이 넣은 방은 `"send": false`로 적혀 있어 그대로 읽기 전용입니다.
+- 방에 `send` 키가 없으면(손으로 쓴 방) 이제 보낼 수 있습니다. 읽기 전용으로 두려면 그 방에 `"send": false`를, 모든 방을 막으려면 `defaults`에 `"send": false`를 적습니다.
 - `init`은 전송과 받은 파일 질문에서 Enter를 "예"로 받습니다. 안전 모드 질문의 Enter는 그대로 "아니요"입니다.
 - 허용 목록, 한도, 중복 거부, 확인 안 된 전송 시 멈춤, `untrusted` 표시, 안전 모드(기본 꺼짐)는 바뀌지 않습니다. MCP로는 여전히 방을 추가하거나 사람이 끈 전송을 켤 수 없습니다.
 

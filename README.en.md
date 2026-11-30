@@ -178,7 +178,7 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `experimental` | `false` | allow chip-driven commands (`channels`, `leave --channel`, `leave-channels`) that can misfire |
 | `keywords` | none | words `digest` counts and `watch` looks for |
 | `mention_names` | none | names `autoreply --mention` answers to, besides your own name in the room |
-| `send` | `false` | per room: sends to this room. `add` writes `true`, `add --read-only` writes `false`; a hand-written room without it is read only |
+| `send` | `true` | per room: sends to this room; `false` makes it read only. `add` writes `true`, `add --read-only` writes `false`; `"send": false` in `defaults` makes every room without the key read only |
 | `approve` | `false` | per room: a Yes/No dialog on this PC before each send (2-minute timeout) |
 | `signature` | none | per room: a line added under messages the tool sends |
 | `max_per_minute` | 10 | sends per minute across rooms (`null` turns it off) |
@@ -203,6 +203,7 @@ Starting with the next release the defaults are more permissive. A value you wro
 - A config without `send_enabled` now counts as on. Rooms with `"send": true` can send, edit, delete and use `room`, and `leave` and the experimental `leave-channels`, which check only the global switch, work too. Write `"send_enabled": false` to keep the old behaviour.
 - Without `files`, the download-folder listing (`files`) and `ocr` on that folder are on. Write `"files": false` to keep them off.
 - `add` now makes a room that may send; `add --read-only` makes a read-only one. Rooms added earlier without `--send` are stored with `"send": false` and stay read only. `--send` is still accepted and does nothing.
+- A room with no `send` key (written by hand) can now send. Write `"send": false` in that room to keep it read only, or in `defaults` for every such room.
 - `init` takes Enter as yes for the sending and files questions. Enter on the safe-mode question is still no.
 - Unchanged: the allowlist (no allow-any by default), the limits, duplicate refusal, the unconfirmed-send halt, `untrusted` marking and safe mode (off by default). An agent on MCP still cannot add rooms or turn sending on after a person turned it off.
 

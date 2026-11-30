@@ -45,10 +45,22 @@ def test_explicit_send_enabled_false_is_kept():
 
 
 def test_room_send_false_stays_read_only():
-    with room({"a": {"title": "방", "send": False}, "b": {"title": "방"}}) as c:
+    with room({"a": {"title": "방", "send": False}}) as c:
         c.config(send_enabled=None)
         assert code(lambda: c.b.send("a", "x")) == "send_disabled", "an explicit send: false keeps a room read only"
-        assert code(lambda: c.b.send("b", "x")) == "send_disabled", "a hand-written room without send stays read only"
+        assert c.win.sent == [] and c.b.rooms()[0]["send"] is False
+
+
+def test_room_without_send_key_can_send():
+    with room({"b": {"title": "방"}}) as c:
+        c.config(send_enabled=None)
+        assert c.b.rooms()[0]["send"] is True, "a hand-written room without send may send"
+        assert c.b.send("b", "안녕")["verified"] and c.win.sent == ["안녕"]
+
+
+def test_defaults_send_false_makes_rooms_read_only():
+    with room({"b": {"title": "방"}}, defaults={"send": False}) as c:
+        assert code(lambda: c.b.send("b", "x")) == "send_disabled", "config defaults can still turn the room default off"
         assert c.win.sent == []
 
 

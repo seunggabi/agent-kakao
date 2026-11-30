@@ -20,7 +20,7 @@ DATA = HOME / "data"
 
 # Risk variables. Each can be set in a room, then in config "defaults", then here.
 DEFAULTS = {
-    "send": False,
+    "send": True,
     "approve": False,
     "max_per_minute": 10,
     "min_interval_s": 3,
