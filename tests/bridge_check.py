@@ -1,0 +1,414 @@
+"""Run: python tests/bridge_check.py. The bridge around the gates: the lock shared by CLI and MCP, the untrusted flag on
+everything that carries other people's text, reading, waiting, watching, logs and room tools. Fakes only."""
+import datetime
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+from fakes import ROOM, Clock, FakeWin, code, make, room, run_all
+
+from agent_kakao.core import Bridge
+
+NOW = datetime.datetime.now()
+TODAY = f"{NOW.year}년 {NOW.month}월 {NOW.day}일"
+
+
+def today_line():
+    return f"{TODAY} {'월화수목금토일'[NOW.weekday()]}요일"
+
+
+def at(minutes_ago, sender="상대", text="안녕"):
+    """A message from N minutes ago, after its own date line, so a check run just after midnight still dates it right."""
+    t = NOW - datetime.timedelta(minutes=minutes_ago)
+    return f"{t.year}년 {t.month}월 {t.day}일 {'월화수목금토일'[t.weekday()]}요일\n[{sender}] [{t:%H:%M}] {text}"
+
+
+# --- the lock between CLI and MCP processes ---
+
+HOLDER = """
+import sys
+from agent_kakao.core import Bridge
+with Bridge(win=object(), data=sys.argv[1]).lock():
+    print("held", flush=True)
+    sys.stdin.readline()
+"""
+
+
+def test_lock_held_by_another_process_reports_busy_then_frees():
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "d"
+        env = {**os.environ, "PYTHONPATH": str(pathlib.Path(__file__).resolve().parents[1])}
+        child = subprocess.Popen([sys.executable, "-c", HOLDER, str(data)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, env=env)
+        try:
+            assert child.stdout.readline().strip() == b"held"
+            clock = Clock()
+
+            def racing():  # time moves 30 s per look, so the 60 s wait runs out after a few real 0.2 s sleeps
+                clock.t += 30
+                return clock.t
+            b = Bridge(win=FakeWin(), approve=lambda t, x: True, data=data, config=pathlib.Path(tmp) / "c.json",
+                       now=racing)
+
+            def take():
+                with b.lock():
+                    pass
+            assert code(take) == "busy"
+            child.stdin.write(b"\n")
+            child.stdin.flush()
+            child.wait(timeout=30)
+            take()  # free again once the other process ends
+            assert (data / "ui.lock").exists()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            child.stdout.close()
+            child.stdin.close()
+
+
+def test_lock_nests_inside_one_process():
+    with room({"a": ROOM}) as c:
+        with c.b.lock():
+            with c.b.lock():
+                assert c.b._lock_depth == 2
+            assert c.b._lock_depth == 1
+        assert c.b._lock_depth == 0
+        with c.b.lock():  # and can be taken again
+            pass
+
+
+def test_ask_holds_the_lock_while_it_sends():
+    with room({"a": ROOM}) as c:
+        depths = []
+        real = c.win.send_text
+        c.win.send_text = lambda hwnd, text: (depths.append(c.b._lock_depth), real(hwnd, text))
+        c.win.reply = "답"
+        c.b.ask("a", "질문", timeout=5)
+        assert depths == [1]
+
+
+# --- untrusted: every output that carries other people's text says so ---
+
+def test_every_message_bearing_output_is_marked_untrusted():
+    with room({"a": ROOM}, files=True, experimental=True) as c:
+        folder = c.tmp / "받은 파일"
+        folder.mkdir()
+        (folder / "a.pdf").write_bytes(b"x")
+        c.config(download_dir=str(folder))
+        c.win.lines = [today_line(), at(5, text="회의 내일 3시까지 제출"), at(1, text="사진")]
+        c.win.full_text = "사진"
+        c.b.send("a", "x")
+        c.win.reply = "답"
+        outputs = {
+            "read": c.b.read("a"),
+            "send dry-run": c.b.send("a", "y", dry_run=True),
+            "ask": (c.clock.sleep(5), c.b.ask("a", "질문", timeout=5))[1],
+            "wait": c.b.wait_reply("a", timeout=1),
+            "recent": c.b.recent(),
+            "search": c.b.search("회의"),
+            "search rank": c.b.search("회의", rank=True),
+            "missed": c.b.missed(peek=True),
+            "digest": c.b.digest(refresh=False),
+            "todos": c.b.todos(),
+            "watch": c.b.watch(["a"], duration=1),
+            "full": c.b.full("a"),
+            "screenshot": c.b.screenshot("a"),
+            "files": c.b.files(),
+            "channels": c.b.channels(),
+        }
+        for name, out in outputs.items():
+            assert out.get("untrusted") is True, name
+
+
+def test_watch_events_are_each_marked_untrusted():
+    with room({"a": ROOM}) as c:
+        real_sleep = c.clock.sleep
+
+        def tick(s):
+            real_sleep(s)
+            c.win.lines.append("[상대] [09:01] 새 글")
+        c.b.sleep = tick
+        r = c.b.watch(["a"], interval=5, duration=5)
+        assert r["events"] and all(e["untrusted"] is True for e in r["events"])
+
+
+# --- finding the window ---
+
+def test_two_windows_with_one_title_is_ambiguous():
+    with room({"a": ROOM}) as c:
+        c.win.chat_windows = lambda: {"방": [1, 2]}
+        assert code(lambda: c.b.read("a")) == "room_ambiguous"
+
+
+def test_rooms_lists_open_state_and_send_switch():
+    with room({"a": ROOM, "b": {"title": "닫힌 방"}}) as c:
+        assert c.b.rooms() == [{"alias": "a", "title": "방", "open": True, "send": True},
+                               {"alias": "b", "title": "닫힌 방", "open": False, "send": False}]
+
+
+def test_backend_own_sender_is_used_without_a_first_send():
+    class MacLike(FakeWin):
+        own_sender = "나"
+    with room({"a": ROOM}, win=MacLike()) as c:
+        c.win.lines = ["[나] [09:00] 내 글", "[상대] [09:01] 답"]
+        c.b.read("a")
+        assert [m["text"] for m in c.b.missed(peek=True)["rooms"]["a"]["messages"]] == ["답"]
+
+
+# --- reading, history, waiting ---
+
+def test_read_returns_at_most_limit_messages():
+    with room({"a": ROOM}) as c:
+        c.win.lines = [f"[상대] [09:{i:02d}] m{i}" for i in range(40)]
+        r = c.b.read("a", limit=5)
+        assert [m["text"] for m in r["messages"]] == ["m35", "m36", "m37", "m38", "m39"] and r["new_count"] == 40
+
+
+def test_history_keeps_only_the_tail_when_asked():
+    with room({"a": {**ROOM, "keep_messages": 2}}) as c:
+        c.win.older = ["[상대] [08:00] 하나", "[상대] [08:01] 둘"]
+        c.win.lines = ["[상대] [09:00] 셋"]
+        r = c.b.history("a")
+        assert r["messages"] == 3 and [m["text"] for m in c.b.saved("a")] == ["둘", "셋"]
+
+
+def test_history_of_an_empty_room():
+    with room({"a": ROOM}) as c:
+        assert c.b.history("a")["first"] is None
+
+
+def test_wait_reply_returns_what_arrives_after_my_message():
+    with room({"a": ROOM}) as c:
+        c.b.send("a", "질문")
+        real_sleep = c.clock.sleep
+        c.b.sleep = lambda s: (real_sleep(s), c.win.lines.append("[상대] [10:01] 대답"))
+        r = c.b.wait_reply("a", timeout=10)
+        assert r["replied"] and [m["text"] for m in r["messages"]] == ["대답"]
+
+
+def test_wait_reply_gives_up_at_the_timeout():
+    with room({"a": {**ROOM, "poll_s": 4}}) as c:
+        start = c.clock.t
+        r = c.b.wait_reply("a", timeout=10)
+        assert r == {"untrusted": True, "replied": False, "messages": []} and 10 <= c.clock.t - start <= 14
+
+
+def test_ask_does_not_wait_when_the_send_is_unconfirmed():
+    with room({"a": ROOM}) as c:
+        c.win.send_text = lambda hwnd, text: None
+        r = c.b.ask("a", "질문")
+        assert r["sent"] == "unknown" and "replied" not in r
+
+
+def test_recent_skips_closed_rooms_and_old_messages():
+    with room({"a": ROOM, "b": {"title": "닫힘"}}) as c:
+        c.win.lines = [today_line(), at(120, text="옛날"), at(5, text="방금")]
+        r = c.b.recent(minutes=60)
+        assert list(r["rooms"]) == ["a"] and [m["text"] for m in r["rooms"]["a"]] == ["방금"]
+
+
+def test_recent_reports_a_room_it_cannot_open():
+    with room({"a": ROOM, "b": {"title": "닫힘"}}) as c:
+        r = c.b.recent(open_rooms=True)
+        assert r["errors"] == {"b": "room_not_found"}
+
+
+def test_read_any_adds_every_open_window_to_recent():
+    with room({"a": ROOM}, read_any=True) as c:
+        c.win.extra_windows = {"남의 방": [2]}
+        assert c.b._aliases() == ["a", "남의 방"]
+
+
+# --- logs: search, todos, export, digest, style ---
+
+def test_search_needs_a_term():
+    with room({"a": ROOM}) as c:
+        assert code(lambda: c.b.search("  ")) == "empty_text"
+
+
+def test_search_returns_the_newest_hits_up_to_limit():
+    with room({"a": ROOM}) as c:
+        c.win.lines = [f"[상대] [09:{i:02d}] 회의 {i}" for i in range(10)]
+        c.b.read("a")
+        r = c.b.search("회의", limit=3)
+        assert r["total"] == 10 and [h["message"]["text"] for h in r["hits"]] == ["회의 7", "회의 8", "회의 9"]
+
+
+def test_todos_writes_an_ics_file():
+    with room({"a": ROOM}) as c:
+        c.win.lines = [today_line(), at(5, text="내일 3시 회의 잊지마")]
+        c.b.read("a")
+        r = c.b.todos(ics=True)
+        assert r["total"] == 1 and r["ics"]["events"] == 1
+        assert pathlib.Path(r["ics"]["path"]).read_text("utf-8").startswith("BEGIN:VCALENDAR")
+
+
+def test_export_rejects_a_bad_date_and_writes_jsonl():
+    with room({"a": ROOM}) as c:
+        c.win.lines = [today_line(), at(5, text="남길 글")]
+        c.b.read("a")
+        assert code(lambda: c.b.export("a", "어제")) == "invalid_args"
+        out = c.b.export("a", fmt="jsonl")
+        assert out["messages"] == 1 and json.loads(pathlib.Path(out["path"]).read_text("utf-8"))["text"] == "남길 글"
+        assert code(lambda: c.b.export("없음")) == "no_log"
+
+
+def test_digest_by_minutes_keeps_only_recent_rooms():
+    with room({"a": ROOM}) as c:
+        c.win.lines = [today_line(), at(300, text="옛날")]
+        c.b.read("a")
+        assert c.b.digest(minutes=60, refresh=False)["rooms"] == {}
+        assert c.b.digest(refresh=True)["rooms"]["a"]["messages"] == 1
+
+
+def test_a_spoofed_impossible_date_does_not_break_the_log_tools():
+    """A message body can hold lines that look like a date line or a header; one with an impossible date or time
+    must not turn every later stats, todos, export, recent or digest call into an internal error."""
+    with room({"a": ROOM}) as c:
+        c.win.lines = [today_line(), at(5, text="정상"), at(4, text="첫 줄"), "2026년 13월 40일", "[x] [25:99] 가짜"]
+        c.b.read("a")
+        assert c.b.stats()["rooms"]["a"]["messages"] == 3
+        assert c.b.todos()["total"] >= 0
+        assert c.b.export("a", "2026-01-01")["messages"] >= 0
+        assert c.b.recent()["rooms"]["a"]
+        assert c.b.digest(minutes=60, refresh=False)["rooms"]["a"]["messages"] == 2
+
+
+def test_style_learns_from_my_messages_in_a_room():
+    with room({"a": ROOM}) as c:
+        c.b.send("a", "넵 알겠습니다")
+        c.win.lines.append("[상대] [10:01] 안녕")
+        r = c.b.style("a")
+        assert r["messages"] == 1 and r["polite"] == 1.0 and r["examples"] == ["넵 알겠습니다"]
+
+
+def test_missed_finds_the_catch_up_point_after_the_log_was_trimmed():
+    with room({"a": {**ROOM, "keep_messages": 3}}) as c:
+        c.win.lines = ["[상대] [09:00] 하나", "[상대] [09:01] 둘"]
+        c.b.read("a")
+        c.b.missed()
+        c.win.lines += ["[상대] [09:02] 셋", "[상대] [09:03] 넷"]
+        c.b.read("a")  # the log now holds 둘 셋 넷: the mark's index no longer fits
+        assert [m["text"] for m in c.b.missed()["rooms"]["a"]["messages"]] == ["셋", "넷"]
+
+
+# --- watch ---
+
+def test_watch_with_no_open_room_is_an_error():
+    with room({"a": {"title": "닫힘"}}) as c:
+        assert code(lambda: c.b.watch()) == "no_rooms"
+
+
+def test_watch_polls_no_faster_than_every_five_seconds():
+    with room({"a": ROOM}) as c:
+        sleeps = []
+        c.b.sleep = lambda s: (sleeps.append(s), c.clock.sleep(s))
+        c.b.watch(["a"], interval=1, duration=10)
+        assert sleeps and set(sleeps) == {5}
+
+
+def test_watch_records_a_room_that_fails_and_skips_my_messages():
+    with room({"a": ROOM, "b": {"title": "닫힘"}}) as c:
+        c.b.send("a", "내 글")
+        real_sleep = c.clock.sleep
+        c.b.sleep = lambda s: (real_sleep(s), c.win.lines.append("[나] [10:01] 또 내 글"))
+        r = c.b.watch(["a", "b"], interval=5, duration=5)
+        assert r["errors"] == {"b": "room_not_found"} and r["events"] == []
+
+
+# --- full, screenshot, photo ---
+
+def test_full_returns_a_short_last_message_as_is():
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[상대] [09:00] 짧은 글"]
+        assert c.b.full("a")["full"] is False
+
+
+def test_full_of_an_empty_room_is_an_error():
+    with room({"a": ROOM}) as c:
+        assert code(lambda: c.b.full("a")) == "empty_transcript"
+
+
+def test_full_refuses_a_viewer_that_shows_another_message():
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[상대] [09:00] " + "가" * 500 + "..."]
+        c.win.full_text = "나" * 700
+        assert code(lambda: c.b.full("a")) == "bubble_mismatch"
+
+
+def test_full_refuses_when_a_new_message_arrives_first():
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[상대] [09:00] " + "가" * 500 + "..."]
+        real, calls = c.b.hwnd, []
+
+        def arrives_on_second_look(r):
+            calls.append(1)
+            if len(calls) == 2:  # after the first read saw the long message, before the second read
+                c.win.lines.append("[상대] [09:01] 새 글")
+            return real(r)
+        c.b.hwnd = arrives_on_second_look
+        assert code(lambda: c.b.full("a")) == "bubble_not_last"
+
+
+def test_screenshot_writes_a_png_with_a_safe_name():
+    with room({"a/b": {**ROOM}}) as c:
+        r = c.b.screenshot("a/b")
+        path = pathlib.Path(r["path"])
+        assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and "/" not in path.name and path.parent.name == "screens"
+
+
+def test_photo_needs_a_photo_as_the_last_message():
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[상대] [09:00] 글"]
+        assert code(lambda: c.b.photo("a")) == "not_a_photo"
+        c.win.lines.append("[상대] [09:01] 사진 3장")
+        r = c.b.photo("a")
+        assert pathlib.Path(r["path"]).read_bytes().startswith(b"\x89PNG") and r["untrusted"]
+
+
+def test_send_file_confirms_a_photo_album_and_rejects_a_missing_file():
+    with room({"a": ROOM}) as c:
+        pic = c.tmp / "a.jpg"
+        pic.write_bytes(b"x")
+        c.win.send_file = lambda hwnd, path: c.win.lines.append("[나] [10:00] 사진 2장")
+        r = c.b.send_file("a", str(pic))
+        assert r["verified"] and r["file"] == str(pic.resolve()) and r["bytes"] == 1
+        assert code(lambda: c.b.send_file("a", str(c.tmp / "없음.jpg"))) == "file_not_found"
+
+
+# --- unread, selftest ---
+
+def test_unread_marks_which_rooms_may_be_read_and_clamps_the_count():
+    with room({"a": ROOM}) as c:
+        r = c.b.unread(limit=99)
+        assert [x["readable"] for x in r["rooms"]] == [True, False] and c.win.calls[-1] == ("unread_rooms", 15)
+        c.config(read_any=True)
+        assert all(x["readable"] for x in c.b.unread()["rooms"])
+
+
+def test_selftest_sends_reads_edits_and_deletes_then_records_the_version():
+    with room({"a": ROOM}) as c:
+        r = c.b.selftest("a")
+        assert r["ok"] and [s["step"] for s in r["steps"]] == ["send", "read", "edit", "unsend"], r
+        assert c.win.lines == [] and c.state()["selftest"]["version"] == "26.10.0"
+
+
+def test_selftest_cleans_up_even_when_a_step_fails():
+    with room({"a": ROOM}) as c:
+        c.win.edit_last = lambda hwnd, original, text: None
+        r = c.b.selftest("a")
+        assert r["ok"] is False and r["steps"][-1]["step"] == "unsend" and r["steps"][-1]["ok"] and r["note"]
+        assert c.state()["selftest"]["ok"] is False
+
+
+def test_selftest_reports_a_refused_send():
+    with room({"a": {"title": "방"}}) as c:
+        r = c.b.selftest("a")
+        assert r["ok"] is False and r["steps"] == [{"step": "send", "ok": False, "error": "send_disabled"}]
+
+
+run_all(globals(), "bridge")

@@ -404,6 +404,7 @@ agent-kakao leave-channels [--only ONLY] [--keep KEEP] [--max MAX] [--older-than
 | `add` | CLI only | allow a room (exact window title); only the user should do this |
 | `remove` | CLI only | remove a room from the allowlist |
 | `allow-any` | CLI only | let any room be used by its exact title (read only unless --send) |
+| `safe-mode` | `kakao_safe_mode` | refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest (on, off or status) |
 | `doctor` | `kakao_doctor` | health checks safe to paste in a bug report (no room titles or paths) |
 | `selftest` | CLI only | send, read, edit and delete one test message in your own chat to check this KakaoTalk version |
 | `reset` | CLI only | allow sending again after unconfirmed sends stopped it (check KakaoTalk first) |
@@ -439,6 +440,14 @@ agent-kakao allow-any [--send] [--off]
 
 - `--send`: also allow sending to any room (still needs send_enabled)
 - `--off`: back to allowlisted rooms only
+
+### safe-mode
+
+```text
+agent-kakao safe-mode <action>
+```
+
+- `action`: on, off (CLI only) or status
 
 ### doctor
 
