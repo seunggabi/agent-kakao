@@ -90,15 +90,71 @@ def same_text(shown, full):
     return shown == full or (truncated(shown) and full.startswith(shown[:-3].rstrip()))
 
 
-def new_since(saved, current):
-    """Return messages after the saved tail. A copy can start earlier or later than saved, and short messages repeat."""
+def _minutes(clock):
+    m = CLOCK_RE.fullmatch(clock.strip()) if isinstance(clock, str) else None
+    if not m:
+        return None
+    return (int(m[2]) % 12 + (12 if m[1] in ("오후", "PM") else 0) if m[1] else int(m[2])) * 60 + int(m[3])
+
+
+def clock_fits(a, a_from, b, b_from):
+    """Whether two readings of one message's time can be the same moment, given where each came from (see the macOS
+    build_transcript): own is exact, next an upper bound (sent no later), previous a lower bound (sent no earlier).
+    None counts as exact."""
+    if a == b:
+        return True
+    lo_a = hi_a = _minutes(a)
+    lo_b = hi_b = _minutes(b)
+    if lo_a is None or lo_b is None:
+        return False
+    if a_from == "next":
+        lo_a = -1
+    elif a_from == "previous":
+        hi_a = 24 * 60
+    if b_from == "next":
+        lo_b = -1
+    elif b_from == "previous":
+        hi_b = 24 * 60
+    return lo_a <= hi_b and lo_b <= hi_a
+
+
+def same_message(a, a_from, b, b_from):
+    """a and b are one message read twice: equal except for a time whose reading was not exact (a hovered row hides
+    its time label, #53) and fits the other reading."""
+    if a == b:
+        return True
+    if (a_from in (None, "own") and b_from in (None, "own")) or set(a) != set(b):
+        return False
+    return (all(a[k] == b[k] for k in a if k != "time")
+            and clock_fits(a.get("time"), a_from, b.get("time"), b_from))
+
+
+def new_since(saved, current, saved_from=None, current_from=None):
+    """Return messages after the saved tail. A copy can start earlier or later than saved, and short messages repeat.
+    saved_from and current_from, when given, say where each message's time came from (own, next, previous, or None
+    for exact; lined up with the lists): a message whose time was not exact then also matches the same message read
+    with another time it fits. An exact match is always tried first at each length, so a real repeat stays new."""
+    loose = None
+    if saved_from is not None or current_from is not None:
+        def at(src, i):
+            return src[i] if src is not None and 0 <= i < len(src) else None
+
+        def loose(i, j):  # saved[i] and current[j]
+            return same_message(saved[i], at(saved_from, i), current[j], at(current_from, j))
     if current[:len(saved)] == saved:
+        return current[len(saved):]
+    if loose and len(current) >= len(saved) and all(loose(i, i) for i in range(len(saved))):
         return current[len(saved):]
     for size in range(min(5, len(saved)), 0, -1):
         tail = saved[-size:]
         for i in range(len(current) - size, -1, -1):
             if current[i:i + size] == tail:
                 return current[i + size:]
+        if loose:
+            base = len(saved) - size
+            for i in range(len(current) - size, -1, -1):
+                if all(loose(base + k, i + k) for k in range(size)):
+                    return current[i + size:]
     # The tail was edited or deleted since the last read. Anchor on the longest run of older saved messages that
     # appears exactly once in the copy; never guess between repeats, because a wrong anchor drops messages.
     for size in range(min(5, len(saved) - 1), 0, -1):

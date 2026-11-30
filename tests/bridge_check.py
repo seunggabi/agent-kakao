@@ -11,6 +11,7 @@ import tempfile
 from fakes import ROOM, Clock, FakeWin, code, make, room, run_all
 
 from agent_kakao.core import Bridge
+from agent_kakao.errors import KakaoError
 
 NOW = datetime.datetime.now()
 TODAY = f"{NOW.year}년 {NOW.month}월 {NOW.day}일"
@@ -410,6 +411,104 @@ def test_send_file_does_not_take_one_more_loaded_photo_for_the_sent_one():
         assert c.b.send_file("a", str(pic))["sent"] == "unknown", "an older photo loaded was taken as the sent one"
 
 
+# --- #53: a hovered row hides its time label and takes an earlier time (time_from previous) ---
+
+class ClockWin(FakeWin):
+    """A macOS-like window: froms says where each line's time came from, reported as last_meta like read_raw."""
+    def __init__(self):
+        super().__init__()
+        self.froms, self.send_at = [], ("10:00", "own")
+
+    def read_raw(self, hwnd):
+        self.last_meta = {"time_from": list(self.froms), "skipped": 0, "older_hidden": False, "split": False}
+        return super().read_raw(hwnd)
+
+    def send_text(self, hwnd, text):
+        self.sent.append(text)
+        self.lines.append(f"[나] [{self.send_at[0]}] {text}")
+        self.froms.append(self.send_at[1])
+
+    def unsend_last(self, hwnd, everyone, expected=None):
+        super().unsend_last(hwnd, everyone, expected)
+        self.froms.pop()
+
+
+def logged(c, alias="a"):
+    return [(m["time"], m["text"]) for m in c.b.saved(alias)]
+
+
+def test_a_photo_read_while_hovered_is_logged_once_with_its_own_time():
+    """Live: the newest photo was read as 7:29 (the pointer hid its 7:30 label) and logged; once the label showed,
+    the next read anchored on an older identical 사진 and logged the photo again."""
+    win = ClockWin()
+    with room({"a": ROOM}, win=win) as c:
+        win.lines = ["[상대] [09:00] 글", "[나] [10:00] 사진", "[나] [10:00] 사진"]
+        win.froms = ["own", "own", "previous"]  # the newest photo, hovered, took the time before it
+        c.b.sync("a")
+        win.lines[-1], win.froms[-1] = "[나] [10:05] 사진", "own"  # the pointer left: its own label shows
+        r = c.b.read("a", 5)
+        assert r["new_count"] == 0, r
+        assert logged(c) == [("09:00", "글"), ("10:00", "사진"), ("10:05", "사진")], "the log takes the exact time"
+        assert [m["time"] for m in r["messages"]] == ["09:00", "10:00", "10:05"]
+        assert c.b.sync("a") == [] and len(c.b.saved("a")) == 3, "and stays settled"
+
+
+def test_a_photo_hovered_after_it_was_logged_keeps_its_logged_time():
+    win = ClockWin()
+    with room({"a": ROOM}, win=win) as c:
+        win.lines = ["[상대] [09:00] 글", "[나] [10:00] 사진", "[나] [10:05] 사진"]
+        win.froms = ["own", "own", "own"]
+        c.b.sync("a")
+        win.lines[-1], win.froms[-1] = "[나] [10:00] 사진", "previous"  # now hovered
+        r = c.b.read("a", 5)
+        assert r["new_count"] == 0 and [m["time"] for m in r["messages"]] == ["09:00", "10:00", "10:05"], r
+        assert logged(c)[-1] == ("10:05", "사진")
+
+
+def test_a_new_identical_photo_after_a_hovered_one_is_still_new():
+    win = ClockWin()
+    with room({"a": ROOM}, win=win) as c:
+        win.lines = ["[상대] [09:00] 글", "[나] [10:00] 사진", "[나] [10:00] 사진"]
+        win.froms = ["own", "own", "previous"]  # really 10:05
+        c.b.sync("a")
+        # Another photo at 10:05: only the last of a minute shows the time, so the hovered one now takes the next.
+        win.lines = ["[상대] [09:00] 글", "[나] [10:00] 사진", "[나] [10:05] 사진", "[나] [10:05] 사진"]
+        win.froms = ["own", "own", "next", "own"]
+        fresh = c.b.sync("a")
+        assert [(m["time"], m["text"]) for m in fresh] == [("10:05", "사진")], fresh
+        assert len(c.b.saved("a")) == 4
+
+
+def test_an_exact_time_is_never_loosened_so_a_real_repeat_stays_new():
+    win = ClockWin()
+    with room({"a": ROOM}, win=win) as c:
+        win.lines, win.froms = ["[상대] [09:00] 글", "[나] [10:00] 네"], ["own", "own"]
+        c.b.sync("a")
+        win.lines, win.froms = ["[상대] [09:00] 글", "[나] [10:00] 네", "[나] [10:02] 네"], ["own", "own", "own"]
+        assert [m["time"] for m in c.b.sync("a")] == ["10:02"]
+
+
+def test_unsend_finds_the_sent_message_when_its_time_was_read_while_hovered():
+    """The send was confirmed while the pointer hid the time (09:58 from the message before); later it reads 10:00.
+    The fingerprint must still name it, or edit and unsend refuse with not_agent_message."""
+    win = ClockWin()
+    with room({"a": ROOM}, win=win) as c:
+        win.lines, win.froms = ["[나] [09:58] 앞"], ["own"]
+        c.b.sync("a")
+        win.send_at = ("09:58", "previous")
+        assert c.b.send("a", "확인")["verified"] is True
+        win.lines[-1], win.froms[-1] = "[나] [10:00] 확인", "own"
+        r = c.b.unsend("a")
+        assert r["deleted"] is True, r
+    win = ClockWin()
+    with room({"a": ROOM}, win=win) as c:  # an exact time that differs is another message: refused as before
+        win.lines, win.froms = ["[나] [09:58] 앞"], ["own"]
+        c.b.sync("a")
+        assert c.b.send("a", "확인")["verified"] is True
+        win.lines[-1] = "[나] [10:03] 확인"
+        assert code(lambda: c.b.unsend("a")) == "not_agent_message"
+
+
 # --- unread, selftest ---
 
 def test_unread_marks_which_rooms_may_be_read_and_clamps_the_count():
@@ -438,7 +537,77 @@ def test_selftest_cleans_up_even_when_a_step_fails():
 def test_selftest_reports_a_refused_send():
     with room({"a": {"title": "방", "send": False}}) as c:
         r = c.b.selftest("a")
-        assert r["ok"] is False and r["steps"] == [{"step": "send", "ok": False, "error": "send_disabled"}]
+        assert r["ok"] is False and [(s["step"], s["ok"], s["error"]) for s in r["steps"]] == [
+            ("send", False, "send_disabled")]
+        assert r["steps"][0]["detail"].startswith("send_disabled: "), "the detail says which check failed"
+        assert "composer" not in r, "the box was checked and is empty"
+
+
+def test_selftest_holds_the_ui_lock_for_every_step():
+    """#41: two selftests on one AGENT_KAKAO_HOME must never interleave, also when called past the CLI."""
+    with room({"a": ROOM}) as c:
+        depths, send = [], c.win.send_text
+        c.win.send_text = lambda hwnd, text: (depths.append(getattr(c.b, "_lock_depth", 0)), send(hwnd, text))
+        edit = c.win.edit_last
+        c.win.edit_last = lambda *a: (depths.append(getattr(c.b, "_lock_depth", 0)), edit(*a))
+        assert c.b.selftest("a")["ok"] and depths == [1, 1], depths
+        assert (c.b.data / "ui.lock").exists() and c.b._lock_depth == 0
+
+
+class EditModeWin(FakeWin):
+    """edit_last opens edit mode on the message (the box holds its text) and then fails, as in #41."""
+    def __init__(self):
+        super().__init__()
+        self.box, self.edit_mode, self.cancelled = "", False, []
+
+    def check_input(self, hwnd):
+        if self.edit_mode or self.box:
+            raise KakaoError("input_not_empty", "the window is editing a message; it is never typed over")
+
+    def edit_last(self, hwnd, original, text):
+        self.box, self.edit_mode = original, True
+        raise KakaoError("control_not_found", "the 수정 button is missing or disabled; nothing changed")
+
+    def unsend_last(self, hwnd, everyone, expected=None):
+        self.lines.pop()
+
+    def cancel_edit(self, hwnd, owned):
+        self.cancelled.append(self.box)
+        if not owned(self.box):
+            return False
+        self.box, self.edit_mode = "", False
+        return True
+
+
+def test_selftest_clears_edit_mode_it_left_after_a_failed_step():
+    win = EditModeWin()
+    with room({"a": ROOM}, win=win) as c:
+        r = c.b.selftest("a")
+        assert r["ok"] is False and [(s["step"], s["ok"]) for s in r["steps"]] == [
+            ("send", True), ("read", True), ("edit", False), ("unsend", True)], r
+        assert r["steps"][2]["detail"].startswith("control_not_found: the 수정 button"), r["steps"][2]
+        assert r["composer"]["state"] == "cleared" and not win.edit_mode and win.box == "", r["composer"]
+        assert c.b.send("a", "다음")["verified"], "the next send is not refused with input_not_empty"
+
+
+def test_selftest_leaves_a_persons_draft_and_says_so():
+    win = EditModeWin()
+    with room({"a": ROOM}, win=win) as c:
+        win.box = "사람이 쓰던 글"
+        r = c.b.selftest("a")
+        assert r["ok"] is False and r["steps"][0]["error"] == "input_not_empty", r
+        assert r["composer"]["state"] == "not_empty" and win.box == "사람이 쓰던 글" and win.sent == []
+        assert win.cancelled == ["사람이 쓰던 글"]
+
+
+def test_selftest_clears_an_earlier_selftests_leftover_but_nothing_like_it():
+    win = EditModeWin()
+    with room({"a": ROOM}, win=win) as c:
+        win.box, win.edit_mode = "agent-kakao selftest 071702", True  # left by an earlier run
+        r = c.b.selftest("a")
+        assert r["steps"][0]["error"] == "input_not_empty" and r["composer"]["state"] == "cleared", r
+        win.box, win.edit_mode = "agent-kakao selftest 071702 그리고 내 말", True
+        assert c.b.selftest("a")["composer"]["state"] == "not_empty" and win.edit_mode
 
 
 run_all(globals(), "bridge")

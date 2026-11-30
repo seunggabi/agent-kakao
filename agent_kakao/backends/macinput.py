@@ -23,6 +23,7 @@ import ctypes
 import math
 import sys
 import threading
+import time
 from ctypes import POINTER, byref, c_float, c_int32, c_int64, c_uint32
 from ctypes import c_void_p as P
 from . import ax
@@ -42,6 +43,10 @@ PARENT_DEPTH = 3  # how far up AXParent a hit element may sit below the target
 EDGE = 2.0  # a click point stays at least this many points inside the element's edges
 MAX_POINTS = 5  # candidate click points per call
 CENTRE = (0.5, 0.5)
+# Posted events are delivered after CGEventPost returns, so a warp right away runs first and the click then leaves the
+# pointer on the control. Hovering a chat row swaps its time label for quick-action buttons, so a pointer left on the
+# newest photo hid its time from every later read (#53). The restore waits up to this long for the pointer to arrive.
+SETTLE_S = 0.5
 
 _I = None
 _I_LOCK = threading.Lock()
@@ -260,8 +265,22 @@ def _verify(app, window, element, locked, hit, shown, points):
     raise KakaoError(code, "; ".join(d for _, d in why) + "; no click was made")
 
 
+def _settle(x, y, cursor_now, sleep=time.sleep, clock=time.monotonic, limit=SETTLE_S):
+    """Wait until the posted click has moved the pointer to (x, y), or limit seconds pass, or the pointer cannot be
+    read. Never raises."""
+    deadline = clock() + limit
+    while True:
+        try:
+            px, py = cursor_now()
+        except Exception:
+            return
+        if abs(px - x) <= 1 and abs(py - y) <= 1 or clock() >= deadline:
+            return
+        sleep(0.01)
+
+
 def click_element(app, window, element, *, count=1, where=CENTRE, locked, hit=element_at, post=post_click,
-                  cursor_now=cursor, restore=move_cursor, shown=on_display):
+                  cursor_now=cursor, restore=move_cursor, shown=on_display, settle=_settle):
     """One left click (count=1) or double click (count=2) on element, an ax.Element inside window of the app element
     app. The caller brings KakaoTalk to the front first; this never activates anything. Refuses with KakaoError before
     any input unless: the screen is unlocked (screen_locked); app is frontmost with window focused (focus_failed);
@@ -274,9 +293,9 @@ def click_element(app, window, element, *, count=1, where=CENTRE, locked, hit=el
     Every check runs again right before posting. The gap between that last check and the post is microseconds but
     not closed: an overlay appearing in that instant would get the click. A double click is one guarded target, with
     no hit-test between its two clicks (the first may change what is under the pointer). After the post nothing
-    raises: the pointer goes back where it was and the click point is returned. No retries, nothing beyond count
-    clicks. A count other than 1 or 2, or a bad where, raises ValueError before anything. locked, hit, post,
-    cursor_now, restore and shown are the system effects, for tests."""
+    raises: once the click has landed (settle) the pointer goes back where it was and the click point is returned.
+    No retries, nothing beyond count clicks. A count other than 1 or 2, or a bad where, raises ValueError before
+    anything. locked, hit, post, cursor_now, restore, shown and settle are the system effects, for tests."""
     count, points = _count(count), _where(where)
     try:
         chosen, _, _ = _verify(app, window, element, locked, hit, shown, points)
@@ -293,6 +312,7 @@ def click_element(app, window, element, *, count=1, where=CENTRE, locked, hit=el
         pass
     finally:
         try:
+            settle(x, y, cursor_now)
             restore(*before)
         except Exception:
             pass

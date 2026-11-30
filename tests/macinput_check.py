@@ -106,6 +106,7 @@ class Run:
     def post(self, x, y, count):
         self.posts.append((x, y))
         self.counts.append(count)
+        self.pointer = (x, y)  # a delivered click moves the pointer to its point
         if self.post_error:
             raise self.post_error
 
@@ -332,6 +333,40 @@ except KeyboardInterrupt:
 assert run.posts == [(300.0, 560.0)] and run.restores == [(5.0, 6.0)], (run.posts, run.restores)
 run = Run([strip.copy()], restore_error=RuntimeError("warp failed"))
 assert run.click(app, win, strip) == (300.0, 560.0) and len(run.posts) == 1 and len(run.restores) == 1
+
+# #53: posted events land after CGEventPost returns. A warp made before they land is undone by the click, which
+# leaves the pointer on the row and hides its time label. The restore waits for the pointer to reach the point.
+order = []
+run = Run([strip.copy()])
+mi.click_element(app, win, strip, locked=lambda: False, hit=run.hit, post=run.post, cursor_now=run.cursor,
+                 restore=lambda x, y: order.append(("restore", run.pointer)), shown=run.shown,
+                 settle=lambda x, y, now: order.append(("settle", (x, y), now())))
+assert order == [("settle", (300.0, 560.0), (300.0, 560.0)), ("restore", (300.0, 560.0))], order
+
+
+class Ticks:
+    def __init__(self):
+        self.t, self.slept = 0.0, 0
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+        self.slept += 1
+
+
+seen = iter([(5.0, 6.0), (5.0, 6.0), (300.4, 559.6), (1.0, 1.0)])
+ticks = Ticks()
+mi._settle(300.0, 560.0, lambda: next(seen), sleep=ticks.sleep, clock=ticks.clock)
+assert ticks.slept == 2, "stops as soon as the pointer is at the click point"
+ticks = Ticks()
+mi._settle(300.0, 560.0, lambda: (5.0, 6.0), sleep=ticks.sleep, clock=ticks.clock)
+assert mi.SETTLE_S <= ticks.t < mi.SETTLE_S + 0.02, "a pointer that never arrives ends the wait at the limit"
+ticks = Ticks()
+mi._settle(300.0, 560.0, lambda: (_ for _ in ()).throw(RuntimeError("no pointer")), sleep=ticks.sleep,
+           clock=ticks.clock)
+assert ticks.slept == 0, "an unreadable pointer ends the wait at once"
 
 
 
