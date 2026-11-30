@@ -52,7 +52,8 @@ MARKER = ".agent-kakao-live-suite"
 SELF_LIMITS = {"min_interval_s": 1, "max_per_minute": 20}
 TESTER_LIMITS = {"min_interval_s": 3, "max_per_minute": 10}
 GAP_MARGIN_S = 0.5
-TESTER_MAX_SENDS = 6  # five instructions plus one autoreply reply
+TESTER_PREFIX = "[agent-kakao 테스트"  # every message to the tester starts with it (see tester_messages)
+TESTER_MAX_SENDS = 7  # an intro, five numbered instructions and one automatic reply
 SELF, TESTER = "me", "tester"
 OWN_SENDER = "(나)"  # how the macOS backend names your own messages (backends/macos.py)
 # Commands that send, or change a chat or the chat list. --no-send refuses them (send --dry-run stays allowed).
@@ -316,6 +317,8 @@ class Suite:
         self.tester_go = False  # set once the tester room is validated (--tester is the permission)
         self.tester_send_on = False
         self.tester_lost = None  # why the tester room stopped answering mid-run, if it did
+        self.tester_intro_sent = False
+        self.previous, self.previous_run = load_previous(args.rerun) if args.rerun else ({}, None)
         self.procs = []
         self.mute_toggles = 0
         self.queued = set()
@@ -352,7 +355,7 @@ class Suite:
                 raise Refused("tester not validated or not confirmed")
             if cmd in TEXT_SENDS:
                 text = stdin if "--stdin" in argv else (argv[2] if len(argv) > 2 and not argv[2].startswith("-") else "")
-                if not (text or "").startswith(PREFIX):
+                if not (text or "").startswith(TESTER_PREFIX):
                     raise Refused("a message to the tester must start with the test prefix")
             if cmd in ("send", "ask"):
                 if self.tester_sends >= TESTER_MAX_SENDS:
@@ -1273,8 +1276,34 @@ def step_send_files(s):
 
 # ---- the tester room. Each step skips (never fails) without a tester or when the tester does not answer. ----
 
-def tester_text(s, n, instruction):
-    return f"{PREFIX}({n}/5) {instruction} [{s.digits}]"
+def tester_messages(s):
+    """What the tester reads, in Korean, so it can be acted on without any other context: the step number, the exact
+    text to send back (or 답장 필요 없음) and the time limit. The same text is printed to the console as it goes out."""
+    d, limit = s.digits, s.args.tester_timeout
+    head = TESTER_PREFIX
+    return {
+        "intro": f"{head}] 지금부터 agent-kakao 자동 테스트를 시작합니다. 메시지 5개가 차례로 오고, 그중 4개에 답장을 "
+                 f"부탁드려요. 각 메시지에 보낼 글과 제한 시간이 적혀 있어요. 이 메시지는 답장 필요 없음",
+        "ask": f"{head} 1/5] 지금 이 방에 ok {d} 라고만 보내 주세요 ({limit}초 안에)",
+        "ping": f"{head} 2/5] 지금 이 방에 ping {d} 라고만 보내 주세요 ({limit}초 안에)",
+        "auto": f"{head} 3/5] 지금 이 방에 auto {d} 라고만 보내 주세요 ({limit}초 안에). 보내면 자동 응답이 하나 와요",
+        "autoreply": f"{head} 자동응답] 자동 응답 확인 {d}. 답장 필요 없음",
+        "edit": f"{head} 4/5] 이 메시지는 곧 수정된 뒤 삭제됩니다. 답장 필요 없음",
+        "media": f"{head} 5/5] 지금 이 방에 사진 한 장을 보낸 다음, 아무 파일 하나를 보내 주세요 (각각 {limit}초 안에)",
+    }
+
+
+def tell_tester(s, key):
+    """Send one tester message (the intro first, once) and print it; returns the text."""
+    if key != "intro" and not s.tester_intro_sent:
+        tell_tester(s, "intro")
+    text = tester_messages(s)[key]
+    print(f"  tester <- {text}", file=sys.stderr, flush=True)
+    s.ok("send", TESTER, "--stdin", stdin=text)
+    s.pending[TESTER] = text
+    if key == "intro":
+        s.tester_intro_sent = True
+    return text
 
 
 @step("tester", ["unread", "unread --folder"])
@@ -1311,7 +1340,10 @@ def need_go(s):
 @step("tester", ["ask", "ask --timeout", "ask --stdin"])
 def step_tester_ask(s):
     need_go(s)
-    text = tester_text(s, 1, f"Please reply: ok {s.digits}")
+    if not s.tester_intro_sent:
+        tell_tester(s, "intro")
+    text = tester_messages(s)["ask"]
+    print(f"  tester <- {text}", file=sys.stderr, flush=True)
     data = s.ok("ask", TESTER, "--stdin", "--timeout", s.args.tester_timeout, stdin=text,
                 timeout=s.args.tester_timeout + 120)
     s.pending[TESTER] = text
@@ -1334,9 +1366,7 @@ def step_tester_watch(s):
                                  "--keywords", "ping", "--hook", hook, "--webhook", sink.url, "--webhook-secret", secret,
                                  name=cursor)
         assert s.wait_for(s.cursor_file(cursor, TESTER).exists, 60), "watch: no baseline cursor"
-        text = tester_text(s, 2, f"Please send one message: ping {s.digits}")
-        s.ok("send", TESTER, "--stdin", stdin=text)
-        s.pending[TESTER] = text
+        tell_tester(s, "ping")
         waited = s.ok("wait", TESTER, "--timeout", s.args.tester_timeout, timeout=s.args.tester_timeout + 120)
         if not waited["replied"]:
             s.stop(proc, err)
@@ -1374,10 +1404,8 @@ def step_tester_watch(s):
 def step_tester_autoreply(s):
     need_go(s)
     key = f"auto {s.digits}"
-    text = tester_text(s, 3, f"Please send: {key} (an automatic reply will come back)")
-    s.ok("send", TESTER, "--stdin", stdin=text)
-    s.pending[TESTER] = text
-    reply = f"{PREFIX}autoreply ok {s.digits}"
+    tell_tester(s, "auto")
+    reply = tester_messages(s)["autoreply"]
     hook = f"{shlex_quote(sys.executable)} -c \"print({reply!r})\""
     if s.tester_sends >= TESTER_MAX_SENDS:
         raise Skip("tester message cap reached")
@@ -1402,24 +1430,20 @@ def step_tester_rooms(s):
 @step("tester", ["edit", "unsend --everyone"])
 def step_tester_edit_unsend(s):
     need_go(s)
-    text = tester_text(s, 4, "This message will be edited, then deleted for everyone.")
-    s.ok("send", TESTER, "--stdin", stdin=text)
-    s.pending[TESTER] = text
+    text = tell_tester(s, "edit")
     time.sleep(1)
-    out = s.run("edit", TESTER, "--stdin", stdin=text + " (edited)")
+    out = s.run("edit", TESTER, "--stdin", stdin=text + " (수정됨)")
     if not out["ok"] and out["error"]["code"] == "not_own_message":
         raise Skip("the tester wrote after it; the suite's message is no longer the last")
     assert out["ok"] and out["data"]["edited"] is True, "edit in the tester room failed"
-    s.pending[TESTER] = text + " (edited)"
+    s.pending[TESTER] = text + " (수정됨)"
     s.unsend(TESTER, everyone=True)
 
 
 @step("tester", ["photo", "photo --ocr", "files"])
 def step_tester_media(s):
     need_go(s)
-    text = tester_text(s, 5, "Please send one photo (any picture with some text), then one file.")
-    s.ok("send", TESTER, "--stdin", stdin=text)
-    s.pending[TESTER] = text
+    tell_tester(s, "media")
 
     def last_is(pattern):
         msgs = s.last_messages(TESTER, 2)
@@ -1450,6 +1474,8 @@ def parse_args(argv=None):
     ap.add_argument("--home", help="scratch AGENT_KAKAO_HOME (default: a new temp dir)")
     ap.add_argument("--json", help="write the JSON report here")
     ap.add_argument("--only", help="comma-separated step names to run")
+    ap.add_argument("--rerun", metavar="REPORT", help="a previous --json report: run its failed and skipped steps (and "
+                                                       "the steps they need) again; each result shows the old status")
     ap.add_argument("--skip", help="comma-separated step names to leave out")
     ap.add_argument("--no-send", action="store_true", help="read-side steps only; the runner refuses every send")
     ap.add_argument("--download-dir", help="KakaoTalk's download folder for the files steps")
@@ -1468,6 +1494,11 @@ def parse_args(argv=None):
     if args.tester_timeout < 10:
         ap.error("--tester-timeout is at least 10")
     names = {st["name"] for st in STEPS}
+    if args.rerun:
+        try:
+            load_previous(args.rerun)
+        except (OSError, ValueError, AttributeError) as e:
+            ap.error(f"--rerun: cannot read {args.rerun}: {e}")
     for flag in ("only", "skip"):
         bad = [x for x in split(getattr(args, flag)) if x not in names]
         if bad:
@@ -1479,11 +1510,37 @@ def split(value):
     return [v.strip() for v in (value or "").split(",") if v.strip()]
 
 
-def selected(args):
+# Steps that need another step first in a fresh scratch home (its log, its sent message). A rerun adds them.
+DEPENDS = {
+    "paging": ["read"], "missed": ["read"], "search_none": ["read"], "stats": ["read"], "export": ["read"],
+    "digest": ["read"], "todos": ["read"], "style": ["read"], "full_last": ["read"],
+    "tester_rooms": ["read", "tester_ask"],
+}
+
+
+def load_previous(path):
+    """{step: entry} of a previous --json report, and its run_id. Entries keep their own history."""
+    data = json.loads(pathlib.Path(path).read_text("utf-8"))
+    return {r["step"]: r for r in data.get("steps", []) if isinstance(r, dict) and "step" in r}, data.get("run_id")
+
+
+def rerun_names(previous):
+    """The steps to run again: every fail and skip (a "run stopped" step is a skip) of the previous report, plus the
+    steps they depend on."""
+    want = {name for name, r in previous.items() if r.get("status") in ("fail", "skip")}
+    for name in list(want):
+        want.update(DEPENDS.get(name, []))
+    return want
+
+
+def selected(args, previous=None):
     only, skip = set(split(args.only)), set(split(args.skip))
+    again = rerun_names(previous) if previous is not None else None
     out = []
     for st in STEPS:
         if only and st["name"] not in only or st["name"] in skip:
+            continue
+        if again is not None and st["name"] not in again:
             continue
         if args.no_send and st["kind"] != "read":
             continue
@@ -1605,19 +1662,32 @@ def self_check():
         except Refused:
             continue
         raise AssertionError(f"the tester guard let {argv} through")
-    for _ in range(TESTER_MAX_SENDS):
-        live.guard(["send", TESTER, "--stdin"], PREFIX + "x")
     try:
         live.guard(["send", TESTER, "--stdin"], PREFIX + "x")
+        raise AssertionError("a tester message without the Korean test prefix went through")
+    except Refused:
+        pass
+    for _ in range(TESTER_MAX_SENDS):
+        live.guard(["send", TESTER, "--stdin"], TESTER_PREFIX + " 1/5] x")
+    try:
+        live.guard(["send", TESTER, "--stdin"], TESTER_PREFIX + " 1/5] x")
         raise AssertionError("the tester cap did not hold")
     except Refused:
         pass
     unvalidated = Suite(parse_args(["--tester", "Kim"]))
     try:
-        unvalidated.guard(["send", TESTER, "--stdin"], PREFIX + "x")
+        unvalidated.guard(["send", TESTER, "--stdin"], TESTER_PREFIX + " 1/5] x")
         raise AssertionError("a tester send went out before the room was validated as a 1:1 room")
     except Refused:
         pass
+    msgs = tester_messages(Suite(parse_args(["--tester", "Kim", "--tester-timeout", "45"])))
+    assert all(m.startswith(TESTER_PREFIX) for m in msgs.values()), "a tester message without the prefix"
+    assert len(msgs) <= TESTER_MAX_SENDS, "more tester messages than the cap"
+    for key, m in msgs.items():
+        assert "답장 필요 없음" in m or ("보내 주세요" in m and "45초 안에" in m), f"tester message {key} is unclear"
+        if key not in ("intro", "autoreply"):
+            assert re.search(r" \d/5\]", m), f"tester message {key} has no step number"
+    assert "ok " in msgs["ask"] and "ping " in msgs["ping"] and "auto " in msgs["auto"]
     # who the tester is: tester/테스터 found by itself, --tester overrides, --no-tester turns it off
     one = {"kind": None, "memberCount": None}
     chats = [{"title": "Me", "kind": "self", "memberCount": None}, {"title": "Tester", **one},
@@ -1699,6 +1769,31 @@ def self_check():
             except Abort:
                 assert not lost, "a lost tester room aborted the whole run"
     assert watch_diagnostics(pathlib.Path(tmp) / "missing") == []
+    # --rerun: failed and skipped steps plus what they need; each result keeps the old status and history
+    with tempfile.TemporaryDirectory() as tmp:
+        old = pathlib.Path(tmp) / "old.json"
+        old.write_text(json.dumps({"run_id": "r1", "steps": [
+            {"step": "status", "status": "pass"}, {"step": "stats", "status": "fail", "reason": "x"},
+            {"step": "tester_media", "status": "skip", "reason": "run stopped"}, {"step": "gone", "status": "fail"}]}),
+            "utf-8")
+        args = parse_args(["--rerun", str(old)])
+        previous, run_id = load_previous(old)
+        names = [st["name"] for st in selected(args, previous)]
+        assert names == ["read", "stats", "tester_media"], names
+        assert [st["name"] for st in selected(parse_args(["--rerun", str(old), "--only", "stats"]), previous)] == ["stats"]
+        again = Suite(args)
+        again.results = [{"step": "stats", "status": "pass", "seconds": 1}]
+        with contextlib.redirect_stderr(io.StringIO()):
+            report(again, args, "v", None, time.monotonic())
+        by = {r["step"]: r for r in again.results}
+        assert by["stats"]["previous"] == "fail" and by["stats"]["history"][-1]["run_id"] == "r1"
+        assert by["status"].get("carried") and by["status"]["status"] == "pass", "a step not rerun lost its result"
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                parse_args(["--rerun", str(pathlib.Path(tmp) / "missing.json")])
+            raise AssertionError("--rerun accepted a missing report")
+        except SystemExit:
+            pass
     quick = [st["name"] for st in selected(parse_args(["--quick"]))]
     assert "history" in quick and "schedule" in quick, "--quick keeps the steps; they skip their long waits"
     assert parse_args([]).tester_timeout == 45
@@ -1855,13 +1950,9 @@ def tester_preflight(s, rows):
     cfg["rooms"][TESTER] = {"title": s.tester_title, "send": False, "max_sends": TESTER_MAX_SENDS, **TESTER_LIMITS,
                             "autoreply_max_per_hour": 1}
     s.write_config(cfg)
-    plan = [tester_text(s, 1, f"Please reply: ok {s.digits}"), tester_text(s, 2, f"Please send one message: ping {s.digits}"),
-            tester_text(s, 3, f"Please send: auto {s.digits} (an automatic reply will come back)"),
-            f"{PREFIX}autoreply ok {s.digits}",
-            tester_text(s, 4, "This message will be edited, then deleted for everyone."),
-            tester_text(s, 5, "Please send one photo (any picture with some text), then one file.")]
-    # --tester itself is the permission (the person agreed); say once what goes out, then go on.
-    print(f"tester: up to {len(plan)} messages, each starting {PREFIX.strip()!r}: " + " | ".join(plan), file=sys.stderr)
+    plan = list(tester_messages(s).values())
+    # The tester room itself is the permission (the person agreed); say once what goes out, then go on.
+    print(f"tester: up to {len(plan)} messages, each starting {TESTER_PREFIX!r}: " + " | ".join(plan), file=sys.stderr)
     s.tester_go = True
 
 
@@ -1915,7 +2006,7 @@ def cleanup(s):
 
 def run_steps(s, args):
     aborted = None
-    for st in selected(args):
+    for st in selected(args, s.previous if args.rerun else None):
         if aborted:
             s.results.append({"step": st["name"], "status": "skip", "reason": "run stopped", "seconds": 0})
             continue
@@ -1953,7 +2044,9 @@ def run_steps(s, args):
         except Exception as e:  # noqa: BLE001 - one broken step must not end the run without cleanup
             entry.update(status="fail", reason=f"{type(e).__name__}: {e}")
         entry["seconds"] = round(time.monotonic() - t0, 1)
-        print(f"[{entry['status']:4}] {st['name']:24} {entry['seconds']:6.1f}s  {entry.get('reason', '')}",
+        was = s.previous.get(st["name"], {}).get("status")
+        print(f"[{entry['status']:4}] {st['name']:24} {entry['seconds']:6.1f}s  {entry.get('reason', '')}"
+              f"{f'  (was {was})' if was else ''}",
               file=sys.stderr, flush=True)
         s.results.append(entry)
         if not aborted:
@@ -1974,7 +2067,16 @@ def report(s, args, version, aborted, started):
         rows, missing = [], []
         s.notes.append(f"coverage matrix unavailable: {type(e).__name__}: {e}")
     matrix = [{"item": item, "plan": how, "detail": why, "ran": item in s.used} for item, how, why in rows]
-    counts = {k: sum(1 for r in s.results if r["status"] == k) for k in ("pass", "fail", "skip")}
+    for entry in s.results:
+        old = s.previous.get(entry["step"])
+        if old:
+            entry["previous"] = old.get("status")
+            entry["history"] = old.get("history", []) + [
+                {k: old.get(k) for k in ("status", "reason", "seconds")} | {"run_id": s.previous_run}]
+    if s.previous:  # steps not run again keep their last result, so the report stays the whole picture
+        ran = {r["step"] for r in s.results}
+        s.results += [{**old, "carried": True} for name, old in s.previous.items() if name not in ran]
+    counts = {k: sum(1 for r in s.results if r["status"] == k and not r.get("carried")) for k in ("pass", "fail", "skip")}
     print(f"\n{counts['pass']} passed, {counts['fail']} failed, {counts['skip']} skipped in "
           f"{time.monotonic() - started:.0f}s"
           f"{f'; STOPPED: {aborted}' if aborted else ''}", file=sys.stderr)
