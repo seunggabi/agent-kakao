@@ -305,26 +305,50 @@ def test_a_room_that_fails_again_after_recovering_is_reported_again():
         errors, polls = [], []
         real_read = win.read_raw
 
-        def read(hwnd):  # b: fails, answers, fails
+        def read(hwnd):  # b: fails, answers, then fails on
             if hwnd == 2:
                 polls.append(1)
-                if len(polls) in (1, 3):
+                if len(polls) != 2:
                     raise KakaoError("read_failed", "stuck")
             return real_read(hwnd)
         win.read_raw = read
-        c.b.watch(["a", "b"], (), interval=5, duration=11, on_error=errors.append)
+        r = c.b.watch(["a", "b"], (), interval=5, duration=11, on_error=errors.append)
         assert [e["room"] for e in errors] == ["b", "b"], errors
+        assert r["errors"] == {"b": "read_failed"}, "failing at the end: still listed"
+        polls.clear()
+        win.read_raw = lambda hwnd: (polls.append(1) or (_ for _ in ()).throw(KakaoError("read_failed", "x"))
+                                     if hwnd == 2 and not polls else real_read(hwnd))
+        r = c.b.watch(["a", "b"], (), interval=5, duration=6)
+        assert r["errors"] == {}, "a room that recovered is no longer an error"
 
 
-def test_a_broad_download_dir_is_read_at_its_top_level():
+def test_a_room_that_keeps_failing_is_tried_less_often_and_named_rooms_poll_once():
+    win = TwoRooms(fail=10 ** 6)
+    with room({"a": {"title": "방"}, "b": {"title": "다른방"}}, win=win) as c:
+        c.win.lines = ["[갑] [09:00] 하나"]
+        reads = []
+        real_read = win.read_raw
+
+        def read(hwnd):
+            reads.append(hwnd)
+            return real_read(hwnd)
+        win.read_raw = read
+        c.b.watch(["a", "a", "b"], (), interval=5, duration=96)  # 20 polls after the first
+        assert reads.count(1) == 21, "a,a polls a once per pass"
+        # b: the first pass, the next, then after 1, 3 and 7 skipped passes: passes 0, 1, 3, 7, 15, not all 21.
+        assert reads.count(2) == 5, reads.count(2)
+
+
+def test_a_broad_download_dir_is_read_at_its_top_level_when_opted_in():
     home = pathlib.Path.home()
     if (home / "Downloads").is_dir() and pathlib.Path(str(home).swapcase()).exists():  # a case-insensitive disk
         assert bridge.broad_folder(pathlib.Path(str(home / "Downloads").swapcase())), "~/downloads is ~/Downloads"
     for broad in (home, home / "Downloads", home / "Documents", home.parent, pathlib.Path(home.anchor)):
-        assert bridge.download_folder({"download_dir": str(broad)}) == (broad, True), broad
-        assert bridge.download_folder({"download_dir": str(broad), "download_recursive": True})[1] is False
+        assert bridge.download_folder({"download_dir": str(broad)}) == (broad, False), "subfolders by default"
+        assert bridge.download_folder({"download_dir": str(broad), "download_top_only": True}) == (broad, True), broad
     for narrow in (home / "Downloads" / "KakaoTalk", home / "Documents" / "카카오톡 받은 파일"):
-        assert bridge.download_folder({"download_dir": str(narrow)})[1] is False, narrow
+        assert bridge.download_folder({"download_dir": str(narrow), "download_top_only": True})[1] is False, narrow
+    assert bridge.download_folder({}, "darwin") == (home / "Downloads", True), "the macOS default stays top level"
     with room({"a": ROOM}, files=True) as c:
         folder = c.tmp / "받은 파일"
         (folder / "하위").mkdir(parents=True)
@@ -336,10 +360,10 @@ def test_a_broad_download_dir_is_read_at_its_top_level():
         real = bridge.broad_folder
         bridge.broad_folder = lambda f: True  # as if download_dir were ~/Documents
         try:
+            assert len(c.b.files()["files"]) == 2, "subfolders by default, as before"
+            c.config(download_dir=str(folder), download_top_only=True)
             out = c.b.files()
             assert [f["name"] for f in out["files"]] == ["top.pdf"] and out["subfolders"] is False
-            c.config(download_dir=str(folder), download_recursive=True)
-            assert len(c.b.files()["files"]) == 2, "download_recursive opts back in"
         finally:
             bridge.broad_folder = real
 

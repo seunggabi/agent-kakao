@@ -113,8 +113,9 @@ class Webhook:
     times with a doubling backoff, and 5xx, 408, 429 and network errors are retried; other answers are final.
     A room's cursor moves (checkpoint) only when every event before it went out. An event that failed for a reason
     worth retrying (5xx, 408, 429, network) is kept (at most `pending` per room) and tried once more at the room's
-    next checkpoint, oldest first, so a room whose receiver was down for a moment does not keep its cursor frozen for
-    the rest of the run, and other rooms' cursors never wait for it. After a final answer (another 4xx), a drop
+    next checkpoint, oldest first, with the same X-Agent-Kakao-Delivery id, so a room whose receiver was down for a
+    moment does not keep its cursor frozen for the rest of the run, and other rooms' cursors never wait for it. Such
+    a retry can arrive after later events of the same room: order by date/time, and drop repeats by delivery id. After a final answer (another 4xx), a drop
     (queue full), or more failed events than that, the room's cursor stays put for the rest of the run, so the next
     --since-last run sends those again (at least once, never lost).
     """
@@ -172,12 +173,13 @@ class Webhook:
                     if room not in self.stuck and self._catch_up(room):
                         payload()
                 else:
-                    ok = self._deliver(payload)
+                    delivery = str(uuid.uuid4())
+                    ok = self._deliver(payload, delivery)
                     if not ok and room not in self.stuck:
                         if ok is None:  # a final answer: not tried again in this run
                             self.stuck.add(room)
                         else:
-                            self._hold(room, payload)
+                            self._hold(room, (delivery, payload))
             except Exception as e:  # noqa: BLE001 - the worker never dies; the cursor just stays put
                 self.stuck.add(room)
                 if kind == "event":
@@ -185,20 +187,21 @@ class Webhook:
                 self.log({"type": "webhook_error" if kind == "event" else "cursor_write_failed", "room": room,
                           "error": f"{type(e).__name__}: {e}"})
 
-    def _hold(self, room, body):
+    def _hold(self, room, item):
         waiting = self.held.setdefault(room, [])
         if len(waiting) >= self.pending:  # too many failed: its cursor stays put for this run, as after a drop
             self.held.pop(room)
             self.stuck.add(room)
             self.log({"type": "cursor_held", "room": room, "reason": "too many failed deliveries"})
             return
-        waiting.append(body)
+        waiting.append(item)  # (delivery id, body): a later try keeps the id, so a receiver can drop a repeat
 
     def _catch_up(self, room):
         """Deliver this room's failed events again, oldest first, one try each; True once none is left."""
         waiting = self.held.get(room, [])
         while waiting:
-            ok = self._deliver(waiting[0], tries=1, quiet=True)
+            delivery, body = waiting[0]
+            ok = self._deliver(body, delivery, tries=1, quiet=True)
             if ok is None:
                 self.held.pop(room, None)
                 self.stuck.add(room)
@@ -209,10 +212,10 @@ class Webhook:
         self.held.pop(room, None)
         return True
 
-    def _deliver(self, body, tries=None, quiet=False):
+    def _deliver(self, body, delivery=None, tries=None, quiet=False):
         """True once delivered; False after failures worth retrying later, None after a final answer (a 4xx other
         than 408 and 429). quiet leaves a failure uncounted and unlogged (it was counted the first time)."""
-        delivery, timestamp = str(uuid.uuid4()), str(int(time.time()))
+        delivery, timestamp = delivery or str(uuid.uuid4()), str(int(time.time()))
         headers = {"Content-Type": "application/json; charset=utf-8", "User-Agent": f"agent-kakao/{__version__}",
                    "X-Agent-Kakao-Delivery": delivery, "X-Agent-Kakao-Timestamp": timestamp}
         if self.secret:

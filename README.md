@@ -233,8 +233,8 @@ agent-kakao read "가족" -n 20
 | `experimental` | 전체 | `false` | 채널 필터 칩을 누르는 명령(`channels`, `leave --channel`, `leave-channels`) 허용 |
 | `keywords` | 전체 | 없음 | `digest`·`missed`가 세고 `watch`가 찾는 단어 |
 | `mention_names` | 전체 | 없음 | `autoreply --mention`이 반응할 이름(방에서 쓰는 내 이름 외에) |
-| `download_dir` | 전체 | 윈도우 `문서\카카오톡 받은 파일`, 맥 `~/Downloads` | 카톡이 파일을 저장하는 폴더. 맥의 다운로드 폴더에는 다른 앱이 받은 파일도 있어서, `download_dir`를 정하지 않으면 맨 위 단계만 봄. 윈도우 폴더와 직접 정한 폴더는 하위 폴더까지 봄. 단 홈 폴더, `~/Downloads`, `~/Documents`(문서)나 그 위 폴더(드라이브 루트 등)처럼 넓은 폴더를 정하면 맨 위 단계만 봄 |
-| `download_recursive` | 전체 | `false` | `true`면 넓은 `download_dir`도 하위 폴더까지 봄(`files`, `ocr`) |
+| `download_dir` | 전체 | 윈도우 `문서\카카오톡 받은 파일`, 맥 `~/Downloads` | 카톡이 파일을 저장하는 폴더. 맥의 다운로드 폴더에는 다른 앱이 받은 파일도 있어서, `download_dir`를 정하지 않으면 맨 위 단계만 봄. 윈도우 폴더와 직접 정한 폴더는 하위 폴더까지 봄 |
+| `download_top_only` | 전체 | `false` | `true`면 `download_dir`가 홈 폴더, `~/Downloads`, `~/Documents`(문서)나 그 위 폴더(드라이브 루트 등)처럼 넓은 폴더일 때 맨 위 단계만 봄(`files`, `ocr`) |
 | `send` | 방별 | `true` | 이 방에 보내기. `false`면 읽기 전용. `add`는 `true`, `add --read-only`는 `false`로 적습니다. `defaults`에 `"send": false`를 두면 키가 없는 방이 모두 읽기 전용 |
 | `approve` | 방별 | `false` | 보낼 때마다 PC에 예/아니요 창을 띄움(2분 지나면 보내지 않음) |
 | `signature` | 방별 | 없음 | 보내는 메시지 아래에 붙일 한 줄 |
@@ -468,7 +468,7 @@ agent-kakao watch --rooms "work,family" --keywords "급함,마감" --hook "pytho
 - `--ndjson`: 표준출력에는 이벤트만, 한 줄에 JSON 하나씩 나오고 줄마다 바로 내보냅니다. 진단(읽지 못한 방, webhook 오류)과 마지막 결과 봉투는 표준에러로 갑니다. Ctrl+C나 SIGTERM으로 멈추면 깔끔하게 끝납니다(종료 코드 0).
 - `--webhook URL`: 이벤트마다 같은 JSON을 POST합니다. 보내기는 별도 스레드에서 하므로 느린 수신자가 읽기를 막지 않습니다. 시간 제한 5초, 5xx·408·429·네트워크 오류는 최대 3번 다시 시도합니다(0.5·1·2초 간격). 기다리는 이벤트가 100개를 넘으면 새 이벤트는 버리고 표준에러에 알립니다. `https://` 주소, 또는 이 PC(`localhost`, `127.0.0.1`)로 가는 `http://`만 됩니다. 다른 곳으로 가는 `http://`는 `webhook_refused` 오류로 거절하고, 리디렉션은 따라가지 않습니다.
 - `--webhook-secret`: 요청마다 `X-Agent-Kakao-Signature: sha256=<hex>`를 붙입니다. `"<X-Agent-Kakao-Timestamp>.<본문 바이트>"`의 HMAC-SHA256입니다. 비밀값이 프로세스 목록에 보이지 않게 환경 변수 `AGENT_KAKAO_WEBHOOK_SECRET`을 쓰는 편이 낫습니다. `X-Agent-Kakao-Delivery`는 이벤트마다 하나이고 재시도에도 같으므로, 중복 제거에 씁니다.
-- `--since-last`: 방마다 마지막 `--since-last` watch가 멈춘 위치(데이터 폴더의 `watch_cursor/<이름>/<방>.json`)부터 시작합니다. 다른 watch, `autoreply`, MCP는 이 위치를 옮기지 않습니다. 다시 켜면 꺼져 있는 동안 온 메시지를 한 번만 내고, 이미 낸 것은 다시 내지 않습니다. 같은 방을 두 소비자가 받으면(예: 키워드가 다름) `--cursor 이름`으로 위치를 나눕니다. 이름 하나에는 소비자 하나만 둡니다. `--webhook`과 함께 쓰면 위치는 전달에 성공한 이벤트까지만 움직입니다. 잠시 실패한 이벤트(5xx, 408, 429, 네트워크 오류)는 그 방의 다음 체크포인트에서 한 번씩 다시 보내고, 모두 전달되면 위치가 다시 움직입니다. 다른 방의 위치는 기다리지 않습니다. 4xx 같은 최종 거절, 버린 이벤트, 실패가 너무 많이 쌓인 경우에는 그 실행에서 그 방의 위치를 멈추고, 다음 실행이 그때부터 다시 보냅니다(적어도 한 번, 중복 가능). 읽지 못한 방은 다음 주기에 다시 읽고, 같은 오류는 한 번만 알립니다. `a/b`와 `a_b`처럼 안전한 파일 이름으로 바꾸면 같아지는 별칭도 위치 파일을 따로 쓰고, 1.1.0의 위치 파일은 다른 별칭의 것이 아닐 때만 이어 읽습니다. webhook 없이는 표준출력에 쓴 뒤 움직입니다. 창에 보이는 것보다 많이 와서 이어 붙일 곳을 찾지 못하면 `{"type": "gap"}` 이벤트를 먼저 냅니다. 그때는 `missed`나 `history`로 확인합니다. MCP의 `kakao_watch`에서도 `since_last`로 쓸 수 있습니다.
+- `--since-last`: 방마다 마지막 `--since-last` watch가 멈춘 위치(데이터 폴더의 `watch_cursor/<이름>/<방>.json`)부터 시작합니다. 다른 watch, `autoreply`, MCP는 이 위치를 옮기지 않습니다. 다시 켜면 꺼져 있는 동안 온 메시지를 한 번만 내고, 이미 낸 것은 다시 내지 않습니다. 같은 방을 두 소비자가 받으면(예: 키워드가 다름) `--cursor 이름`으로 위치를 나눕니다. 이름 하나에는 소비자 하나만 둡니다. `--webhook`과 함께 쓰면 위치는 전달에 성공한 이벤트까지만 움직입니다. 잠시 실패한 이벤트(5xx, 408, 429, 네트워크 오류)는 그 방의 다음 체크포인트에서 같은 `X-Agent-Kakao-Delivery` ID로 한 번씩 다시 보내고, 모두 전달되면 위치가 다시 움직입니다. 그래서 같은 방에서도 다시 보낸 이벤트가 나중 이벤트보다 늦게 도착할 수 있으니, 받는 쪽은 날짜·시각으로 정렬하고 같은 ID는 한 번만 처리합니다. 다른 방의 위치는 기다리지 않습니다. 4xx 같은 최종 거절, 버린 이벤트, 실패가 너무 많이 쌓인 경우에는 그 실행에서 그 방의 위치를 멈추고, 다음 실행이 그때부터 다시 보냅니다(적어도 한 번, 중복 가능). 읽지 못한 방은 다시 읽되 계속 실패하면 점점 드물게(최대 8주기에 한 번) 시도하고, 같은 오류는 한 번만 알립니다. 다시 읽히면 `errors`에서 빠집니다. `--rooms a,a`처럼 같은 방을 두 번 적어도 한 번만 읽습니다. `a/b`와 `a_b`처럼 안전한 파일 이름으로 바꾸면 같아지는 별칭도 위치 파일을 따로 쓰고, 1.1.0의 위치 파일은 다른 별칭의 것이 아닐 때만 이어 읽습니다. webhook 없이는 표준출력에 쓴 뒤 움직입니다. 창에 보이는 것보다 많이 와서 이어 붙일 곳을 찾지 못하면 `{"type": "gap"}` 이벤트를 먼저 냅니다. 그때는 `missed`나 `history`로 확인합니다. MCP의 `kakao_watch`에서도 `since_last`로 쓸 수 있습니다.
 
 이벤트 한 줄:
 
@@ -540,7 +540,7 @@ npm run build; if ($?) { agent-kakao send me "빌드 성공" } else { agent-kaka
 2. `agent-kakao files`로 경로를 얻습니다. 설정에 `"files": false`가 있으면 거부합니다.
 3. 에이전트가 그 경로를 엽니다. 사진은 이미지로 보고, PDF는 읽고, 음성(`.m4a`)은 받아쓰기 도구로 넘깁니다.
 
-`files`는 받은 파일 폴더의 파일을 최신순으로 경로·종류·크기·시각과 함께 보여줍니다(기본 20개). `--kind`는 image, audio, video, document, other 중 하나입니다. 맥에서 `download_dir`를 정하지 않으면 `~/Downloads`의 맨 위 단계만 보며, 이 폴더에는 다른 앱이 받은 파일도 있습니다. 윈도우 폴더와 `download_dir`로 정한 폴더는 하위 폴더까지 봅니다. 단 `download_dir`가 홈 폴더, `~/Downloads`, `~/Documents`나 그 위 폴더처럼 넓은 폴더면 맨 위 단계만 보고(`subfolders: false`), `download_recursive: true`로 하위 폴더까지 보게 할 수 있습니다. 심볼릭 링크를 따라 폴더 밖으로 나가는 파일은 목록에도 `ocr`에도 넣지 않습니다.
+`files`는 받은 파일 폴더의 파일을 최신순으로 경로·종류·크기·시각과 함께 보여줍니다(기본 20개). `--kind`는 image, audio, video, document, other 중 하나입니다. 맥에서 `download_dir`를 정하지 않으면 `~/Downloads`의 맨 위 단계만 보며, 이 폴더에는 다른 앱이 받은 파일도 있습니다. 윈도우 폴더와 `download_dir`로 정한 폴더는 하위 폴더까지 봅니다. `download_top_only: true`를 켜면 `download_dir`가 홈 폴더, `~/Downloads`, `~/Documents`나 그 위 폴더처럼 넓은 폴더일 때 맨 위 단계만 봅니다(`subfolders: false`). 심볼릭 링크를 따라 폴더 밖으로 나가는 파일은 목록에도 `ocr`에도 넣지 않습니다.
 
 ```powershell
 agent-kakao files --kind audio -n 5

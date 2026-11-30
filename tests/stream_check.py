@@ -168,6 +168,8 @@ hook.checkpoint("b", lambda: saved.append("b"))
 hook.checkpoint("a", lambda: saved.append("a"))
 summary = hook.close()
 assert [json.loads(body)["text"] for _, body in Receiver.got] == ["a1", "a2", "b1", "a1"], Receiver.got
+ids = [headers["X-Agent-Kakao-Delivery"] for headers, _ in Receiver.got]
+assert ids[3] == ids[0] and len(set(ids)) == 3, "the retry of a1 keeps a1's delivery id"
 assert saved == ["b", "a"] and summary == {"delivered": 3, "failed": 0, "dropped": 0, "pending": 0}, (saved, summary)
 # Still failing at the checkpoint: that room's cursor stays, the other room's moves; a later checkpoint catches up.
 Receiver.script, Receiver.got, saved[:] = [500, 500], [], []

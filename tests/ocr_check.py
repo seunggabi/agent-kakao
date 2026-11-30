@@ -281,16 +281,16 @@ with tempfile.TemporaryDirectory() as tmp:
             assert b.ocr(downloads / "a.jpg")["untrusted"] is True
         finally:
             bridge_mod.download_folder = real_folder
-        # A broad download_dir (home, Downloads, Documents or above) counts its top level only (#34), unless
-        # download_recursive is set.
+        # A broad download_dir (home, Downloads, Documents or above) keeps its subfolders by default; with the opt-in
+        # download_top_only it counts its top level only (#34).
         real_broad = bridge_mod.broad_folder
         bridge_mod.broad_folder = lambda folder: True
         try:
+            assert b.ocr(downloads / "sub" / "b.jpg")["untrusted"] is True, "subfolders by default, as before"
+            cfg.write_text(json.dumps({"rooms": {"me": {"title": "나"}}, "files": True, "download_dir": str(downloads),
+                                       "download_top_only": True}), "utf-8")
             assert code(lambda: b.ocr(downloads / "sub" / "b.jpg")) == "path_not_allowed"
             assert b.ocr(downloads / "a.jpg")["untrusted"] is True
-            cfg.write_text(json.dumps({"rooms": {"me": {"title": "나"}}, "files": True, "download_dir": str(downloads),
-                                       "download_recursive": True}), "utf-8")
-            assert b.ocr(downloads / "sub" / "b.jpg")["untrusted"] is True
         finally:
             bridge_mod.broad_folder = real_broad
         # A file swapped while it is read is refused.
