@@ -25,7 +25,23 @@ def main(c, *argv):
 
 
 def test_levels_read_old_and_new_configs():
-    assert [safe_level({"safe_mode": v}) for v in (None, False, True, "off", "on", "strict")] == [0, 0, 1, 0, 1, 2]
+    assert [safe_level({"safe_mode": v}) for v in (None, False, True, "strict", "yes")] == [0, 0, 1, 2, 1]
+
+
+def test_init_keeps_strict_on_yes():
+    import builtins
+    import io
+    import sys
+    for answer, want in (("", "strict"), ("y", "strict"), ("n", False)):
+        with room({}, safe_mode="strict") as c:
+            answers = iter(["y", "", "", "", answer])
+            real_input, real_err = builtins.input, sys.stderr
+            builtins.input, sys.stderr = (lambda prompt="": next(answers)), io.StringIO()
+            try:
+                assert cli.init(c.b)["safe_mode"] == want
+            finally:
+                builtins.input, sys.stderr = real_input, real_err
+            assert json.loads(c.b.config_path.read_text("utf-8"))["safe_mode"] == want
 
 
 def test_on_keeps_sending_as_before():

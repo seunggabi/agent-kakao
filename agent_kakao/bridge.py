@@ -47,9 +47,9 @@ SAFE_LEVELS = ("off", "on", "strict")
 
 
 def safe_level(cfg):
-    """0 off, 1 on (true, as before), 2 strict. Older versions read "strict" as plain on."""
+    """0 off, 1 on (any other truthy value, as before), 2 strict. Older versions read "strict" as plain on."""
     value = cfg.get("safe_mode")
-    return SAFE_LEVELS.index(value) if value in SAFE_LEVELS else int(bool(value))
+    return 2 if value == "strict" else int(bool(value))
 
 UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 

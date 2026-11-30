@@ -133,8 +133,9 @@ def init(bridge):
         cfg.setdefault("rooms", {})["me"] = {"title": title, "send": True}
     cfg["send_enabled"] = ask("Allow sending at all? (y/n)", "y" if cfg.get("send_enabled") else "n").lower().startswith("y")
     cfg["files"] = ask("Let agents list KakaoTalk's download folder? (y/n)", "y" if cfg.get("files") else "n").lower().startswith("y")
-    cfg["safe_mode"] = ask("Safe mode: refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest? (y/n)",
-                           "y" if cfg.get("safe_mode") else "n").lower().startswith("y")
+    on = ask("Safe mode: refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest? (y/n)",
+             "y" if cfg.get("safe_mode") else "n").lower().startswith("y")
+    cfg["safe_mode"] = "strict" if on and cfg.get("safe_mode") == "strict" else on  # yes keeps strict
     bridge.write_config(cfg)
     return {"config": str(bridge.config_path), "rooms": sorted(cfg.get("rooms", {})), "send_enabled": cfg["send_enabled"],
             "safe_mode": cfg["safe_mode"],
