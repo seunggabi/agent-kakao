@@ -64,13 +64,13 @@ with tempfile.TemporaryDirectory() as tmp:
         "leave-channels": lambda b: b.leave_channels(),
         "selftest": lambda b: b.selftest("a"),
     }
-    assert set(cli.COMMANDS["safe-mode"][2][0][1]["enum"]) == {"on", "off", "status"}
+    assert set(cli.COMMANDS["safe-mode"][2][0][1]["enum"]) == {"on", "strict", "off", "status"}
 
     # Default off: no file, and an existing config without the key keeps working as before.
     b, _, path = make(tmp, None, "missing.json")
     assert b.safe_mode()["safe_mode"] is False and not path.exists(), "status never writes"
     b, _, _ = make(tmp, BASE)
-    assert b.safe_mode("status") == {"safe_mode": False, "refuses": list(SAFE_MODE_BLOCKS)}
+    assert b.safe_mode("status") == {"safe_mode": False, "level": "off", "refuses": list(SAFE_MODE_BLOCKS)}
     b._safe("edit")  # no raise
     off, _, _ = make(tmp, {**BASE, "experimental": False}, "off.json")
     assert code(lambda: off.leave_channels())[0] == "experimental", "off: the gates behind safe mode still answer"
