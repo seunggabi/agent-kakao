@@ -6,6 +6,7 @@ import hmac
 import http.server
 import io
 import json
+import os
 import pathlib
 import socket
 import socketserver
@@ -115,6 +116,50 @@ summary = hook.close(wait=10)
 assert summary["dropped"] >= 1 and summary["failed"] >= 1 and summary["delivered"] == 0, summary
 assert any(e["type"] == "webhook_dropped" for e in logged)
 assert code(lambda: stream.Webhook("http://example.com/h")) == "webhook_refused"
+
+# A receiver that answers garbage (not HTTP) is retried like a network error, and the worker survives it.
+garbage = socket.socket()
+garbage.bind(("127.0.0.1", 0))
+garbage.listen(8)
+
+
+def answer_garbage():
+    while True:
+        try:
+            conn, _ = garbage.accept()
+        except OSError:
+            return
+        with conn:
+            conn.recv(65536)
+            conn.sendall(b"GARBAGE\r\n\r\n")
+
+
+threading.Thread(target=answer_garbage, daemon=True).start()
+logged[:], naps[:] = [], []
+hook = stream.Webhook(f"http://127.0.0.1:{garbage.getsockname()[1]}/h", retries=1, sleep=naps.append, log=logged.append)
+hook.send(line, "a")
+hook.send(line, "a")
+summary = hook.close()
+assert summary["failed"] == 2 and naps == [0.5, 0.5], (summary, naps)
+assert [e["type"] for e in logged] == ["webhook_error"] * 2, logged
+garbage.close()
+
+# The worker never dies: an error in a checkpoint is logged, and later events still go out.
+Receiver.script, Receiver.got, logged[:] = [], [], []
+hook = stream.Webhook(URL, log=logged.append)
+hook.checkpoint("a", lambda: 1 / 0)
+hook.send(line, "b")
+assert hook.close()["delivered"] == 1 and logged[0]["type"] == "cursor_write_failed"
+
+# close(wait) is bounded in all, even when the worker is stuck.
+gate = threading.Event()
+hook = stream.Webhook(dead, pending=1, sleep=lambda s: gate.wait())
+hook.send(line)
+hook.send(line)
+started = time.monotonic()
+hook.close(wait=1)
+assert time.monotonic() - started < 1.5, "close waits at most wait seconds"
+gate.set()
 print("agent-kakao webhook check ok")
 
 
@@ -173,7 +218,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r["events"][0] == {"room": "a", "gap": True, "untrusted": True} and texts(r) == ["새 0", "새 1", "새 2"]
 
     # A broken cursor file means "start from now", not a crash.
-    (pathlib.Path(tmp) / "d" / stream.CURSOR_FILE).write_text("{not json", "utf-8")
+    (pathlib.Path(tmp) / "d" / "watch_cursor" / "default" / "a.json").write_text("{not json", "utf-8")
+    assert texts(b.watch(["a"], (), duration=6, since_last=True)) == []
+
+    # Named cursors: two feeds on one room (other keywords) never skip each other's messages.
+    assert texts(b.watch(["a"], (), duration=6, cursor="urgent")) == [], "a new cursor starts from now"
+    win.lines += ["[병] [10:05] 급함", "[병] [10:06] 그냥"]
+    assert texts(b.watch(["a"], ["급함"], duration=6, cursor="urgent")) == ["급함"]
+    assert texts(b.watch(["a"], (), duration=6, since_last=True)) == ["급함", "그냥"], "the default cursor did not move"
+
+    # With a checkpoint (the webhook), the cursor moves only when it says so.
+    held = []
+    win.lines += ["[병] [10:07] 보류"]
+    r = b.watch(["a"], (), duration=6, since_last=True, checkpoint=lambda alias, save: held.append(save))
+    assert texts(r) == ["보류"] and held
+    assert texts(b.watch(["a"], (), duration=6, since_last=True, checkpoint=lambda alias, save: None)) == ["보류"], \
+        "not delivered, so sent again"
+    held[-1]()
     assert texts(b.watch(["a"], (), duration=6, since_last=True)) == []
 
     # Only allowlisted rooms: another room is an error, never an event.
@@ -228,14 +289,84 @@ with tempfile.TemporaryDirectory() as tmp:
     with captured():
         assert cli.run_watch(b, {"rooms": "a", "ndjson": True})["stopped"] == "signal"
 
+    # --webhook with --since-last: an event that never got through is sent again by the next run, never lost.
+    win.lines += ["[갑] [09:03] 놓치면 안 됨"]
+    b.sleep = b.now.sleep
+    with captured():
+        cli.run_watch(b, {"rooms": "a", "duration": 6, "ndjson": True, "since_last": True, "webhook": URL})  # baseline
+    win.lines += ["[갑] [09:04] 배달 실패"]
+    Receiver.script, Receiver.got = [400], []
+    with captured():
+        r = cli.run_watch(b, {"rooms": "a", "duration": 6, "ndjson": True, "since_last": True, "webhook": URL})
+    assert r["webhook"]["failed"] == 1 and len(Receiver.got) == 1
+    Receiver.script, Receiver.got = [], []
+    with captured():
+        r = cli.run_watch(b, {"rooms": "a", "duration": 6, "ndjson": True, "since_last": True, "webhook": URL})
+    assert [json.loads(body)["text"] for _, body in Receiver.got] == ["배달 실패"] and r["webhook"]["delivered"] == 1
+    Receiver.got = []
+    with captured():
+        cli.run_watch(b, {"rooms": "a", "duration": 6, "ndjson": True, "since_last": True, "webhook": URL})
+    assert Receiver.got == [], "delivered, so the cursor moved"
+
+    # The reader went away (watch --ndjson | head -1): a clean stop, stdout pointed at devnull.
+    class Gone(io.StringIO):
+        def __init__(self, fd):
+            super().__init__()
+            self.fd = fd
+
+        def write(self, text):
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def fileno(self):
+            return self.fd
+    read_end, write_end = os.pipe()
+    win.lines += ["[갑] [09:05] 하나 더"]
+    with captured():
+        sys.stdout = Gone(write_end)
+        r = cli.run_watch(b, {"rooms": "a", "duration": 6, "ndjson": True, "since_last": True})
+    os.close(read_end)
+    os.close(write_end)
+    assert r["stopped"] == "stdout_closed", r
+
     # Refused before anything is read.
     out = cli.envelope("watch", lambda: cli.run_watch(b, {"rooms": "a", "webhook": "http://example.com/h"}))
     assert out["ok"] is False and out["error"]["code"] == "webhook_refused"
     assert cli.envelope("watch", lambda: cli.run_watch(b, {"webhook_secret": "x"}))["error"]["code"] == "invalid_args"
+    assert cli.envelope("watch", lambda: cli.run_watch(b, {"webhook": URL, "webhook_secret": " "}))["error"]["code"] \
+        == "invalid_args", "an empty secret is refused, not silently unsigned"
+
+# Two processes on different rooms keep both cursors.
+with tempfile.TemporaryDirectory() as tmp:
+    import subprocess
+    script = pathlib.Path(tmp) / "feed.py"
+    script.write_text(f"""
+import json, pathlib, sys
+sys.path.insert(0, {str(pathlib.Path(__file__).resolve().parents[1])!r})
+from agent_kakao.core import Bridge
+room, n = sys.argv[1], 0
+class Win:
+    def chat_windows(self):
+        return {{room: [1]}}
+    def read_raw(self, hwnd):
+        return "\\n".join(f"[갑] [09:00] {{room}} {{i}}" for i in range(n))
+def sleep(s):
+    global n
+    n += 1
+b = Bridge(win=Win(), data=pathlib.Path(sys.argv[2]), config=pathlib.Path(sys.argv[3]), now=lambda: n, sleep=sleep)
+print(len(b.watch([room], (), duration=40, since_last=True)["events"]))
+""", "utf-8")
+    cfg = pathlib.Path(tmp) / "config.json"
+    cfg.write_text(json.dumps({"rooms": {"x": {"title": "x"}, "y": {"title": "y"}}}), "utf-8")
+    procs = [subprocess.Popen([sys.executable, str(script), room, str(pathlib.Path(tmp) / "d"), str(cfg)],
+                              stdout=subprocess.PIPE) for room in ("x", "y")]
+    outs = [p.communicate(timeout=60) for p in procs]
+    assert all(p.returncode == 0 and o[0].strip() == b"40" for p, o in zip(procs, outs)), outs
+    for room in ("x", "y"):
+        saved = json.loads((pathlib.Path(tmp) / "d" / "watch_cursor" / "default" / f"{room}.json").read_text("utf-8"))
+        assert saved["messages"][-1]["text"] == f"{room} 39", (room, saved["messages"][-1])
 
 # A real process: SIGTERM (Ctrl+Break on Windows) ends it cleanly, with nothing but events on stdout.
 with tempfile.TemporaryDirectory() as tmp:
-    import os
     import signal
     import subprocess
     (pathlib.Path(tmp) / "config.json").write_text(json.dumps({"send_enabled": False, "rooms": {}}), "utf-8")
@@ -254,7 +385,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # MCP: since_last is a kakao_watch argument; the webhook, ndjson and hook stay CLI only.
 flags = {f for f, _, _ in cli.COMMANDS["watch"][2]}
-assert "--since-last" in flags and not flags & {"--webhook", "--webhook-secret", "--ndjson", "--hook"}
+assert {"--since-last", "--cursor"} <= flags and not flags & {"--webhook", "--webhook-secret", "--ndjson", "--hook"}
 watch = cli.parser()._subparsers._group_actions[0].choices["watch"]
 assert {"--webhook", "--webhook-secret", "--ndjson", "--since-last"} <= set(watch._option_string_actions)
 server.shutdown()

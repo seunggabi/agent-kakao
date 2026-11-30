@@ -1,10 +1,11 @@
-"""Watch as a feed: flat NDJSON events, a webhook publisher, and the per-room cursor that lets a restart resume.
+"""Watch as a feed: flat NDJSON events, a webhook publisher, and the per-room cursors that lets a restart resume.
 
 Nothing here touches KakaoTalk. The watch loop (Bridge.watch) reads rooms; this module only shapes, stores and
 delivers what it found.
 """
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import os
@@ -20,7 +21,6 @@ from . import __version__
 from .errors import KakaoError
 from .messages import URL_RE
 
-CURSOR_FILE = "watch_cursor.json"  # not *.jsonl: digest, search and missed read those as room logs
 CURSOR_TAIL = 50  # as far back as new_since looks for an anchor
 
 
@@ -38,28 +38,28 @@ def event_json(event):
 
 
 def load_cursor(path):
-    """{alias: [messages]}; a missing or broken file is an empty cursor (watch then starts from what is there)."""
+    """The messages a room's cursor ends on, or None when there is none (or it is broken): watch then starts from
+    what is there. One file per cursor and room, so watches on other rooms never overwrite it."""
     try:
         data = json.loads(path.read_text("utf-8"))
     except (OSError, ValueError):
-        return {}
-    return {k: v for k, v in data.get("rooms", {}).items() if isinstance(v, list)} if isinstance(data, dict) else {}
+        return None
+    messages = data.get("messages") if isinstance(data, dict) else None
+    return messages if isinstance(messages, list) else None
 
 
-def save_cursor(path, rooms):
-    """Merge these rooms into the file and swap it in whole, so a crash never leaves half a cursor and two watches
-    on different rooms do not erase each other."""
-    merged = load_cursor(path)
-    merged.update({k: v[-CURSOR_TAIL:] for k, v in rooms.items()})
+def save_cursor(path, messages):
+    """Swap the file in whole, so a crash never leaves half a cursor."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"rooms": merged}, ensure_ascii=False), "utf-8")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps({"messages": messages[-CURSOR_TAIL:]}, ensure_ascii=False), "utf-8")
     for attempt in range(5):
         try:
             os.replace(tmp, path)
             return
         except PermissionError:  # Windows: another process has the file open for a moment
             if attempt == 4:
+                tmp.unlink(missing_ok=True)
                 raise
             time.sleep(0.05)
 
@@ -97,8 +97,10 @@ def sign(secret, timestamp, body):
 class Webhook:
     """POST each event as JSON from a background thread, so a slow or dead receiver never holds up reading.
 
-    Bounded: at most `pending` events wait (newer ones are dropped and logged), each is tried 1 + retries times with
-    a doubling backoff, and 5xx, 408, 429 and network errors are retried; other answers are final.
+    Bounded: at most `pending` items wait (newer events are dropped and logged), each event is tried 1 + retries
+    times with a doubling backoff, and 5xx, 408, 429 and network errors are retried; other answers are final.
+    A room's cursor moves (checkpoint) only when every event before it went out; after a drop or a failure it stays
+    put for the rest of the run, so the next --since-last run sends those again (at least once, never lost).
     """
 
     def __init__(self, url, secret=None, timeout=5, retries=3, backoff=0.5, pending=100, log=None, sleep=time.sleep):
@@ -111,32 +113,54 @@ class Webhook:
         self.opener = urllib.request.build_opener(*handlers)
         self.queue = queue.Queue(pending)
         self.delivered = self.failed = self.dropped = 0
+        self.stuck = set()  # rooms whose cursor must not move any more in this run
         self.thread = threading.Thread(target=self._run, name="agent-kakao-webhook", daemon=True)
         self.thread.start()
 
-    def send(self, line):
+    def send(self, line, room=None):
         try:
-            self.queue.put_nowait(line.encode("utf-8"))
+            self.queue.put_nowait(("event", room, line.encode("utf-8")))
         except queue.Full:
             self.dropped += 1
-            self.log({"type": "webhook_dropped", "reason": "queue full"})
+            self.stuck.add(room)
+            self.log({"type": "webhook_dropped", "room": room, "reason": "queue full"})
+
+    def checkpoint(self, room, save):
+        """Call save() once every event queued before it for this room was delivered."""
+        try:
+            self.queue.put_nowait(("checkpoint", room, save))
+        except queue.Full:
+            pass  # a later checkpoint moves the cursor instead
 
     def close(self, wait=10):
-        """Let queued events go out for at most `wait` seconds, then stop."""
+        """Let queued events go out for at most `wait` seconds in all, then stop."""
+        deadline = time.monotonic() + wait
         try:
             self.queue.put(None, timeout=wait)
         except queue.Full:
             pass
-        self.thread.join(wait)
+        self.thread.join(max(0.0, deadline - time.monotonic()))
         return {"delivered": self.delivered, "failed": self.failed, "dropped": self.dropped,
                 "pending": self.queue.qsize()}
 
     def _run(self):
         while True:
-            body = self.queue.get()
-            if body is None:
+            item = self.queue.get()
+            if item is None:
                 return
-            self._deliver(body)
+            kind, room, payload = item
+            try:
+                if kind == "checkpoint":
+                    if room not in self.stuck:
+                        payload()
+                elif not self._deliver(payload):
+                    self.stuck.add(room)
+            except Exception as e:  # noqa: BLE001 - the worker never dies; the cursor just stays put
+                self.stuck.add(room)
+                if kind == "event":
+                    self.failed += 1
+                self.log({"type": "webhook_error" if kind == "event" else "cursor_write_failed", "room": room,
+                          "error": f"{type(e).__name__}: {e}"})
 
     def _deliver(self, body):
         delivery, timestamp = str(uuid.uuid4()), str(int(time.time()))
@@ -153,12 +177,13 @@ class Webhook:
                 with self.opener.open(request, timeout=self.timeout) as response:
                     response.read()
                 self.delivered += 1
-                return
+                return True
             except urllib.error.HTTPError as e:
                 error = f"HTTP {e.code}"
                 if e.code < 500 and e.code not in (408, 429):
                     break
-            except (urllib.error.URLError, OSError, ValueError) as e:
+            except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
                 error = f"{type(e).__name__}: {getattr(e, 'reason', e)}"
         self.failed += 1
         self.log({"type": "webhook_error", "delivery": delivery, "error": error})
+        return False

@@ -654,15 +654,16 @@ class Bridge:
                 "rooms": rooms, "errors": errors}
 
     def watch(self, aliases=None, keywords=(), interval=15, duration=None, on_event=None, since_last=False,
-              on_error=None):
+              on_error=None, cursor=None, checkpoint=None):
         """Poll rooms and report new messages from others, optionally only those with a keyword.
 
         The first look at each room is the baseline, so messages already there never fire. With since_last, the
-        baseline is where the last since_last watch of that room stopped (a cursor in the data folder; other watches
-        never move it), so a restart reports
-        what came in meanwhile, once. Each poll goes through the clipboard, so the interval stays at 5 seconds or
-        more. Returns the events; on_event sees each one as it happens (the CLI prints it and runs the hook), and
-        on_error each room that could not be read.
+        baseline is where the last since_last watch with the same cursor name stopped (one file per cursor and room
+        in the data folder; other watches never move it), so a restart reports what came in meanwhile, once. Each
+        poll goes through the clipboard, so the interval stays at 5 seconds or more. Returns the events; on_event
+        sees each one as it happens (the CLI prints it and runs the hook), and on_error each room that could not be
+        read. checkpoint(alias, save) decides when the cursor moves (a webhook calls save once delivered); without
+        it the cursor moves right after on_event returns.
         """
         from . import stream
         interval = max(5, interval)
@@ -670,8 +671,11 @@ class Bridge:
         rooms = self._aliases(aliases)
         if not rooms:
             raise KakaoError("no_rooms", "no open allowlisted room to watch; open one or name rooms")
-        cursor_path = self.data / stream.CURSOR_FILE
-        cursor = stream.load_cursor(cursor_path) if since_last else {}
+        since_last = since_last or bool(cursor)
+        folder = self.data / "watch_cursor" / (UNSAFE_NAME.sub("_", cursor or "default").strip(" .") or "default")
+
+        def cursor_path(alias):
+            return folder / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".json")
         seen, events, errors = {}, [], {}
 
         def emit(event):
@@ -679,27 +683,34 @@ class Bridge:
             if on_event:
                 on_event(event)
 
+        def report(alias, code):
+            errors[alias] = code
+            if on_error:
+                on_error({"type": "error", "room": alias, "code": code})
+
         def remember(alias, current):
             if not since_last:  # only a --since-last feed moves its cursor, so other watches never skip its messages
                 return
+
+            def save():
+                stream.save_cursor(cursor_path(alias), current)
+            if checkpoint:
+                checkpoint(alias, save)
+                return
             try:
-                stream.save_cursor(cursor_path, {alias: current})
+                save()
             except OSError:
-                errors[alias] = "cursor_write_failed"
-                if on_error:
-                    on_error({"type": "error", "room": alias, "code": "cursor_write_failed"})
+                report(alias, "cursor_write_failed")
 
         def poll(alias):
             try:
                 with self.lock():  # per poll, so a long watch does not block sends
                     self.sync(alias)
             except KakaoError as e:
-                errors[alias] = e.code
-                if on_error:
-                    on_error({"type": "error", "room": alias, "code": e.code})
+                report(alias, e.code)
                 return
             current = list(self.current)
-            before = seen.get(alias, cursor.get(alias))
+            before = seen[alias] if alias in seen else stream.load_cursor(cursor_path(alias)) if since_last else None
             seen[alias] = current
             if before is None:  # first look without a cursor: the baseline
                 remember(alias, current)

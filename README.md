@@ -400,7 +400,7 @@ agent-kakao watch --rooms "work,family" --keywords "급함,마감" --hook "pytho
 - `--ndjson`: 표준출력에는 이벤트만, 한 줄에 JSON 하나씩 나오고 줄마다 바로 내보냅니다. 진단(읽지 못한 방, webhook 오류)과 마지막 결과 봉투는 표준에러로 갑니다. Ctrl+C나 SIGTERM으로 멈추면 깔끔하게 끝납니다(종료 코드 0).
 - `--webhook URL`: 이벤트마다 같은 JSON을 POST합니다. 보내기는 별도 스레드에서 하므로 느린 수신자가 읽기를 막지 않습니다. 시간 제한 5초, 5xx·408·429·네트워크 오류는 최대 3번 다시 시도합니다(0.5·1·2초 간격). 기다리는 이벤트가 100개를 넘으면 새 이벤트는 버리고 표준에러에 알립니다. `https://` 주소, 또는 이 PC(`localhost`, `127.0.0.1`)로 가는 `http://`만 됩니다. 다른 곳으로 가는 `http://`는 `webhook_refused` 오류로 거절하고, 리디렉션은 따라가지 않습니다.
 - `--webhook-secret`: 요청마다 `X-Agent-Kakao-Signature: sha256=<hex>`를 붙입니다. `"<X-Agent-Kakao-Timestamp>.<본문 바이트>"`의 HMAC-SHA256입니다. 비밀값이 프로세스 목록에 보이지 않게 환경 변수 `AGENT_KAKAO_WEBHOOK_SECRET`을 쓰는 편이 낫습니다. `X-Agent-Kakao-Delivery`는 이벤트마다 하나이고 재시도에도 같으므로, 중복 제거에 씁니다.
-- `--since-last`: 방마다 마지막 `--since-last` watch가 멈춘 위치(데이터 폴더의 `watch_cursor.json`)부터 시작합니다. 다른 watch, `autoreply`, MCP는 이 위치를 옮기지 않습니다. 다시 켜면 꺼져 있는 동안 온 메시지를 한 번만 내고, 이미 낸 것은 다시 내지 않습니다. 창에 보이는 것보다 많이 와서 이어 붙일 곳을 찾지 못하면 `{"type": "gap"}` 이벤트를 먼저 냅니다. 그때는 `missed`나 `history`로 확인합니다. MCP의 `kakao_watch`에서도 `since_last`로 쓸 수 있습니다.
+- `--since-last`: 방마다 마지막 `--since-last` watch가 멈춘 위치(데이터 폴더의 `watch_cursor/<이름>/<방>.json`)부터 시작합니다. 다른 watch, `autoreply`, MCP는 이 위치를 옮기지 않습니다. 다시 켜면 꺼져 있는 동안 온 메시지를 한 번만 내고, 이미 낸 것은 다시 내지 않습니다. 같은 방을 두 소비자가 받으면(예: 키워드가 다름) `--cursor 이름`으로 위치를 나눕니다. 이름 하나에는 소비자 하나만 둡니다. `--webhook`과 함께 쓰면 위치는 전달에 성공한 이벤트까지만 움직입니다. 전달에 실패하거나 버린 이벤트가 있으면 그 실행에서는 그 방의 위치를 멈추고, 다음 실행이 그때부터 다시 보냅니다(적어도 한 번, 중복 가능). webhook 없이는 표준출력에 쓴 뒤 움직입니다. 창에 보이는 것보다 많이 와서 이어 붙일 곳을 찾지 못하면 `{"type": "gap"}` 이벤트를 먼저 냅니다. 그때는 `missed`나 `history`로 확인합니다. MCP의 `kakao_watch`에서도 `since_last`로 쓸 수 있습니다.
 
 이벤트 한 줄:
 

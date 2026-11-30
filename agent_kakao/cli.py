@@ -258,12 +258,15 @@ COMMANDS = {
                ("--interval", {"type": "integer"}, "seconds between polls (default 15, at least 5)"),
                ("--duration", {"type": "integer"}, "seconds to watch (CLI default: until stopped; MCP default 60)"),
                ("--since-last", {"type": "boolean"}, "start where the last --since-last watch of each room stopped, so "
-                                                     "a restart reports what came in meanwhile once (default: from now on)")],
+                                                     "a restart reports what came in meanwhile once (default: from now on)"),
+               ("--cursor", {"type": "string"}, "name of the --since-last cursor (implies it), one per consumer, so two "
+                                                "feeds on a room (e.g. other keywords) never skip each other's messages")],
               lambda b, a: b.watch([r.strip() for r in a["rooms"].split(",")] if a.get("rooms") else None,
                                    [k.strip() for k in a["keywords"].split(",")] if a.get("keywords")
                                    else b.config().get("keywords", []),
                                    a.get("interval") or 15, a.get("duration") or (None if a.get("_cli") else 60),
-                                   a.get("_on_event"), bool(a.get("since_last")), a.get("_on_error"))),
+                                   a.get("_on_event"), bool(a.get("since_last")), a.get("_on_error"), a.get("cursor"),
+                                   a.get("_checkpoint"))),
     "full": ("full text of the room's last message when KakaoTalk cut it at ~500 characters (전체보기)",
              f"Get the full text of the room's last message. KakaoTalk copies only about 500 characters of a long "
              f"message (read shows them ending in \"...\"); this opens its view-all window, copies it and closes it. "
@@ -334,7 +337,7 @@ def on_watch_event(event, hook, ndjson=False, webhook=None):
         line = json.dumps({"event": "gap" if event.get("gap") else "message", **event}, ensure_ascii=False)
     print(line, flush=True)
     if webhook:
-        webhook.send(flat)
+        webhook.send(flat, event["room"])
     if hook:
         try:
             subprocess.run(hook, shell=True, input=line.encode("utf-8"), timeout=60, stdout=sys.stderr)
@@ -344,6 +347,7 @@ def on_watch_event(event, hook, ndjson=False, webhook=None):
 
 def run_watch(bridge, a):
     """The CLI watch: events on stdout as they come, an optional webhook, and a clean stop on Ctrl+C or SIGTERM."""
+    import errno
     import os
     import signal
     from . import stream
@@ -353,11 +357,14 @@ def run_watch(bridge, a):
         if ndjson:  # stdout stays events only
             print(json.dumps(entry, ensure_ascii=False), file=sys.stderr, flush=True)
 
-    webhook = None
+    webhook, secret = None, a.get("webhook_secret")
+    if secret is not None and not secret.strip():
+        raise KakaoError("invalid_args", "--webhook-secret is empty")
     if a.get("webhook"):
-        webhook = stream.Webhook(a["webhook"], a.get("webhook_secret") or os.environ.get("AGENT_KAKAO_WEBHOOK_SECRET"),
+        webhook = stream.Webhook(a["webhook"], secret or os.environ.get("AGENT_KAKAO_WEBHOOK_SECRET") or None,
                                  log=lambda e: print(json.dumps(e, ensure_ascii=False), file=sys.stderr, flush=True))
-    elif a.get("webhook_secret"):
+        a["_checkpoint"] = webhook.checkpoint  # with a webhook, a room's cursor moves only once its events went out
+    elif secret:
         raise KakaoError("invalid_args", "--webhook-secret needs --webhook")
 
     def stop(signum, frame):
@@ -372,6 +379,14 @@ def run_watch(bridge, a):
         result = COMMANDS["watch"][3](bridge, a)
     except KeyboardInterrupt:
         result = {"untrusted": True, "stopped": "signal"}
+    except OSError as e:
+        if not isinstance(e, BrokenPipeError) and e.errno not in (errno.EPIPE, errno.EINVAL):
+            raise
+        # The reader went away (watch ... | head -1). Point stdout at devnull so the final flush stays quiet.
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+        result = {"untrusted": True, "stopped": "stdout_closed"}
     finally:
         if webhook:
             a["_webhook"] = webhook.close()
@@ -529,7 +544,8 @@ def parser():
                                       help="stdout gets only events, one flat JSON object per line; diagnostics and "
                                            "the final envelope go to stderr")
     sub.choices["watch"].add_argument("--webhook", help="POST each event as JSON to this URL (https, or http to "
-                                                        "localhost/127.0.0.1 only)")
+                                                        "localhost/127.0.0.1 only); with --since-last the cursor moves "
+                                                        "only past delivered events")
     sub.choices["watch"].add_argument("--webhook-secret", help="sign each POST with HMAC-SHA256 (X-Agent-Kakao-Signature); "
                                                                "env AGENT_KAKAO_WEBHOOK_SECRET keeps it out of the process list")
     sub.add_parser("init", help="interactive first-run setup")
