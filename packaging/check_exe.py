@@ -3,7 +3,8 @@
 Run: python packaging/check_exe.py dist/agent-kakao.exe [expected-version]
 
 Runs the binary from an empty folder with an empty home, so nothing from the source tree or a real config is used:
---version, --help, skills get kakao (the guide is package data, so this proves it was bundled), and an MCP
+--version, --help, skills get kakao (the guide is package data, so this proves it was bundled), doctor (creates the
+platform backend), a check that every agent_kakao module is in the bundle, and an MCP
 initialize + tools/list over stdin. Then writes <exe>.sha256 in sha256sum format (LF, ASCII)."""
 import hashlib
 import json
@@ -40,6 +41,25 @@ out = run("skills", "get", "kakao")
 env_out = json.loads(out.stdout)
 assert out.returncode == 0 and env_out["ok"] and len(env_out["data"]["content"]) > 1000, f"skills get kakao: {out.stdout[:500]}"
 print(f"skills get kakao: ok, {len(env_out['data']['content'])} characters")
+
+# doctor creates the platform backend (on Windows it imports backends.windows and asks for KakaoTalk), so a module
+# missing from the bundle shows up here as an internal error. KakaoTalk is not running on CI, which is fine.
+out = run("doctor")
+env_out = json.loads(out.stdout)
+names = [c["check"] for c in env_out.get("data", {}).get("checks", [])]
+assert env_out["ok"] and "No module named" not in out.stdout + out.stderr, f"doctor: {out.stdout[:800]} {out.stderr[-800:]}"
+assert sys.platform != "win32" or "kakaotalk_running" in names, names
+print(f"doctor: ok, checks {', '.join(names)}")
+
+# Every module of the package is in the bundle, including those only a KakaoTalk-driving command imports.
+toc = ROOT / "build" / exe.stem / "PYZ-00.toc"
+if toc.exists():
+    bundled = toc.read_text("utf-8")
+    modules = [".".join(p.relative_to(ROOT).with_suffix("").parts).removesuffix(".__init__")
+               for p in (ROOT / "agent_kakao").rglob("*.py")]
+    missing = [m for m in modules if f"'{m}'" not in bundled]
+    assert not missing, f"not bundled: {missing}"
+    print(f"bundle: all {len(modules)} agent_kakao modules")
 
 requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
              "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "0"}}},

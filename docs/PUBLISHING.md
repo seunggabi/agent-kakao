@@ -60,6 +60,8 @@ Only a plain `vX.Y.Z` tag counts as stable. Any other tag the version check acce
 - `--version` prints the tag's version.
 - `--help` works.
 - `skills get kakao` returns the bundled guide, which proves the package data was included.
+- `doctor` creates the platform backend without a missing-module error.
+- Every `agent_kakao` module is in the bundle.
 - `mcp` answers `initialize` and `tools/list` over stdin.
 
 The workflow then writes `agent-kakao.exe.sha256` (sha256sum format). The run summary shows the size and the output.
