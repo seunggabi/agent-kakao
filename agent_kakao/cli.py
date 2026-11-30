@@ -56,11 +56,25 @@ def status(bridge):
     return out
 
 
+def signer(exe):
+    """(Authenticode status, signer subject) of a file, through PowerShell. The path goes in an environment variable:
+    arguments after -Command are appended to the script text, not passed as $args."""
+    import os
+    import subprocess
+    script = "$s = Get-AuthenticodeSignature -LiteralPath $env:AGENT_KAKAO_EXE; \"$($s.Status)|$($s.SignerCertificate.Subject)\""
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
+                             timeout=30, env={**os.environ, "AGENT_KAKAO_EXE": str(exe)})
+    except (OSError, subprocess.TimeoutExpired):
+        return "", ""
+    status, _, subject = out.stdout.decode("utf-8", "replace").strip().partition("|")
+    return status, subject
+
+
 def doctor(bridge, korean=None):
     """Checks for a bug report or a first run. Room titles, names and paths are left out, so it is safe to paste.
     korean replaces the Korean OCR probe (backends.ocr.korean)."""
     import platform
-    import subprocess
     checks = []
 
     def check(name, ok, detail=""):
@@ -81,10 +95,7 @@ def doctor(bridge, korean=None):
         if exe:
             version = bridge.win.kakao_version() or "?"
             check("kakaotalk_version_tested", version.startswith(TESTED_KAKAO), version)
-            # Only the signer is reported, never the path.
-            script = "$s = Get-AuthenticodeSignature -LiteralPath $args[0]; \"$($s.Status)|$($s.SignerCertificate.Subject)\""
-            out = subprocess.run(["powershell", "-NoProfile", "-Command", script, exe], capture_output=True, timeout=30)
-            status, _, subject = out.stdout.decode("utf-8", "replace").strip().partition("|")
+            status, subject = signer(exe)  # only the signer is reported, never the path
             check("kakaotalk_signed_by_kakao", status == "Valid" and "O=Kakao Corp." in subject, status or "unknown")
         try:
             import winreg
@@ -419,14 +430,33 @@ def stdout_closed(e):
         return False
     try:
         sys.stdout.flush()
-        # A line larger than the buffer goes straight to the pipe and is dropped when it fails (Python 3.11), so the
-        # flush can have nothing left to retry; an empty write still reaches the pipe.
-        raw = getattr(getattr(sys.stdout, "buffer", None), "raw", None)
-        if raw is not None:
-            raw.write(b"")
     except OSError:
         return True
-    return False
+    # A line larger than the buffer goes straight to the pipe and is dropped when it fails, so the flush can have
+    # nothing left to retry. Ask the pipe itself.
+    return sys.platform == "win32" and _pipe_gone()
+
+
+def _pipe_gone():
+    """True when stdout is a pipe whose reader closed it. PeekNamedPipe answers ERROR_BROKEN_PIPE; a write end without
+    read access is refused, so a zero-byte WriteFile goes to the pipe instead (msvcrt's _write skips empty writes)."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes as w
+    try:
+        handle = msvcrt.get_osfhandle(sys.stdout.fileno())
+    except (OSError, ValueError, AttributeError):
+        return False
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.PeekNamedPipe.argtypes = [w.HANDLE, w.LPVOID, w.DWORD, w.LPVOID, w.LPVOID, w.LPVOID]
+    k.WriteFile.argtypes = [w.HANDLE, w.LPCVOID, w.DWORD, ctypes.POINTER(w.DWORD), w.LPVOID]
+    gone = (109, 232)  # ERROR_BROKEN_PIPE, ERROR_NO_DATA (the pipe is being closed)
+    if k.PeekNamedPipe(handle, None, 0, None, None, None):
+        return False
+    if ctypes.get_last_error() in gone:
+        return True
+    written = w.DWORD()
+    return not k.WriteFile(handle, b"", 0, ctypes.byref(written), None) and ctypes.get_last_error() in gone
 
 
 def run_watch(bridge, a):

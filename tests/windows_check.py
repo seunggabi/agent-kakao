@@ -575,6 +575,21 @@ def test_leave_channels_keeps_its_results_when_the_filter_cannot_be_restored():
     assert out["left"] == ["광고1"] and out["filter_restored"] is False
 
 
+def test_leave_channels_keeps_rooms_already_left_when_a_later_step_fails():
+    win, world, _ = make(channels("광고1", "광고2"))
+    real, calls = win._list_menu, []
+
+    def second_leave_fails(main, y):
+        calls.append(y)
+        if len(calls) > 2:  # proving the filter, then the first leave
+            raise windows.KakaoError("chat_tab_unavailable")
+        return real(main, y)
+    win._list_menu = second_leave_fails
+    out = win.leave_channels()
+    assert out["left"] == ["광고1"] and out["stopped"] == "error:chat_tab_unavailable"
+    assert out["filter_restored"] is True
+
+
 def test_leave_channels_stops_at_a_failed_confirmation():
     win, world, _ = make(channels("광고1", "광고2"))
     world.one_button = True

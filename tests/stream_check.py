@@ -362,8 +362,9 @@ with tempfile.TemporaryDirectory() as tmp:
             os.close(write_end)
         assert (r["stopped"] if isinstance(r, dict) else r) == expect, (kind, r)
     assert Invalid.flushes >= 1, "EINVAL was confirmed by a second flush"
-    # With real buffering the failed line stays in the buffer, so the second flush retries it (small or large lines,
-    # write_through as under python -u); once the pipe works again, an EINVAL from elsewhere is not a closed stdout.
+    # With real buffering a small failed line stays in the buffer, so the second flush retries it (also with
+    # write_through, as under python -u); once the pipe works again, an EINVAL from elsewhere is not a closed stdout.
+    # A line larger than the buffer is dropped when it fails; the real pipe below covers that.
     class Pipe(io.RawIOBase):
         closed_pipe = True
 
@@ -374,7 +375,7 @@ with tempfile.TemporaryDirectory() as tmp:
             if Pipe.closed_pipe:
                 raise OSError(errno.EINVAL, "Invalid argument")
             return len(data)
-    for size, through in ((10, False), (20000, False), (10, True)):
+    for size, through in ((10, False), (10, True)):
         Pipe.closed_pipe = True
         with captured():
             sys.stdout = real = io.TextIOWrapper(io.BufferedWriter(Pipe()), write_through=through)
@@ -387,6 +388,29 @@ with tempfile.TemporaryDirectory() as tmp:
             Pipe.closed_pipe = False
             assert not cli.stdout_closed(OSError(errno.EINVAL, "elsewhere"))
             real.close()
+    # A real pipe whose reader went away (`watch --ndjson | head -1`): Windows reports EINVAL, POSIX a broken pipe.
+    # The line is larger than the buffer, so nothing is left in it for a second flush to retry.
+    for size in (10, 20000):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        with captured():
+            sys.stdout = real = io.TextIOWrapper(open(write_end, "wb", closefd=True), encoding="utf-8")
+            try:
+                print("x" * size, flush=True)
+            except OSError as e:
+                assert cli.stdout_closed(e), (size, e)
+            else:
+                raise AssertionError("a write to a pipe with no reader should fail")
+            try:
+                real.close()
+            except OSError:
+                pass  # the close flushes what is left into the same closed pipe
+    read_end, write_end = os.pipe()  # a live pipe: an EINVAL from elsewhere is not a closed stdout
+    with captured():
+        sys.stdout = real = io.TextIOWrapper(open(write_end, "wb", closefd=True), encoding="utf-8")
+        assert not cli.stdout_closed(OSError(errno.EINVAL, "elsewhere"))
+        real.close()
+    os.close(read_end)
     assert cli.stdout_closed(BrokenPipeError()) and cli.stdout_closed(OSError(errno.EPIPE, "x"))
     assert not cli.stdout_closed(OSError(errno.EACCES, "x")) and not cli.stdout_closed(OSError("no errno"))
 

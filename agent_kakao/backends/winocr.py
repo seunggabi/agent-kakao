@@ -180,7 +180,11 @@ def _png_bitmap(com, engines, data):
 def _decoded_bitmap(com, engines, path, size, sleep, clock):
     """A Bgra8 SoftwareBitmap from BitmapDecoder (JPEG, GIF, BMP, TIFF ...). The decoder's PixelWidth/PixelHeight
     come from the header; they are checked against the limits and the checked size before any pixel is decoded."""
-    shlwapi, shcore = ctypes.WinDLL("shlwapi.dll"), ctypes.WinDLL("shcore.dll")
+    try:
+        shlwapi, shcore = ctypes.WinDLL("shlwapi.dll"), ctypes.WinDLL("shcore.dll")
+    except OSError as e:
+        raise KakaoError("ocr_unavailable", "shlwapi.dll or shcore.dll is missing; Windows OCR needs Windows 10 or "
+                         "later") from e
     shlwapi.SHCreateStreamOnFileEx.restype = shcore.CreateRandomAccessStreamOverStream.restype = c_int32
     shlwapi.SHCreateStreamOnFileEx.argtypes = [ctypes.c_wchar_p, c_uint32, c_uint32, c_int32, P, POINTER(P)]
     shcore.CreateRandomAccessStreamOverStream.argtypes = [P, c_int32, POINTER(GUID), POINTER(P)]

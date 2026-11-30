@@ -195,6 +195,31 @@ def test_doctor_leaves_out_room_titles():
         assert "비밀 방" not in json.dumps(values, ensure_ascii=False)
 
 
+def test_signer_passes_the_path_through_the_environment():
+    seen = {}
+
+    def run(args, **kw):
+        seen.update(args=args, env=kw["env"])
+        return subprocess.CompletedProcess(args, 0, b"Valid|CN=Kakao Corp., O=Kakao Corp.\r\n", b"")
+    real, subprocess.run = subprocess.run, run
+    try:
+        assert cli.signer("C:\\a b\\it's.exe") == ("Valid", "CN=Kakao Corp., O=Kakao Corp.")
+    finally:
+        subprocess.run = real
+    assert seen["env"]["AGENT_KAKAO_EXE"] == "C:\\a b\\it's.exe" and "it's" not in " ".join(seen["args"]), \
+        "the path is never part of the script text"
+
+
+def test_signer_reads_a_real_signature_on_windows():
+    if sys.platform != "win32":
+        return
+    import os
+    notepad = os.path.join(os.environ["SystemRoot"], "System32", "notepad.exe")
+    status, subject = cli.signer(notepad)
+    assert status == "Valid" and "Microsoft" in subject, (status, subject)
+    assert cli.signer(os.path.join(os.environ["SystemRoot"], "no such file.exe"))[0] != "Valid"
+
+
 def test_doctor_reports_korean_ocr():
     with room({}) as c:
         def checks(probe):
