@@ -159,8 +159,13 @@ def _cfstr(text):
 
 
 def _cf(value):
-    """A new CF object for a Python value (caller releases): str, bool, int, float, list/tuple, dict."""
+    """A new CF object for a Python value (caller releases): str, bool, int, float, list/tuple, dict, Element (the
+    same AXUIElement, retained once more, e.g. inside a list for AXSelectedChildren)."""
     L = _lib()
+    if isinstance(value, Element):
+        if not value._ref:
+            raise ValueError("a closed Element has no AXUIElement")
+        return L.CF.CFRetain(value._ref)
     if isinstance(value, bool):
         return L.CF.CFRetain(L.true if value else L.false)
     if isinstance(value, str):
@@ -474,7 +479,7 @@ class Element:
         _check(self._call(_lib().AS.AXUIElementPerformAction, action), action)
 
     def set(self, name, value):
-        if not isinstance(value, (str, bool, int, float)):
+        if not isinstance(value, (str, bool, int, float, list)):
             raise TypeError(f"cannot set {name} to {type(value).__name__}")
         ref = _cf(value)
         try:

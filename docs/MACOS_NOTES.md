@@ -112,12 +112,20 @@ Read with the Accessibility API, no clicks. Names below are what AX reports (`AX
   "Chat list row menu, and opening a room".
 - Most main-window buttons (`friends`, `chatrooms`, `more`, `알림`, `설정`, `채팅방 추가`, `검색`) expose **no** AX
   actions. They are custom views that only take mouse clicks. Use the `창` menu items instead where one exists.
-- A second scroll area holds an `AXList`. It is probably the filter chips; unconfirmed.
+- A second scroll area holds an `AXList` titled `채팅방 폴더`: the folder bar (confirmed live on 26.10.0). Its one child
+  is an `AXList` (subrole `AXSectionList`) with one `AXGroup` per folder, whose static text reads `전체 폴더`,
+  `안읽음 폴더`, `<name> 폴더`, and per kakaotalk-ax `<name> 폴더, 새로운 메시지 N개` when the folder has unread
+  messages. A last group holds the `채팅방 폴더 관리` button. The groups expose no actions (`AXUIElementCopyActionNames`
+  fails), but the outer list's `AXSelectedChildren` is settable: setting it to `[group]` switches the folder at once,
+  and the chat-list table reloads in place (same table element). Setting it back restores the previous folder.
+  Selecting the `ChatGPT` folder leaves `AXSelectedChildren` empty: it is not a plain room folder. `backends/maclists.py`
+  waits for the selection and a visible reload (row count and first titles), reads, and always switches back.
+- Live, the 전체 row of your own chat read `<name>`, `어제` with no `나와의 채팅, ` prefix on one account; a row's labels
+  may also include `N명` (member count) and `안읽음 N`.
 - `AXShowMenu` on a cell returns at once when it is called from another process's AX client in the background. One
   early try, with KakaoTalk in front, did not return within 5 s and the app answered nothing for a few seconds:
   a menu that is being tracked on screen blocks. Keep a messaging timeout on every call.
-- On screen the list has filter chips (`전체`, `안읽음 N`, the person's own folders, an add button). Their AX roles
-  are not confirmed yet.
+- On screen the list has folder chips (`전체`, `안읽음 N`, the person's own folders, an add button): the folder bar above.
 
 ### Chat window
 
@@ -126,6 +134,13 @@ Everything below works while KakaoTalk is in the background or on another Space,
 - The window title is the room title. Its close button is the standard `AXCloseButton` (press).
 - Header: buttons described `프로필`, `검색`, `보이스톡`, `페이스톡`, `메뉴` (none has an AX action), a static text with the
   title, and a button whose description is the member count.
+- **Member list** (from kakaotalk-ax; not yet seen live here, no group window was open): in group rooms that button
+  is titled `대화상대 N명` with description `N`. `AXPress` opens an `AXPopover` under the button holding a search field
+  and one table: a row per member, its cell's first static text the name, images described `badge me` (you),
+  `badge openchat king` (방장, 팀장) or `badge openchat staff` (부방장), then an empty spacer row. `AXCancel` on the
+  popover closes it. The press is ignored for about 0.5 s after the list closed, and the button toggles, so look for
+  the popover before each re-press. 1:1 rooms and your own chat have no such button. Reading skips popovers, so an
+  open list never passes for the message table.
 - Messages: `AXScrollArea` → `AXTable` → `AXRow` → `AXCell`. A cell is one of:
   - **date line**: one button whose description is `2026년 6월 19일 금요일`, the format `parse()` already reads
   - **gap**: one button described `지난 대화 보기` with a press action. It marks history that is not loaded

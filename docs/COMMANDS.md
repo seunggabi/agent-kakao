@@ -9,7 +9,9 @@ Every command prints one JSON envelope. **MCP** shows the tool name when the com
 | Command | MCP | What it does |
 |---|---|---|
 | `status` | `kakao_status` | platform, config path, send switch, open chat windows |
-| `rooms` | `kakao_rooms` | allowlisted rooms and whether their windows are open |
+| `rooms` | `kakao_rooms` | allowlisted rooms and whether their windows are open; --folder: a chat-list folder's rooms (macOS) |
+| `folders` | `kakao_folders` | chat-list folders with unread counts and which one shows (macOS; changes nothing) |
+| `members` | `kakao_members` | a group room's members: name, isSelf, role (owner/staff), from its 대화상대 list (macOS) |
 | `read` | `kakao_read` | read a room and save new messages to its log |
 | `history` | `kakao_history` | scroll up to load the whole history into the log |
 | `full` | `kakao_full` | full text of the room's last message when KakaoTalk cut it at ~500 characters (전체보기) |
@@ -36,8 +38,24 @@ agent-kakao status
 ### rooms
 
 ```text
-agent-kakao rooms
+agent-kakao rooms [--folder FOLDER]
 ```
+
+- `--folder`: a chat-list folder by name, e.g. 안읽음 (see folders); macOS only
+
+### folders
+
+```text
+agent-kakao folders
+```
+
+### members
+
+```text
+agent-kakao members <alias>
+```
+
+- `alias`: room alias from the allowlist, or an exact chat title when read_any is on
 
 ### read
 
@@ -87,10 +105,11 @@ agent-kakao missed [--room ROOM] [--peek] [--all]
 ### unread
 
 ```text
-agent-kakao unread [-n N]
+agent-kakao unread [-n N] [--folder FOLDER]
 ```
 
 - `-n`: how many rows to check (default 8, at most 15)
+- `--folder`: a chat-list folder by name, e.g. 안읽음 (see folders); macOS only
 
 ### search
 

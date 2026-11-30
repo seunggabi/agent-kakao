@@ -36,6 +36,7 @@ agent-kakao read family -n 20
 |---|---|
 | 읽기 | `read`, `history`(과거 대화 전체), `full`(약 500자에서 잘린 메시지), `recent`(여러 방 한 번에) |
 | 따라잡기 | `missed`(내 마지막 메시지 이후), `unread`(안 읽은 방, 열지 않고), `digest`(방별 개요), `todos`(약속과 마감, `--ics`로 캘린더 파일) |
+| 방 목록과 대화상대(macOS) | `folders`(채팅방 폴더와 안 읽은 수), `rooms --folder 안읽음`(그 폴더의 방, 열지 않고), `members`(단체방 대화상대와 방장·부방장) |
 | 검색과 로그 | `search`(`--rank`로 BM25), `stats`, `export`(Markdown, JSONL), `style`(그 방에서 내 말투) |
 | 보내기 | `send`(`--dry-run`, `--op-id`), `send-file`, `ask`, `wait`, `edit`, `unsend`, `schedule`, 잠금 중 대기열 |
 | 자동화 | `watch`(키워드, hook 명령), `autoreply`(규칙에 맞으면 hook이 답을 씀, 기본 승인) |
@@ -247,6 +248,16 @@ agent-kakao missed --room family --peek
 
 ```powershell
 agent-kakao unread
+```
+
+맥에서는 채팅방 폴더도 읽습니다. `folders`는 폴더 이름과 폴더별 안 읽은 메시지 수, 지금 보이는 폴더를 알려주고 아무것도 바꾸지 않습니다. `rooms --folder 안읽음`(또는 `unread --folder 안읽음`)은 마우스 없이 그 폴더로 바꿔 방 목록을 읽은 뒤 원래 폴더와 스크롤 위치로 되돌립니다(`folderChanged`, `folderRestored`). 방마다 `unread`, `muted`, `pinned`, `memberCount`가 붙고, 읽을 수 없는 값은 `null`입니다. 방은 열지 않으니 읽음 처리되지 않습니다. ChatGPT 폴더는 일반 폴더가 아니라서 고를 수 없습니다(`folder_select_not_observed`).
+
+`members <별칭>`은 단체방의 `대화상대 N명` 목록을 열어 이름, 나인지(`isSelf`), 역할(`owner`=방장·팀장, `staff`=부방장, `null`)을 읽고 다시 닫습니다. `memberCount`와 `complete`로 다 읽었는지 확인합니다. 1:1방과 나와의 채팅은 `member_list_unavailable`입니다. 윈도우에서는 아직 지원하지 않습니다(`member_list_unsupported`, `folder_unsupported`).
+
+```bash
+agent-kakao folders
+agent-kakao rooms --folder 안읽음
+agent-kakao members team
 ```
 
 `digest`는 방마다 메시지 수, 많이 쓴 사람, 링크, `keywords` 적중, 광고방 여부를 모아 줍니다. 요약은 에이전트가 이것을 보고 합니다.
