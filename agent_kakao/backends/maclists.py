@@ -13,14 +13,16 @@ import re
 
 from ..errors import KakaoError
 from .ax import AXFailure
-from .macos import MAX_DEPTH, OWN_CHAT_PREFIX, SKIP_ROLES, _get, _kids, _quiet, _scan, _str, _walk
+from .macos import MAX_DEPTH, OWN_CHAT_PREFIX, SKIP_ROLES, _get, _kids, _quiet, _scan, _str, _walk, channel_row
 
 MEMBER_TITLE_RE = re.compile(r"대화상대 (\d+)명")
 BADGE_SELF, BADGE_OWNER, BADGE_STAFF = "badge me", "badge openchat king", "badge openchat staff"
 MEMBER_LIMIT, MEMBER_BUDGET_S = 3000, 60.0
 PRESS_WAITS_S = (0.7, 0.7, 1.5)  # KakaoTalk ignores a press for about 0.5 s after the list closed
-LATE_LOOK_S = 0.5  # one more look after giving up, for a list that opens later still
-CLOSE_WAIT_S = 1.0
+# After giving up, keep looking this long (every LATE_LOOK_S) and close any list that turns up: a slow press can
+# open it well after the last wait, and on a room whose window was already open nothing else would close it.
+LATE_LOOK_S, LATE_WATCH_S = 0.25, 3.0
+CLOSE_WAIT_S, CLOSE_RETRY_S = 1.0, 0.5
 FOLDER_BAR, FOLDER_SUFFIX, FOLDER_UNREAD = "채팅방 폴더", " 폴더", ", 새로운 메시지 "
 SWITCH_WAIT_S, RESTORE_WAIT_S, SETTLE_S, SIGNATURE_ROWS = 2.0, 3.0, 0.1, 8
 ROOM_ROWS_MAX = 300
@@ -151,12 +153,16 @@ def _open_popover(mac, button):
             found = _popover(button)
             if found is not None:
                 return found
-    for pause in (0, LATE_LOOK_S):  # a press that opened it just now, or a moment later, is closed again
-        mac.sleep(pause)
+    # A press that opened it just now, or later still, is closed again. Every list seen is cancelled (never a press:
+    # the button toggles), and the look goes on to the end in case a later press opens another.
+    deadline = mac.clock() + LATE_WATCH_S
+    while True:
         late = _quiet(_popover, button)
         if late is not None:
             _quiet(late.perform, "AXCancel")
+        if mac.clock() >= deadline:
             break
+        mac.sleep(LATE_LOOK_S)
     raise KakaoError("member_list_not_observed", "the member list did not open; nothing else was done")
 
 
@@ -200,13 +206,18 @@ def members(mac, window, limit=MEMBER_LIMIT):
         if already is None:
             _quiet(popover.perform, "AXCancel")
             deadline = mac.clock() + CLOSE_WAIT_S
+            retry = mac.clock() + CLOSE_RETRY_S
             while True:
                 try:
-                    closed = _popover(button) is None
+                    still = _popover(button)
                 except AXFailure:
-                    closed = False
+                    still = popover
+                closed = still is None
                 if closed or mac.clock() >= deadline:
                     break
+                if mac.clock() >= retry:  # a cancel the list missed is sent again, to the list showing now
+                    _quiet(still.perform, "AXCancel")
+                    retry = mac.clock() + CLOSE_RETRY_S
                 mac.sleep(0.05)
     return members_result(count, items, stop, skipped, table_rows, already is not None, closed)
 
@@ -275,15 +286,24 @@ def signature(table):
 
 
 def read_rooms(table, limit, unread_only=False):
-    """Rows of the chat list as room entries, at most limit; rows not built yet are counted in other_rows."""
-    rooms, other = [], 0
+    """Rows of the chat list as room entries, at most limit; rows not built yet are counted in other_rows. A row
+    channel_row() calls a channel is counted in channels, not listed (it cannot tell yet: channelsDetected)."""
+    rooms, other, channels, detected = [], 0, 0, False
     for row in _rows(table):
-        entry = room_entry(_texts(row))
+        texts = _texts(row)
+        entry = room_entry(texts)
         if entry is None:
             other += 1
-        elif not unread_only or entry["unread"] != 0:
-            rooms.append(entry)
-    return {"rooms": rooms[:limit], "other_rows": other, "more": len(rooms) > limit}
+            continue
+        if not unread_only or entry["unread"] != 0:
+            kind = channel_row(texts)
+            detected = detected or kind is not None
+            if kind is True:
+                channels += 1
+            else:
+                rooms.append(entry)
+    return {"rooms": rooms[:limit], "other_rows": other, "more": len(rooms) > limit, "channels": channels,
+            "channelsDetected": detected}
 
 
 def _scroll_bar(table):

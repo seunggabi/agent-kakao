@@ -234,11 +234,13 @@ assert len(room.button.done) == 3, "three presses, then it gives up"
 # A list that opens only after the last wait is closed again before giving up, so nothing is left open.
 late_room = GroupRoom(members=PEOPLE, never_open=True)
 real_popover = L._popover
+late_opened = []
 
 
 def slow_popover(button):
     # The third press is slow: its list turns up only at the last look, after the code stopped waiting.
-    if len(button.done) == 3 and not button.kids and sys._getframe(1).f_code.co_name == "_quiet":
+    if len(button.done) == 3 and not late_opened and sys._getframe(1).f_code.co_name == "_quiet":
+        late_opened.append(1)
         late_room.open()
     return real_popover(button)
 
@@ -251,28 +253,47 @@ try:
 finally:
     L._popover = real_popover
 assert room.cancelled == 1 and not room.button.kids, "the late list was cancelled"
-# Later still: it turns up only after the error was decided. One more look a moment later closes it; then it stops.
-later_room = GroupRoom(members=PEOPLE, never_open=True)
-late_looks = []
+# Later still: it turns up only after the error was decided. The looks go on for LATE_WATCH_S (fake clock), every
+# LATE_LOOK_S, and close a list that turns up at any of them (#34: before, only two looks over 0.5 s); then it stops.
+LOOKS = int(L.LATE_WATCH_S / L.LATE_LOOK_S) + 1
+for opens_at in (2, LOOKS - 1, LOOKS):
+    later_room = GroupRoom(members=PEOPLE, never_open=True)
+    late_looks = []
+
+    def later_popover(button):
+        if len(button.done) == 3 and sys._getframe(1).f_code.co_name == "_quiet":
+            late_looks.append(1)
+            if len(late_looks) == opens_at and not button.kids:
+                later_room.open()
+        return real_popover(button)
+
+    room = later_room
+    L._popover = later_popover
+    try:
+        w = backend(App(room).el, Clock())
+        assert code(lambda: w.member_list(w.chat_windows()["모임"][0])) == "member_list_not_observed"
+    finally:
+        L._popover = real_popover
+    assert room.cancelled == 1 and not room.button.kids, ("the later list was cancelled too", opens_at)
+    assert len(late_looks) == LOOKS and room.button.done == ["AXPress"] * 3, "bounded looks after giving up, no presses"
+
+# A list that ignores the first cancel after a read is cancelled again, so it does not stay open.
+room = GroupRoom(members=PEOPLE)
+first_close = room._close
+missed = []
 
 
-def later_popover(button):
-    if len(button.done) == 3 and sys._getframe(1).f_code.co_name == "_quiet":
-        late_looks.append(1)
-        if len(late_looks) == 2 and not button.kids:
-            later_room.open()
-    return real_popover(button)
+def deaf_once(pop):
+    if not missed:
+        missed.append(1)
+        return
+    first_close(pop)
 
 
-room = later_room
-L._popover = later_popover
-try:
-    w = backend(App(room).el, Clock())
-    assert code(lambda: w.member_list(w.chat_windows()["모임"][0])) == "member_list_not_observed"
-finally:
-    L._popover = real_popover
-assert room.cancelled == 1 and not room.button.kids, "the later list was cancelled too"
-assert len(late_looks) == 2 and room.button.done == ["AXPress"] * 3, "two looks after giving up, no more presses"
+room._close = deaf_once
+w = backend(App(room).el, Clock())
+got = w.member_list(w.chat_windows()["모임"][0])
+assert got["listClosed"] is True and not room.button.kids and missed and room.cancelled == 1, got
 
 # Fewer rows than the count, or a row without a name: incomplete, and said so.
 room = GroupRoom(members=PEOPLE[:2], count=5)
@@ -379,6 +400,16 @@ own = got["rooms"][0]
 assert (own["title"], own["kind"], own["unread"], own["time"]) == ("나", "self", 0, "어제"), own
 assert [r["title"] for r in w.folder_rooms("전체", 50, unread_only=True)["rooms"]] == ["모임"]
 assert w.folder_rooms("전체", 1)["more"] is True
+# Channel rooms (#34): none can be told apart yet, so nothing is hidden and channelsDetected says so; a row the hook
+# calls a channel is counted in channels and left out, before the limit.
+assert (got["channels"], got["channelsDetected"]) == (0, False)
+L.channel_row = lambda texts: texts[0] == "모임"
+try:
+    hidden = w.folder_rooms("전체", 50)
+finally:
+    L.channel_row = mac.channel_row
+assert "모임" not in [r["title"] for r in hidden["rooms"]] and hidden["channels"] == 1 and hidden["channelsDetected"]
+assert len(hidden["rooms"]) == len(got["rooms"]) - 1
 
 ui = Lists(FOLDERS)
 w = backend(ui.el, Clock())

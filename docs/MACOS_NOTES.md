@@ -45,7 +45,8 @@ The app is sandboxed (`com.apple.security.app-sandbox`), with a container at
 - `files.downloads.read-write`: the app can write to `~/Downloads` without asking. The sandboxed app's own Downloads
   folder links to `~/Downloads` (26.10.0), so `files` and `ocr` use `~/Downloads` when `download_dir` is not set.
   This was inferred from that link, not from watching a save. Because the folder also holds other apps' downloads,
-  only its top level is read; a folder set in `download_dir` keeps its subfolders.
+  only its top level is read; a folder set in `download_dir` keeps its subfolders; with the opt-in `download_top_only`, a
+  broad one (home, Downloads, Documents or above) is read at its top level only.
 - `files.user-selected.read-write` and `files.bookmarks.app-scope`: any other save folder goes through a picker.
 - `application-groups`: a shared group container exists. Do not read it or the app container. They hold the local
   database, which is out of scope (see [Responsible use](../README.en.md#responsible-use)).

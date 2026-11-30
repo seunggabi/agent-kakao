@@ -104,18 +104,48 @@ def default_download_dir(platform=None):
     return documents_dir() / "카카오톡 받은 파일"
 
 
+def broad_folder(folder):
+    """Whether folder is one that holds far more than KakaoTalk's files: the home folder or any folder above it (a
+    drive or filesystem root, /Users), or Downloads or Documents themselves. A folder inside them is not broad."""
+    def key(p):
+        try:
+            p = p.expanduser().resolve()
+        except (OSError, RuntimeError):
+            p = p.expanduser().absolute()
+        return os.path.normcase(str(p))
+    def same(a, b):  # also on a case-insensitive disk, where ~/downloads is ~/Downloads
+        if key(a) == key(b):
+            return True
+        try:
+            return os.path.samefile(a.expanduser(), b)
+        except (OSError, ValueError):
+            return False
+    home = pathlib.Path.home()
+    here = pathlib.Path(key(folder))
+    return here == here.parent or any(same(folder, p) for p in (
+        home / "Downloads", home / "Documents", documents_dir(), home, *home.parents))
+
+
 def download_folder(cfg, platform=None):
-    """(folder, top_only): the download folder, and whether only its top level counts. Only the macOS default is
-    top level only, since it is all of ~/Downloads; Windows' 카카오톡 받은 파일 and a folder set in download_dir keep
-    their subfolders."""
+    """(folder, top_only): the download folder, and whether only its top level counts. The macOS default is top level
+    only, since it is all of ~/Downloads. Windows' 카카오톡 받은 파일 and a folder set in download_dir keep their
+    subfolders, unless download_top_only is true (opt-in) and download_dir is a broad folder (home, Downloads,
+    Documents or a folder above home): that one is then read at its top level only."""
     if cfg.get("download_dir"):
-        return pathlib.Path(cfg["download_dir"]), False
+        folder = pathlib.Path(cfg["download_dir"])
+        return folder, cfg.get("download_top_only") is True and broad_folder(folder)
     return default_download_dir(platform), (platform or sys.platform) == "darwin"
 
 
 def kind_of(path):
     ext = path.suffix.lower()
     return next((k for k, exts in KINDS.items() if ext in exts), "other")
+
+
+RETRY_SKIP_MAX = 7  # watch: a room that keeps failing is tried at least every 8th poll
+# unread and rooms --folder, by whether the backend can tell channel rooms apart (channelsDetected).
+CHANNELS_NOTE = {True: "channel rooms are counted, not named",
+                 False: "channel rooms cannot be told apart here yet and are listed like any room"}
 
 
 class Bridge:
@@ -347,7 +377,7 @@ class Bridge:
             self.win.close_window(hwnd)
         trimmed = len(stored) < len(current)
         # end_of_list (no 지난 대화 보기 row left) is not proven to be the room's first message: never complete.
-        return {"messages": len(current), "senders": sorted({m["sender"] for m in current}),
+        return {"untrusted": True, "messages": len(current), "senders": sorted({m["sender"] for m in current}),
                 "first": current[0]["date"] if current else None, "log": str(self._log(alias)),
                 "coverage": coverage(stored, trimmed, False, "limit" if trimmed else reason, skipped=meta["skipped"],
                                      merged_with_log=merged, older_hidden=meta["older_hidden"])}
@@ -636,7 +666,7 @@ class Bridge:
         With read_any, every open chat window counts too."""
         cfg = self.config()
         if aliases:
-            return list(aliases)
+            return list(dict.fromkeys(aliases))  # a,a reads it once
         open_titles = set(self.win.chat_windows())
         rooms = cfg.get("rooms", {})
         chosen = [a for a, r in rooms.items() if not open_only or r["title"] in open_titles]
@@ -787,7 +817,7 @@ class Bridge:
 
     def stats(self, alias=None):
         from . import logs
-        return {"rooms": {name: logs.stats(messages, when) for name, messages in self._logs(alias)}}
+        return {"untrusted": True, "rooms": {name: logs.stats(messages, when) for name, messages in self._logs(alias)}}
 
     def style(self, alias):
         """How I write in a room, from my own messages in its saved log. No KakaoTalk access."""
@@ -871,10 +901,17 @@ class Bridge:
         def cursor_path(alias):
             return folder / (encoded(alias) + ".json")
 
+        def owner(alias):
+            return [cursor or "default", alias]
+
         def load(alias):
             path = cursor_path(alias)
-            return stream.load_cursor(path if path.exists() else legacy_path(alias))  # else a cursor from v1.1.0
-        seen, events, errors = {}, [], {}
+            if path.exists():
+                return stream.load_cursor(path)
+            # Else a cursor from v1.1.0. Its name may also be another alias's (or --cursor's) own file now (a/b falls
+            # back to a_b.json): one that names its owner belongs to that one and is not taken.
+            return stream.load_cursor(legacy_path(alias), owner(alias))
+        seen, events, errors, failing = {}, [], {}, {}
 
         def emit(event):
             events.append(event)
@@ -891,7 +928,7 @@ class Bridge:
                 return
 
             def save():
-                stream.save_cursor(cursor_path(alias), current)
+                stream.save_cursor(cursor_path(alias), current, owner(alias))
             if checkpoint:
                 checkpoint(alias, save)
                 return
@@ -905,8 +942,15 @@ class Bridge:
                 with self.lock():  # per poll, so a long watch does not block sends
                     self.sync(alias)
             except KakaoError as e:
-                report(alias, e.code)
+                last = failing.get(alias)
+                if not last or last["code"] != e.code:  # a room that keeps failing the same way is reported once
+                    report(alias, e.code)
+                streak = last["streak"] + 1 if last else 1
+                # Tried again on the next poll, then after 1, 3, 7 polls skipped (at most RETRY_SKIP_MAX).
+                failing[alias] = {"code": e.code, "streak": streak, "skip": min(2 ** (streak - 1) - 1, RETRY_SKIP_MAX)}
                 return
+            if failing.pop(alias, None):  # read again: no longer an error, and its next failure is reported again
+                errors.pop(alias, None)
             current = list(self.current)
             before = seen[alias] if alias in seen else load(alias) if since_last else None
             seen[alias] = current
@@ -932,7 +976,11 @@ class Bridge:
         deadline = self.now() + duration if duration else None
         while deadline is None or self.now() < deadline:
             self.sleep(interval)
-            for alias in list(seen):
+            for alias in rooms:  # a room that could not be read is tried again (unless it is off the allowlist)
+                fail = failing.get(alias)
+                if fail and (fail["code"] == "room_not_allowed" or fail["skip"]):
+                    fail["skip"] -= bool(fail["skip"])
+                    continue
                 poll(alias)
         return {"untrusted": True, "rooms": list(seen), "events": events, "errors": errors}
 
@@ -1003,7 +1051,8 @@ class Bridge:
         cfg = self.config()
         inside = path.is_relative_to(self.data.resolve())
         if cfg.get("files", True):
-            # Symlinks are resolved first; the macOS default (all of ~/Downloads) counts its top level only.
+            # Symlinks are resolved first; the macOS default (all of ~/Downloads) counts its top level only, and so does
+            # a broad download_dir with download_top_only.
             folder, top_only = download_folder(cfg)
             base = folder.resolve()
             inside = inside or (path.parent == base if top_only else path.is_relative_to(base))
@@ -1129,6 +1178,10 @@ class Bridge:
             state["queue"] = [q for q in before if q["id"] != item_id]
             if len(state["queue"]) == len(before):
                 raise KakaoError("not_found", item_id)
+            for q in before:  # a cancelled --op-id send is settled, so send-result stops saying "queued"
+                op = state.get("ops", {}).get(q.get("op_id")) if q["id"] == item_id else None
+                if op and op.get("result", {}).get("sent") == "queued":
+                    op["result"] = {"sent": False, "cancelled": True}
             self._save_state(state)
         return {"cancelled": item_id}
 
@@ -1303,7 +1356,8 @@ class Bridge:
         any_title = bool(self.config().get("read_any") or self.config().get("send_any"))
         for r in out["rooms"]:
             r["readable"] = any_title or r["title"] in allowed
-        return {**out, "note": "nothing was opened or marked read; channel rooms are counted, not named"}
+        channels = CHANNELS_NOTE[out.get("channelsDetected", True)]  # Windows tells them apart
+        return {"untrusted": True, **out, "note": f"nothing was opened or marked read; {channels}"}
 
     def _mark_rooms(self, rooms):
         """Add each chat-list row's allowlist alias (or None) and whether read/missed may open it."""
@@ -1322,8 +1376,8 @@ class Bridge:
             raise KakaoError("invalid_args", "folder is empty")
         out = self.win.folder_rooms(folder.strip(), max(1, min(limit, 300)), unread_only)
         self._mark_rooms(out["rooms"])
-        return {"untrusted": True, **out, "note": "nothing was opened or marked read; on macOS channel rooms cannot "
-                "be told apart and are listed like any room, as in unread"}
+        channels = CHANNELS_NOTE[out.get("channelsDetected", False)]
+        return {"untrusted": True, **out, "note": f"nothing was opened or marked read; {channels}"}
 
     def folders(self):
         """KakaoTalk's chat-list folders, their unread counts and which one is showing. Switches no folder."""
@@ -1499,13 +1553,14 @@ class Bridge:
         folder, top_only = download_folder(cfg)
         if not folder.is_dir():
             raise KakaoError("download_dir_missing", f"{folder} does not exist; set download_dir in config.json")
-        # Nothing a symlink leads out of the folder; the macOS default (all of Downloads) is read at its top level.
+        # Nothing a symlink leads out of the folder; the macOS default (all of Downloads), and a broad download_dir with
+        # download_top_only, are read at their top level.
         base = folder.resolve()
         found = [f for f in (folder.iterdir() if top_only else folder.rglob("*")) if f.is_file()
                  and (f.resolve().parent == base if top_only else f.resolve().is_relative_to(base))
                  and (kind is None or kind_of(f) == kind)]
         found.sort(key=lambda f: f.stat().st_mtime, reverse=True)
-        return {"untrusted": True, "folder": str(folder), "total": len(found), "files": [
+        return {"untrusted": True, "folder": str(folder), "subfolders": not top_only, "total": len(found), "files": [
             {"path": str(f), "name": f.name, "kind": kind_of(f), "bytes": f.stat().st_size,
              "saved": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(f.stat().st_mtime))}
             for f in found[:limit]]}

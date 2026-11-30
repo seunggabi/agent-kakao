@@ -37,23 +37,30 @@ def event_json(event):
     return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
 
 
-def load_cursor(path):
+def load_cursor(path, owner=None):
     """The messages a room's cursor ends on, or None when there is none (or it is broken): watch then starts from
-    what is there. One file per cursor and room, so watches on other rooms never overwrite it."""
+    what is there. One file per cursor and room, so watches on other rooms never overwrite it. With owner, a file
+    that names another owner is not this room's cursor (None); a file that names none (v1.1.0) still counts."""
     try:
         data = json.loads(path.read_text("utf-8"))
     except (OSError, ValueError):
         return None
-    messages = data.get("messages") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or owner is not None and data.get("owner", owner) != owner:
+        return None
+    messages = data.get("messages")
     return messages if isinstance(messages, list) else None
 
 
-def save_cursor(path, messages):
-    """Swap the file in whole, so a crash never leaves half a cursor."""
+def save_cursor(path, messages, owner=None):
+    """Swap the file in whole, so a crash never leaves half a cursor. owner ([cursor name, room alias]) is stored
+    with it, so a v1.1.0-style fallback lookup by a name that sanitises alike never takes it for its own."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    data = {"messages": messages[-CURSOR_TAIL:]}
+    if owner is not None:
+        data["owner"] = owner
     try:
-        tmp.write_text(json.dumps({"messages": messages[-CURSOR_TAIL:]}, ensure_ascii=False), "utf-8")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
         for attempt in range(5):
             try:
                 os.replace(tmp, path)
@@ -104,8 +111,13 @@ class Webhook:
 
     Bounded: at most `pending` items wait (newer events are dropped and logged), each event is tried 1 + retries
     times with a doubling backoff, and 5xx, 408, 429 and network errors are retried; other answers are final.
-    A room's cursor moves (checkpoint) only when every event before it went out; after a drop or a failure it stays
-    put for the rest of the run, so the next --since-last run sends those again (at least once, never lost).
+    A room's cursor moves (checkpoint) only when every event before it went out. An event that failed for a reason
+    worth retrying (5xx, 408, 429, network) is kept (at most `pending` per room) and tried once more at the room's
+    next checkpoint, oldest first, with the same X-Agent-Kakao-Delivery id, so a room whose receiver was down for a
+    moment does not keep its cursor frozen for the rest of the run, and other rooms' cursors never wait for it. Such
+    a retry can arrive after later events of the same room: order by date/time, and drop repeats by delivery id. After a final answer (another 4xx), a drop
+    (queue full), or more failed events than that, the room's cursor stays put for the rest of the run, so the next
+    --since-last run sends those again (at least once, never lost).
     """
 
     def __init__(self, url, secret=None, timeout=5, retries=3, backoff=0.5, pending=100, log=None, sleep=time.sleep):
@@ -118,7 +130,9 @@ class Webhook:
         self.opener = urllib.request.build_opener(*handlers)
         self.queue = queue.Queue(pending)
         self.delivered = self.failed = self.dropped = 0
-        self.stuck = set()  # rooms whose cursor must not move any more in this run
+        self.pending = pending
+        self.stuck = set()  # rooms whose cursor must not move any more in this run (a drop or a final answer)
+        self.held = {}  # room -> bodies whose delivery failed, oldest first, tried again at its next checkpoint
         self.thread = threading.Thread(target=self._run, name="agent-kakao-webhook", daemon=True)
         self.thread.start()
 
@@ -156,10 +170,16 @@ class Webhook:
             kind, room, payload = item
             try:
                 if kind == "checkpoint":
-                    if room not in self.stuck:
+                    if room not in self.stuck and self._catch_up(room):
                         payload()
-                elif not self._deliver(payload):
-                    self.stuck.add(room)
+                else:
+                    delivery = str(uuid.uuid4())
+                    ok = self._deliver(payload, delivery)
+                    if not ok and room not in self.stuck:
+                        if ok is None:  # a final answer: not tried again in this run
+                            self.stuck.add(room)
+                        else:
+                            self._hold(room, (delivery, payload))
             except Exception as e:  # noqa: BLE001 - the worker never dies; the cursor just stays put
                 self.stuck.add(room)
                 if kind == "event":
@@ -167,14 +187,41 @@ class Webhook:
                 self.log({"type": "webhook_error" if kind == "event" else "cursor_write_failed", "room": room,
                           "error": f"{type(e).__name__}: {e}"})
 
-    def _deliver(self, body):
-        delivery, timestamp = str(uuid.uuid4()), str(int(time.time()))
+    def _hold(self, room, item):
+        waiting = self.held.setdefault(room, [])
+        if len(waiting) >= self.pending:  # too many failed: its cursor stays put for this run, as after a drop
+            self.held.pop(room)
+            self.stuck.add(room)
+            self.log({"type": "cursor_held", "room": room, "reason": "too many failed deliveries"})
+            return
+        waiting.append(item)  # (delivery id, body): a later try keeps the id, so a receiver can drop a repeat
+
+    def _catch_up(self, room):
+        """Deliver this room's failed events again, oldest first, one try each; True once none is left."""
+        waiting = self.held.get(room, [])
+        while waiting:
+            delivery, body = waiting[0]
+            ok = self._deliver(body, delivery, tries=1, quiet=True)
+            if ok is None:
+                self.held.pop(room, None)
+                self.stuck.add(room)
+            if not ok:
+                return False
+            self.failed -= 1  # it went out after all
+            waiting.pop(0)
+        self.held.pop(room, None)
+        return True
+
+    def _deliver(self, body, delivery=None, tries=None, quiet=False):
+        """True once delivered; False after failures worth retrying later, None after a final answer (a 4xx other
+        than 408 and 429). quiet leaves a failure uncounted and unlogged (it was counted the first time)."""
+        delivery, timestamp = delivery or str(uuid.uuid4()), str(int(time.time()))
         headers = {"Content-Type": "application/json; charset=utf-8", "User-Agent": f"agent-kakao/{__version__}",
                    "X-Agent-Kakao-Delivery": delivery, "X-Agent-Kakao-Timestamp": timestamp}
         if self.secret:
             headers["X-Agent-Kakao-Signature"] = "sha256=" + sign(self.secret, timestamp, body)
-        error = ""
-        for attempt in range(self.retries + 1):
+        error, final = "", False
+        for attempt in range(self.retries + 1 if tries is None else tries):
             if attempt:
                 self.sleep(self.backoff * 2 ** (attempt - 1))
             request = urllib.request.Request(self.url, data=body, headers=headers, method="POST")
@@ -186,9 +233,11 @@ class Webhook:
             except urllib.error.HTTPError as e:
                 error = f"HTTP {e.code}"
                 if e.code < 500 and e.code not in (408, 429):
+                    final = True
                     break
             except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
                 error = f"{type(e).__name__}: {getattr(e, 'reason', e)}"
-        self.failed += 1
-        self.log({"type": "webhook_error", "delivery": delivery, "error": error})
-        return False
+        if not quiet:
+            self.failed += 1
+            self.log({"type": "webhook_error", "delivery": delivery, "error": error})
+        return None if final else False

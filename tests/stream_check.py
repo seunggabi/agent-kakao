@@ -152,6 +152,47 @@ hook.checkpoint("a", lambda: 1 / 0)
 hook.send(line, "b")
 assert hook.close()["delivered"] == 1 and logged[0]["type"] == "cursor_write_failed"
 
+# A room whose delivery failed is not frozen for the run (#34): its next checkpoint tries the failed events again
+# (oldest first, one try each) and moves its cursor once they went out; other rooms' cursors never wait for it.
+def flat(room, text):
+    return stream.event_json({"room": room, "message": {"sender": "갑", "text": text}})
+
+
+Receiver.script, Receiver.got, naps[:], logged[:] = [500], [], [], []
+saved = []
+hook = stream.Webhook(URL, retries=0, sleep=naps.append, log=logged.append)
+hook.send(flat("a", "a1"), "a")  # 500: fails, waits
+hook.send(flat("a", "a2"), "a")
+hook.send(flat("b", "b1"), "b")
+hook.checkpoint("b", lambda: saved.append("b"))
+hook.checkpoint("a", lambda: saved.append("a"))
+summary = hook.close()
+assert [json.loads(body)["text"] for _, body in Receiver.got] == ["a1", "a2", "b1", "a1"], Receiver.got
+ids = [headers["X-Agent-Kakao-Delivery"] for headers, _ in Receiver.got]
+assert ids[3] == ids[0] and len(set(ids)) == 3, "the retry of a1 keeps a1's delivery id"
+assert saved == ["b", "a"] and summary == {"delivered": 3, "failed": 0, "dropped": 0, "pending": 0}, (saved, summary)
+# Still failing at the checkpoint: that room's cursor stays, the other room's moves; a later checkpoint catches up.
+Receiver.script, Receiver.got, saved[:] = [500, 500], [], []
+hook = stream.Webhook(URL, retries=0, sleep=naps.append, log=logged.append)
+hook.send(flat("a", "a1"), "a")
+hook.checkpoint("a", lambda: saved.append("a"))
+hook.send(flat("b", "b1"), "b")
+hook.checkpoint("b", lambda: saved.append("b"))
+hook.checkpoint("a", lambda: saved.append("a again"))
+assert hook.close()["failed"] == 0 and saved == ["b", "a again"], saved
+# More failed events than pending: that room's cursor stays put for this run, as after a drop; the others move.
+Receiver.script, Receiver.got, saved[:], logged[:] = [500] * 3, [], [], []
+hook = stream.Webhook(URL, retries=0, sleep=naps.append, log=logged.append)
+hook.pending = 2  # how many failed events a room keeps (the same bound as the queue, which stays roomy here)
+for text in ("a1", "a2", "a3"):
+    hook.send(flat("a", text), "a")
+hook.checkpoint("a", lambda: saved.append("a"))
+hook.send(flat("b", "b1"), "b")
+hook.checkpoint("b", lambda: saved.append("b"))
+summary = hook.close()
+assert saved == ["b"] and summary["failed"] == 3 and summary["dropped"] == 0, (saved, summary)
+assert any(e["type"] == "cursor_held" and e["room"] == "a" for e in logged), logged
+
 # close(wait) is bounded in all, even when the worker is stuck.
 gate = threading.Event()
 hook = stream.Webhook(dead, pending=1, sleep=lambda s: gate.wait())

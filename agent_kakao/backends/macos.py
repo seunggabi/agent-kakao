@@ -45,6 +45,20 @@ LIST_ITEMS = {"read": "읽음 처리", "pin": "채팅방 상단 고정", "mute":
               "leave": "채팅방 나가기"}
 MUTED_FLAG, PINNED_FLAG = "알림 끄기", "핀 설정됨"
 UNREAD_RE = re.compile(r"안읽음\s*(\d+)(?:,.*)?", re.S)
+
+
+def channel_row(texts):
+    """Whether a chat-list row is a channel (business) room, from its cell's static texts, title first: True, False,
+    or None when it cannot be told. Only True hides a row (unread and rooms --folder count it in `channels`, as
+    Windows does), so None and False both keep today's listing.
+
+    Always None for now. In the AX tree a channel room's row looks like any other: the cell holds the title, time,
+    flags and 안읽음 N as static texts and the preview as a text field, and no title prefix, badge image or attribute
+    marking a channel has been seen (KIND_PREFIXES in maclists knows only 나와의 채팅, 오픈채팅 and 팀채팅). Windows
+    tells channel rows apart by their row menu having no rename item; opening a menu on every row would click in
+    the list, which unread promises not to do. Fill this in once a channel row has been inspected live with
+    macos_probe (see docs/MACOS_NOTES.md, "Still to inspect")."""
+    return None
 # Sending a file: 편집 > 붙여넣기 with the file on the pasteboard opens this sheet on the chat window.
 EDIT_MENU, PASTE_ITEM, FILE_SHEET_TEXTS, SEND_ONE = "편집", "붙여넣기", ["파일 전송"], "1개 전송"
 FILE_SHEET_WAIT_S, FRONT_WAIT_S, BOARD_WAIT_S = 3.0, 2.0, 1.0
@@ -652,7 +666,7 @@ class MacOS:
         texts = [t for t in texts if t is not None]
         flags = " ".join(texts[1:])
         unread = next((int(m[1]) for t in texts[1:] if (m := UNREAD_RE.fullmatch(t.strip()))), 0)
-        return {"index": index, "row": row, "cell": cells[0] if cells else None,
+        return {"index": index, "row": row, "cell": cells[0] if cells else None, "texts": texts,
                 "title": texts[0] if texts else None, "muted": MUTED_FLAG in flags,
                 "pinned": PINNED_FLAG in flags, "unread": unread}
 
@@ -1642,13 +1656,16 @@ class MacOS:
     @_ax_errors
     def unread_rooms(self, limit=8):
         """Rooms whose chat-list row shows `안읽음 N`, from the rows the list has loaded under whatever filter is
-        showing. Nothing is opened or marked read and no filter is touched. Channel rooms cannot be told apart yet,
-        so they are listed like any room and `channels` stays 0."""
+        showing. Nothing is opened or marked read and no filter is touched. A row channel_row() calls a channel is
+        counted in `channels`, not named; it cannot tell yet (channelsDetected false), so channel rooms are listed
+        like any room for now."""
         rows = self._list_rows(self._list_table(self._main_window(self._app())))
-        rooms = [{"title": r["title"], "row": r["index"], "unread": r["unread"]}
-                 for r in rows if r["title"] and r["unread"]][:limit]
-        return {"rooms": rooms, "channels": 0, "other_rows": sum(1 for r in rows if not r["title"]), "unnamed": 0,
-                "filter_reset": None}
+        named = [(r, channel_row(r["texts"])) for r in rows if r["title"]]
+        unread = [(r, k) for r, k in named if r["unread"]]
+        rooms = [{"title": r["title"], "row": r["index"], "unread": r["unread"]} for r, k in unread if k is not True]
+        return {"rooms": rooms[:limit], "channels": sum(1 for _, k in unread if k is True),
+                "other_rows": sum(1 for r in rows if not r["title"]), "unnamed": 0, "filter_reset": None,
+                "channelsDetected": any(k is not None for _, k in named)}
 
     def channel_rooms(self, limit=5):
         self._unsupported("the channel filter")

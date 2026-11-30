@@ -909,8 +909,19 @@ assert code(lambda: w.list_action("열 방", "archive")) == "not_supported"
 w, chat = lister(["가", {"title": "새 글 방", "unread": 23, "muted": True}, {"title": "둘", "unread": 1}])
 got = w.unread_rooms(limit=8)
 assert got == {"rooms": [{"title": "새 글 방", "row": 1, "unread": 23}, {"title": "둘", "row": 2, "unread": 1}],
-               "channels": 0, "other_rows": 0, "unnamed": 0, "filter_reset": None}, got
+               "channels": 0, "other_rows": 0, "unnamed": 0, "filter_reset": None, "channelsDetected": False}, got
 assert chat.pressed == [] and w.unread_rooms(limit=1)["rooms"] == [{"title": "새 글 방", "row": 1, "unread": 23}]
+# Channel rooms (#34): a row channel_row() calls a channel is counted, not named, as on Windows; it is filtered
+# before the limit. Until a channel row has been inspected live the hook says None and nothing is hidden.
+assert mac.channel_row(["새 글 방", "안읽음 23"]) is None
+real_channel_row = mac.channel_row
+mac.channel_row = lambda texts: texts[0] == "새 글 방"
+try:
+    got = w.unread_rooms(limit=1)
+finally:
+    mac.channel_row = real_channel_row
+assert got["rooms"] == [{"title": "둘", "row": 2, "unread": 1}] and got["channels"] == 1, got
+assert got["channelsDetected"] is True and chat.pressed == []
 
 # --- review findings ---
 
