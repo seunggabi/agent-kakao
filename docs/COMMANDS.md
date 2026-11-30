@@ -397,7 +397,7 @@ agent-kakao leave-channels [--only ONLY] [--keep KEEP] [--max MAX] [--older-than
 | `doctor` | `kakao_doctor` | health checks safe to paste in a bug report (no room titles or paths) |
 | `selftest` | CLI only | send, read, edit and delete one test message in your own chat to check this KakaoTalk version |
 | `reset` | CLI only | allow sending again after unconfirmed sends stopped it (check KakaoTalk first) |
-| `self-update` | CLI only | upgrade agent-kakao from GitHub with pip |
+| `self-update` | CLI only | upgrade agent-kakao from GitHub with pip (Homebrew installs: brew upgrade agent-kakao) |
 | `skills` | `kakao_skills` | print a usage guide for agents: skills get <name> | skills list |
 | `mcp` | CLI only | serve the commands as MCP tools over stdio |
 

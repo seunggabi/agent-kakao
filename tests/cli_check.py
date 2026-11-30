@@ -91,3 +91,34 @@ for rid, code in ((5, "invalid_args"), (6, "invalid_args"), (7, "internal")):
 assert by_id[8]["result"]["protocolVersion"] == cli.PROTOCOLS[0]
 assert cli.checked(cli.COMMANDS["ask"][2], {"alias": "a", "text": "t", "timeout": 99999})["timeout"] == cli.MAX_TIMEOUT
 print("agent-kakao mcp robustness check ok")
+
+# self-update under Homebrew: pip would overwrite the Homebrew-managed keg, so it says to use brew instead.
+import importlib.util  # noqa: E402
+import os  # noqa: E402
+import subprocess  # noqa: E402
+import types  # noqa: E402
+
+real_prefix, real_find_spec, real_run = sys.prefix, importlib.util.find_spec, subprocess.run
+ran = []
+subprocess.run = lambda *a, **k: ran.append(a) or types.SimpleNamespace(returncode=0, stdout=b"9.9.9", stderr=b"")
+try:
+    sys.prefix = os.path.join(os.sep, "opt", "homebrew", "Cellar", "agent-kakao", "1.0.0", "libexec")
+    err = cli.envelope("self-update", cli.self_update)["error"]
+    assert err == {"code": "managed_by_homebrew", "message": "installed with Homebrew: run brew upgrade agent-kakao",
+                   "retry": "no"}, err
+    assert not ran, "pip never ran for the Homebrew keg"
+    # Homebrew's own Python also lives under Cellar; a pip install there is not the formula's keg.
+    sys.prefix = os.path.join(os.sep, "opt", "homebrew", "Cellar", "python@3.15", "3.15.2", "Frameworks",
+                              "Python.framework", "Versions", "3.15")
+    importlib.util.find_spec = lambda name, *a: object() if name == "pip" else real_find_spec(name, *a)
+    out = cli.envelope("self-update", cli.self_update)
+    assert out["ok"] and out["data"]["after"] == "9.9.9" and ran and "pip" in ran[0][0], out
+    ran.clear()
+    sys.prefix = os.path.join(os.sep, "tmp", "venv")
+    importlib.util.find_spec = lambda name, *a: None if name == "pip" else real_find_spec(name, *a)
+    err = cli.envelope("self-update", cli.self_update)["error"]
+    assert err["code"] == "update_failed" and "pip is not available" in err["message"] and err["retry"] == "no", err
+    assert not ran, "pip never ran without pip"
+finally:
+    sys.prefix, importlib.util.find_spec, subprocess.run = real_prefix, real_find_spec, real_run
+print("agent-kakao self-update check ok")

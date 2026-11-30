@@ -130,7 +130,14 @@ def init(bridge):
 
 
 def self_update():
+    import importlib.util
+    import os
     import subprocess
+    parts = os.path.realpath(sys.prefix).split(os.sep)
+    if ("Cellar", "agent-kakao") in zip(parts, parts[1:]):  # the formula's virtualenv: pip would overwrite the Homebrew-managed keg
+        raise KakaoError("managed_by_homebrew", "installed with Homebrew: run brew upgrade agent-kakao")
+    if importlib.util.find_spec("pip") is None:
+        raise KakaoError("update_failed", f"pip is not available for {sys.executable}; reinstall with pipx or pip")
     out = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "git+https://github.com/seunggabi/agent-kakao"],
                          capture_output=True, timeout=300)
     if out.returncode:
@@ -515,7 +522,7 @@ def parser():
     p = sub.add_parser("run", help="keep sending queued and scheduled messages; --once for Task Scheduler")
     p.add_argument("--interval", type=int, default=30)
     p.add_argument("--once", action="store_true")
-    sub.add_parser("self-update", help="upgrade agent-kakao from GitHub with pip")
+    sub.add_parser("self-update", help="upgrade agent-kakao from GitHub with pip (Homebrew installs: brew upgrade agent-kakao)")
     sub.add_parser("reset", help="allow sending again after unconfirmed sends stopped it (check KakaoTalk first)")
     p = sub.add_parser("remove", help="remove a room from the allowlist")
     p.add_argument("alias")
