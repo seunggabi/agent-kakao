@@ -90,9 +90,9 @@ Invoke-WebRequest "$base/agent-kakao.exe.sha256" -OutFile agent-kakao.exe.sha256
 Get-Content agent-kakao.exe.sha256
 ```
 
-받은 파일은 PATH에 있는 폴더로 옮깁니다. 코드 서명이 없어 처음 실행할 때 SmartScreen 경고가 뜰 수 있습니다(추가 정보, 실행). exe에서는 `self-update`가 `managed_by_binary`를 돌려줍니다. 새 exe를 받거나 Scoop으로 업데이트합니다.
+받은 파일은 PATH에 있는 폴더로 옮깁니다. 코드 서명이 없어 처음 실행할 때 SmartScreen 경고가 뜰 수 있습니다(추가 정보, 실행). exe에서는 `self-update`가 `managed_by_binary`를 돌려줍니다. Scoop, 한 줄 설치 다시 실행, 새 exe 받기 중 하나로 업데이트합니다.
 
-PowerShell 한 줄 설치도 됩니다. Python 3.11 이상이 있으면 pipx가 있을 때는 pipx로, 없으면 pip로 설치하고, Python `Scripts` 폴더를 사용자 PATH에 넣은 뒤 `doctor`를 실행합니다. Python이 없으면 대신 `agent-kakao.exe`를 받을지 묻고, 받은 파일의 SHA-256이 릴리스에 올린 값과 같을 때만 `%LOCALAPPDATA%\Programs\agent-kakao`에 설치합니다. Python이 있어도 exe를 쓰려면 먼저 `$env:AGENT_KAKAO_EXE = "1"`을 실행합니다.
+PowerShell 한 줄 설치도 됩니다. Python 3.11 이상이 있으면 pipx가 있을 때는 pipx로, 없으면 pip로 설치하고, Python `Scripts` 폴더를 사용자 PATH에 넣은 뒤 `doctor`를 실행합니다. Python이 없으면 대신 `agent-kakao.exe`를 받을지 묻고, 받은 파일의 SHA-256이 릴리스에 올린 값과 같을 때만 `%LOCALAPPDATA%\Programs\agent-kakao`에 설치합니다. Python이 있어도 exe를 쓰려면, 또는 묻지 않고 받으려면 먼저 `$env:AGENT_KAKAO_EXE = "1"`을 실행합니다. 물어볼 수 없는 환경에서는 받지 않습니다. exe로 설치한 뒤 다시 실행하면 새 exe로 업데이트합니다.
 
 ```powershell
 irm https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.ps1 | iex

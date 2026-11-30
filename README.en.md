@@ -91,9 +91,9 @@ Invoke-WebRequest "$base/agent-kakao.exe.sha256" -OutFile agent-kakao.exe.sha256
 Get-Content agent-kakao.exe.sha256
 ```
 
-Move it to a folder on `PATH`. It is not code-signed, so SmartScreen may warn on first run ("More info", "Run anyway"). In the exe, `self-update` returns `managed_by_binary`; download the new exe or use Scoop.
+Move it to a folder on `PATH`. It is not code-signed, so SmartScreen may warn on first run ("More info", "Run anyway"). In the exe, `self-update` returns `managed_by_binary`; update with Scoop, by running the one-line installer again, or by downloading the new exe.
 
-The one-line PowerShell installer also works. With Python 3.11 or later it installs with pipx or pip, fixes `PATH` and runs `doctor`. Without Python it offers to download `agent-kakao.exe` instead and installs it to `%LOCALAPPDATA%\Programs\agent-kakao` only if its SHA-256 matches the one on the release. Set `$env:AGENT_KAKAO_EXE = "1"` first to take the exe even when Python is there.
+The one-line PowerShell installer also works. With Python 3.11 or later it installs with pipx or pip, fixes `PATH` and runs `doctor`. Without Python it offers to download `agent-kakao.exe` instead and installs it to `%LOCALAPPDATA%\Programs\agent-kakao` only if its SHA-256 matches the one on the release. Set `$env:AGENT_KAKAO_EXE = "1"` first to take the exe even when Python is there, or without being asked; where it cannot ask, it downloads nothing. Running it again over an exe install updates the exe.
 
 ```powershell
 irm https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.ps1 | iex
