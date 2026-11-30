@@ -47,7 +47,11 @@ FIXTURE = ROOT / "tests" / "fixtures" / "ocr_ko.png"
 FIXTURE_LINES = ["안녕하세요 반갑습니다", "오늘 회의는 3시입니다", "Hello OCR test 2026"]  # as in tests/ocr_check.py
 PREFIX = "[agent-kakao test] "
 MARKER = ".agent-kakao-live-suite"
-SEND_GAP_S = 7.0  # min_interval_s is 3 and max_per_minute 10: about 8 sends a minute stays under both
+# The scratch config's send limits for your own chat. Low, so the run is quick; the tester room keeps the product's
+# defaults. The runner waits per room for min_interval_s (plus a margin) and stays under max_per_minute.
+SELF_LIMITS = {"min_interval_s": 1, "max_per_minute": 20}
+TESTER_LIMITS = {"min_interval_s": 3, "max_per_minute": 10}
+GAP_MARGIN_S = 0.5
 TESTER_MAX_SENDS = 6  # five instructions plus one autoreply reply
 SELF, TESTER = "me", "tester"
 OWN_SENDER = "(나)"  # how the macOS backend names your own messages (backends/macos.py)
@@ -291,6 +295,7 @@ class Suite:
         self.mcp_called = set()
         self.results, self.leftovers, self.notes = [], [], []
         self.last_send = 0.0
+        self.send_times = []
         self.pending = {SELF: None, TESTER: None}  # the suite's last own text per room that unsend may still remove
         self.left_files = 0
         self.tester_sends = 0
@@ -342,20 +347,23 @@ class Suite:
         if cmd == "send-file" and TESTER in argv:
             raise Refused("the suite never sends files to the tester")
 
-    def run(self, *argv, stdin=None, timeout=240, env=None):
+    def run(self, *argv, stdin=None, timeout=240, env=None, refused=False):
+        """refused: the call is expected to be refused before anything is typed, so it waits for no send gap."""
         argv = [str(a) for a in argv]
         self.guard(argv, stdin)
         self.record(argv)
-        if argv[0] in MUTATING and "--dry-run" not in argv and argv[0] not in ("room",):
-            self.pace()
+        sends = argv[0] in MUTATING and "--dry-run" not in argv and argv[0] != "room" and not refused
+        if sends:
+            self.pace(argv[1] if len(argv) > 1 and not argv[1].startswith("-") else SELF)
         try:
             out = subprocess.run([self.cli_path, *argv], input=(stdin or "").encode("utf-8"), capture_output=True,
                                  timeout=timeout, env=env or self.env, cwd=self.home)
         except subprocess.TimeoutExpired:
             raise AssertionError(f"{argv[0]}: no answer within {timeout}s") from None
         finally:
-            if argv[0] in MUTATING and "--dry-run" not in argv:
+            if sends:
                 self.last_send = time.monotonic()
+                self.send_times = [x for x in self.send_times if self.last_send - x < 60] + [self.last_send]
         stdout = out.stdout.decode("utf-8", "replace")
         env_ = envelope_of(stdout)
         if env_ is None:
@@ -370,14 +378,29 @@ class Suite:
         return out["data"]
 
     def err(self, code, *argv, **kw):
-        out = self.run(*argv, **kw)
+        out = self.run(*argv, refused=True, **kw)
         got = None if out.get("ok") else (out.get("error") or {}).get("code")
         if got != code:
             raise AssertionError(f"{argv[0]}: expected error {code}, got {'ok' if out.get('ok') else got}")
         return out["error"]
 
-    def pace(self):
-        wait = self.last_send + SEND_GAP_S - time.monotonic()
+    def limit(self, alias, key):
+        """A send limit as the CLI applies it: the room's own setting, then config defaults, then the product's."""
+        cfg = self.config()
+        room = cfg.get("rooms", {}).get(alias, {})
+        for source in (room, cfg.get("defaults", {})):
+            if source.get(key) is not None:
+                return source[key]
+        return {"min_interval_s": 3, "max_per_minute": 10}[key]
+
+    def pace(self, alias=SELF):
+        """Wait only as long as the room's min_interval_s and the per-minute cap need."""
+        now = time.monotonic()
+        wait = self.last_send + self.limit(alias, "min_interval_s") + GAP_MARGIN_S - now
+        recent = [x for x in self.send_times if now - x < 60]
+        cap = self.limit(alias, "max_per_minute")
+        if len(recent) >= cap - 1:
+            wait = max(wait, recent[-(cap - 1)] + 60 + GAP_MARGIN_S - now)
         if wait > 0:
             time.sleep(wait)
 
@@ -409,14 +432,14 @@ class Suite:
     def probe(self, alias=SELF):
         """send --dry-run: refused with input_not_empty when a draft or an edit is open in the room."""
         for _ in range(4):
-            self.pace()
+            self.pace(alias)  # a dry run still passes the room's min_interval_s gate
             out = self.run("send", alias, "--dry-run", "--stdin", stdin=self.text("composer probe"))
             if out.get("ok"):
                 return
             code = (out.get("error") or {}).get("code")
             message = (out.get("error") or {}).get("message", "")
             if code == "rate_limited":
-                time.sleep(4)
+                time.sleep(self.limit(alias, "min_interval_s") + GAP_MARGIN_S)
                 continue
             if code == "input_not_empty":
                 what = "is editing a message (edit mode)" if "editing" in message else "holds a draft"
@@ -681,6 +704,8 @@ def step_paging(s):
 
 @step("read", ["history"])
 def step_history(s):
+    if s.args.quick:
+        raise Skip("--quick: history scrolls the whole room")
     data = s.ok("history", SELF, timeout=900)
     assert data["coverage"]["complete"] is False, "history claims complete"
     assert data["messages"] >= data["coverage"]["rows"] >= 0
@@ -902,6 +927,8 @@ def step_mcp(s):
         unplanned = sorted(set(tools) - set(MCP_CALLS) - set(MCP_SKIPPED))
         assert not unplanned, f"mcp tools with no plan here: {unplanned}"
         for name, (arguments, expected) in MCP_CALLS.items():
+            if s.args.quick and name == "kakao_history":
+                continue  # --quick: no whole-history scroll
             if name not in tools:
                 raise AssertionError(f"mcp: {name} is not listed")
             out, is_error = server.tool(name, {"path": str(imgs["png"])} if arguments is None else arguments)
@@ -985,7 +1012,7 @@ def step_edit_unsend(s):
     try:
         text, _ = s.send_text(SELF, "edit me", via_stdin=False)
         edited = text + " edited"
-        time.sleep(2)
+        time.sleep(1)
         data = s.ok("edit", SELF, "--stdin", stdin=edited)
         assert data["edited"] is True and data["before"] == text, f"edit: {data.get('edited')!r}"
         s.pending[SELF] = edited
@@ -1110,6 +1137,8 @@ def step_schedule(s):
         assert any(q["id"] == later["id"] for q in s.ok("queue")["items"])
         assert s.ok("cancel", later["id"]) == {"cancelled": later["id"]}
         s.err("not_found", "cancel", later["id"])
+        if s.args.quick:
+            raise Skip("--quick: schedule, queue and cancel checked; not waiting about a minute for one to go out")
         due = (datetime.datetime.now() + datetime.timedelta(seconds=90)).replace(second=0, microsecond=0)
         text = s.text("scheduled")
         item = s.ok("schedule", SELF, text, "--at", due.isoformat(timespec="minutes"))
@@ -1157,7 +1186,7 @@ def watch_self(s, with_webhook):
         if sink:
             hook = envelope["data"]["webhook"]
             assert hook["failed"] == 0 and hook["delivered"] == 0 and not sink.posts, "webhook: own message was POSTed"
-        rerun = s.ok("watch", "--rooms", SELF, "--cursor", cursor, "--interval", 5, "--duration", 8, timeout=120)
+        rerun = s.ok("watch", "--rooms", SELF, "--cursor", cursor, "--interval", 5, "--duration", 6, timeout=120)
         assert not rerun.get("events"), "watch --cursor rerun replayed a message"
         s.unsend(SELF)
     finally:
@@ -1299,7 +1328,7 @@ def step_tester_watch(s):
             assert verify_signature(secret, headers, body), "webhook: HMAC over <timestamp>.<body> does not verify"
             assert not verify_signature(secret + "x", headers, body)
         rerun = s.ok("watch", "--rooms", TESTER, "--cursor", cursor, "--keywords", "ping", "--interval", 5,
-                     "--duration", 8, timeout=120)
+                     "--duration", 6, timeout=120)
         assert rerun["events"] == [], "watch rerun replayed the tester message"
         missed = s.ok("missed", "--room", TESTER, "--peek")["rooms"].get(TESTER)
         assert missed and any("ping" in m["text"].lower() for m in missed["messages"]), "missed: no tester message"
@@ -1343,7 +1372,7 @@ def step_tester_edit_unsend(s):
     text = tester_text(s, 4, "This message will be edited, then deleted for everyone.")
     s.ok("send", TESTER, "--stdin", stdin=text)
     s.pending[TESTER] = text
-    time.sleep(2)
+    time.sleep(1)
     out = s.run("edit", TESTER, "--stdin", stdin=text + " (edited)")
     if not out["ok"] and out["error"]["code"] == "not_own_message":
         raise Skip("the tester wrote after it; the suite's message is no longer the last")
@@ -1395,7 +1424,9 @@ def parse_args(argv=None):
     who.add_argument("--tester", help="exact title of a 1:1 room whose person agreed to help (env AGENT_KAKAO_TESTER); "
                                       "default: the one 1:1 room titled tester or 테스터, if any")
     who.add_argument("--no-tester", action="store_true", help="run no tester steps, even when a tester room exists")
-    ap.add_argument("--tester-timeout", type=int, default=120, help="seconds to wait for the tester per step")
+    ap.add_argument("--tester-timeout", type=int, default=45, help="seconds to wait for the tester per step")
+    ap.add_argument("--quick", action="store_true", help="about 1-2 minutes: no history scroll, no wait for the "
+                                                         "scheduled message, no tester steps unless --tester is given")
     ap.add_argument("--keep-home", action="store_true", help="keep the scratch home (default: a temp home this run "
                                                             "made is deleted at the end)")
     ap.add_argument("--list", action="store_true", help="print the steps and exit")
@@ -1596,6 +1627,28 @@ def self_check():
     seen = "녕하세요 반갑습니[\n오늘 _ 회의는\n3시입니[\nHeLLo OCR test 2026"
     assert fixture_hits(seen)[:2] == FIXTURE_LINES[:2], "fuzzy OCR match"
     assert fixture_hits("nothing here") == []
+    # pacing follows the scratch config's limits, room first, then defaults, then the product's
+    with tempfile.TemporaryDirectory() as tmp:
+        paced = Suite(parse_args(["--quick"]))
+        paced.home = pathlib.Path(tmp)
+        paced.write_config({"rooms": {TESTER: {"title": "t", **TESTER_LIMITS}}, "defaults": dict(SELF_LIMITS)})
+        assert paced.limit(SELF, "min_interval_s") == SELF_LIMITS["min_interval_s"]
+        assert paced.limit(TESTER, "min_interval_s") == TESTER_LIMITS["min_interval_s"]
+        paced.write_config({"rooms": {}})
+        assert paced.limit(SELF, "max_per_minute") == 10, "the product's default when the config says nothing"
+        paced.write_config({"rooms": {}, "defaults": dict(SELF_LIMITS)})
+        paced.last_send, paced.send_times = time.monotonic(), []
+        t0 = time.monotonic()
+        paced.pace(SELF)
+        waited = time.monotonic() - t0
+        assert SELF_LIMITS["min_interval_s"] <= waited < SELF_LIMITS["min_interval_s"] + GAP_MARGIN_S + 0.5, waited
+        paced.last_send = 0.0
+        t0 = time.monotonic()
+        paced.pace(SELF)
+        assert time.monotonic() - t0 < 0.1, "no wait once the gap has passed"
+    quick = [st["name"] for st in selected(parse_args(["--quick"]))]
+    assert "history" in quick and "schedule" in quick, "--quick keeps the steps; they skip their long waits"
+    assert parse_args([]).tester_timeout == 45
     assert screen_is_locked('  "CGSSessionScreenIsLocked"=Yes\n') and not screen_is_locked('"IOConsoleLocked"=No')
     assert not screen_is_locked('"CGSSessionScreenIsLocked"=No')
     if sys.platform == "darwin" and shutil.which("cupsfilter") and shutil.which("sips"):
@@ -1676,7 +1729,7 @@ def preflight(s):
     version = subprocess.run([s.cli_path, "--version"], capture_output=True, timeout=60, env=s.env,
                              cwd=s.home).stdout.decode().strip()
     print(f"agent-kakao {version} at {s.cli_path}", file=sys.stderr)
-    s.write_config({"send_enabled": True, "rooms": {}})
+    s.write_config({"send_enabled": True, "rooms": {}, "defaults": dict(SELF_LIMITS)})
     if screen_is_locked():
         raise SystemExit(LOCKED_MESSAGE)
     listing = s.run("rooms", "--folder", "전체")  # switches the folder and back; opens nothing
@@ -1746,7 +1799,7 @@ def tester_preflight(s, rows):
         return
     s.tester_ok = True
     cfg = s.config()
-    cfg["rooms"][TESTER] = {"title": s.tester_title, "send": False, "max_sends": TESTER_MAX_SENDS,
+    cfg["rooms"][TESTER] = {"title": s.tester_title, "send": False, "max_sends": TESTER_MAX_SENDS, **TESTER_LIMITS,
                             "autoreply_max_per_hour": 1}
     s.write_config(cfg)
     plan = [tester_text(s, 1, f"Please reply: ok {s.digits}"), tester_text(s, 2, f"Please send one message: ping {s.digits}"),
@@ -1813,6 +1866,9 @@ def run_steps(s, args):
         if aborted:
             s.results.append({"step": st["name"], "status": "skip", "reason": "run stopped", "seconds": 0})
             continue
+        if st["kind"] == "tester" and args.quick and not (args.tester or os.environ.get("AGENT_KAKAO_TESTER")):
+            s.results.append({"step": st["name"], "status": "skip", "reason": "--quick without --tester", "seconds": 0})
+            continue
         if st["kind"] == "tester" and not s.tester_title:
             s.results.append({"step": st["name"], "status": "skip", "reason": "no tester", "seconds": 0})
             continue
@@ -1863,7 +1919,8 @@ def report(s, args, version, aborted, started):
         s.notes.append(f"coverage matrix unavailable: {type(e).__name__}: {e}")
     matrix = [{"item": item, "plan": how, "detail": why, "ran": item in s.used} for item, how, why in rows]
     counts = {k: sum(1 for r in s.results if r["status"] == k) for k in ("pass", "fail", "skip")}
-    print(f"\n{counts['pass']} passed, {counts['fail']} failed, {counts['skip']} skipped"
+    print(f"\n{counts['pass']} passed, {counts['fail']} failed, {counts['skip']} skipped in "
+          f"{time.monotonic() - started:.0f}s"
           f"{f'; STOPPED: {aborted}' if aborted else ''}", file=sys.stderr)
     print("\ncoverage (command/option -> step, or skip reason; * = ran this time):", file=sys.stderr)
     for m in matrix:

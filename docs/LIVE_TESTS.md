@@ -63,6 +63,7 @@ exactly one.
 
 | Option | Meaning |
 |---|---|
+| `--quick` | About 1–2 minutes. Skips the whole-history scroll and the wait for a scheduled message to go out (schedule, queue and cancel are still checked). Runs the tester steps only when `--tester` (or `AGENT_KAKAO_TESTER`) names the room. |
 | `--no-send` | Read-side steps only. The runner itself refuses every command that sends or changes a chat. |
 | `--only a,b` / `--skip a,b` | Pick steps by name (`--list` prints them). |
 | `--home DIR` | Scratch home to use instead of a new temp folder. |
@@ -71,13 +72,20 @@ exactly one.
 | `--json FILE` | Machine-readable report: steps, timings, reasons, leftovers and coverage. It holds no room titles and no message text except the suite's own test strings. |
 | `--tester TITLE` | Exact title of the tester's 1:1 room (or env `AGENT_KAKAO_TESTER`). Default: the one 1:1 room titled `tester` or `테스터`. |
 | `--no-tester` | Run no tester steps. |
-| `--tester-timeout S` | How long each tester step waits for the tester (default 120). A timeout is a skip, never a failure. |
+| `--tester-timeout S` | How long each tester step waits for the tester (default 45). A timeout is a skip, never a failure. |
 | `--self-check` | Static checks only: the step list, the argument parsing, the coverage plan, the runner's refusals and the generated test files. Starts no CLI and touches nothing. |
 
 Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message left in a chat, 2 without
 `AGENT_KAKAO_LIVE=1`.
 
 ## Expected results worth knowing
+
+- **How long it takes.**
+  - Speed comes from the scratch config: your own chat gets `min_interval_s: 1` and `max_per_minute: 20`. The tester
+    room keeps the product's 3 s and 10 a minute.
+  - The runner waits only as long as the target room's limit needs, and never before a call it expects to be refused,
+    because nothing is typed then.
+  - Every step prints its time, and the summary prints the total.
 
 - **Keep the screen unlocked for the whole run.** A locked screen hides KakaoTalk's windows and menus. The suite
   checks the lock state (`ioreg`, `CGSSessionScreenIsLocked`) before it starts and before every step. If the screen
