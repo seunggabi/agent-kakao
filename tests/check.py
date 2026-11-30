@@ -269,6 +269,10 @@ with tempfile.TemporaryDirectory() as tmp:
     cfg["download_dir"] = str(folder / "없음")
     b.config_path.write_text(json.dumps(cfg), "utf-8")
     assert code(lambda: b.files()) == "download_dir_missing"
+# Without download_dir: KakaoTalk for Mac saves to Downloads, the Windows app to Documents\카카오톡 받은 파일.
+from agent_kakao.bridge import default_download_dir  # noqa: E402
+assert default_download_dir("darwin") == pathlib.Path.home() / "Downloads"
+assert default_download_dir("win32").name == "카카오톡 받은 파일"
 print("agent-kakao files check ok")
 
 with tempfile.TemporaryDirectory() as tmp:

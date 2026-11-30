@@ -47,7 +47,7 @@ MUTED_FLAG, PINNED_FLAG = "알림 끄기", "핀 설정됨"
 UNREAD_RE = re.compile(r"안읽음\s*(\d+)(?:,.*)?", re.S)
 # Sending a file: 편집 > 붙여넣기 with the file on the pasteboard opens this sheet on the chat window.
 EDIT_MENU, PASTE_ITEM, FILE_SHEET_TEXTS, SEND_ONE = "편집", "붙여넣기", ["파일 전송"], "1개 전송"
-FILE_SHEET_WAIT_S, FRONT_WAIT_S = 3.0, 2.0
+FILE_SHEET_WAIT_S, FRONT_WAIT_S, BOARD_WAIT_S = 3.0, 2.0, 1.0
 # The photo viewer: a new window with the photo, a 더보기 button and its own close button.
 VIEWER_MORE, VIEWER_WAIT_S, VIEWER_DRAW_S, CLOSE_WAIT_S = "더보기", 3.0, 0.8, 2.0
 # The "view all" strip answers a hit-test 15% or 85% down, not at its centre (live); its viewer's caption ends so.
@@ -394,6 +394,8 @@ def _parts(window):
     exactly one input text area and a button titled 전송 or 수정."""
     found = _scan(window)
     buttons = found["buttons"]
+    if len(found["tables"]) == 1 and len(found["areas"]) > 1:
+        found["areas"] = _inputs(found["tables"][0], found["areas"])
     if len(found["tables"]) != 1 or len(found["areas"]) != 1 or not (buttons.get(SEND) or buttons.get(EDIT)):
         return None
     # The edit banner is structural: its text with the 수정 button and the description-named 닫기 that come with
@@ -401,6 +403,25 @@ def _parts(window):
     banner = BANNER in found["texts"] and bool(buttons.get(EDIT)) and bool(found["described"].get(CLOSE))
     return {"table": found["tables"][0], "input": found["areas"][0], "buttons": buttons, "banner": banner,
             "close": found["described"].get(CLOSE, [])}
+
+
+def _inputs(table, areas):
+    """The text areas that can be the input box. When the chat is scrolled up and a message arrives, KakaoTalk lays
+    a new-message preview over the bottom of the message list: a profile button, the sender's name and a text area
+    in its own scroll area, which would otherwise read as a second input (live, 26.10.0). A text area whose centre
+    lies inside the message list's viewport is that overlay, never the input. Without frames nothing is dropped."""
+    area = _get(table, "AXParent")
+    view = _frame(area) if hasattr(area, "frame") else None
+    if not view:
+        return areas
+
+    def over_list(el):
+        f = _frame(el)
+        if not f:
+            return False
+        x, y = f[0] + f[2] / 2, f[1] + f[3] / 2
+        return view[0] <= x <= view[0] + view[2] and view[1] <= y <= view[1] + view[3]
+    return [a for a in areas if not over_list(a)]
 
 
 def _flatten(el, items, els, depth=0, depths=None):
@@ -1297,7 +1318,18 @@ class MacOS:
                 raise KakaoError("bubble_not_found", "the chat changed before the click; nothing clicked")
             before = self._windows(app)  # in front, AXWindows lists every window
             numbers = {n for n, _ in self.windows_of(self.pid)}
-            self.click(app, hwnd.element, element, count=count, where=where, locked=self.screen_locked)
+            try:
+                self.click(app, hwnd.element, element, count=count, where=where, locked=self.screen_locked)
+            except KakaoError as e:
+                if e.code != "click_blocked":
+                    raise
+                # Nothing was clicked. Another window (another chat window, a dialog coming up, an app that took the
+                # front back) may sit over the point: bring this chat to the front again and try once more.
+                self._activate(app, hwnd, "clicked")
+                self.sleep(0.3)
+                if not element_of(self._last_block(hwnd, wanted)[1]) == element:
+                    raise KakaoError("bubble_not_found", "the chat changed before the click; nothing clicked") from e
+                self.click(app, hwnd.element, element, count=count, where=where, locked=self.screen_locked)
         except BaseException:
             self._give_front(front, app)
             raise
@@ -1462,7 +1494,7 @@ class MacOS:
 
         sheet, button, done = None, None, False
         try:
-            if not board.put_file(want) or not _same_name(board.file(), want):
+            if not self._board_file(board, want, put=True):
                 raise KakaoError("picker_unexpected", "the pasteboard did not take the file; nothing sent")
             self._activate(app, hwnd, "sent")
             _quiet(box.set, "AXFocused", True)
@@ -1479,7 +1511,7 @@ class MacOS:
                 raise KakaoError("focus_failed", "the focus moved before the paste; nothing sent")
             if self._value(box):
                 raise KakaoError("input_not_empty", "the input box took text before the paste; nothing sent")
-            if not _same_name(board.file(), want):
+            if not self._board_file(board, want):
                 raise KakaoError("picker_unexpected", "the pasteboard changed before the paste; nothing sent")
             _quiet(paste.perform, "AXPress")
             seen = []
@@ -1514,6 +1546,18 @@ class MacOS:
                     _quiet(sheet["cancel"].perform, "AXPress")
                 restore()
         _quiet(button.perform, "AXPress")
+
+    def _board_file(self, board, want, put=False):
+        """True once the pasteboard holds exactly this file. Right after osascript sets it, a read can find the
+        pasteboard empty for a moment (live: the first set of a run read back no flavour at all, the next one was
+        fine), so the read-back is polled for BOARD_WAIT_S, and with put the file is put on it once more before giving
+        up. Anything else on it (another file) is never taken for ours."""
+        for _ in range(2 if put else 1):
+            if put and not board.put_file(want):
+                continue
+            if self._wait(lambda: _same_name(board.file(), want), limit=BOARD_WAIT_S):
+                return True
+        return False
 
     def _cancel_stray_sheet(self, app, hwnd, name):
         """A paste that reached another KakaoTalk window opens its sheet there. When exactly one 파일 전송 sheet
@@ -1618,7 +1662,12 @@ class MacOS:
         by title after the press. leave is not available: what 채팅방 나가기 asks is unverified, and this app acts at
         once elsewhere (모두에게서 삭제), so leaving is done in KakaoTalk.
 
-        Pressed on the real app: pin, mute. Tested on fake trees only: read, hide."""
+        read on a room with nothing unread presses nothing: KakaoTalk disables 읽음 처리 then, so the menu is
+        cancelled and the result says unread 0 and already_read.
+
+        Pressed on the real app: pin, mute; read on an already-read room checked live (nothing pressed). Tested on
+        fake trees only: read on an unread room, hide. hide presses 조용한 채팅방으로 보관; your own chat's row offers
+        숨김 instead and is refused with menu_not_found."""
         if action not in LIST_ITEMS:
             raise KakaoError("not_supported", f"{action} is not a chat-list action")
         if action == "leave":
@@ -1633,9 +1682,12 @@ class MacOS:
             self._cancel(menu)
             raise KakaoError("not_supported", "the room is pinned, and unpinning is not available on macOS: "
                              "do it in KakaoTalk; nothing was clicked")
+        out = {"room": title, "action": action, "kind": "chat"}
+        if action == "read" and self._nothing_unread(row, menu):
+            self._cancel(menu)
+            return {**out, "unread": 0, "already_read": True}  # 읽음 처리 is disabled: nothing was pressed
         before = self._popups(app)
         self._press_row_item(row, menu, LIST_ITEMS[action])
-        out = {"room": title, "action": action, "kind": "chat"}
         try:
             self.sleep(0.5)
             new = [p for p in self._popups(app) if not any(p == b for b in before)]
@@ -1660,6 +1712,14 @@ class MacOS:
         except Exception:
             out = {"room": title, "action": action, "kind": "chat", "note": "pressed; the state was not read back"}
         return out
+
+    def _nothing_unread(self, row, menu):
+        """True when the room is already read: its row shows no 안읽음 count and the menu's one 읽음 처리 item is
+        disabled, which is how KakaoTalk offers it then (live, 26.10.0). A disabled item next to an unread count is
+        not this case and still fails as before."""
+        found = [k for k in _kids(menu) if _str(k, "AXRole") == "AXMenuItem" and _str(k, "AXTitle") == LIST_ITEMS["read"]]
+        return (not row["unread"] and len(found) == 1 and _get(found[0], "AXEnabled") is False
+                and self._matches(self._cell_title(row["cell"]), row["want"]))
 
     def leave_channel(self, title, confirm, limit=10, auto=False):
         self._unsupported("leaving rooms")

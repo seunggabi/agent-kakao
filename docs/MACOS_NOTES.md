@@ -169,6 +169,12 @@ Everything below works while KakaoTalk is in the background or on another Space,
 - The text area's `AXDescription` and `AXIdentifier` often fail with `kAXErrorFailure` (-25200), and retrying does
   not help. Read `AXValue` and treat that error as "no value" on optional attributes.
 - So `read_raw` needs no clipboard on macOS: walk the rows and build the lines `parse()` expects.
+- **New-message preview.** When the window is scrolled up and a message arrives, KakaoTalk lays a preview over the
+  bottom of the message list (26.10.0): a `프로필` button, a static text with the sender's name and a text area in
+  its own scroll area holding the start of the message. It stays until the list is scrolled down. That text area
+  is not the input: a text area whose centre lies inside the message list's viewport is never taken for it.
+  Before this was handled, a window showing the preview was not recognised as a chat window at all, so the room
+  could not be read or opened again (`room_not_found` after `채팅방 열기`).
 
 ### Long messages
 
@@ -182,6 +188,10 @@ Everything below works while KakaoTalk is in the background or on another Space,
   characters read back for a 948-character message), a static text `<name>님의 메시지`, and a close button. `full`
   reads the text area and closes the window with that button.
 - Sending up to the 1000-character limit, then editing and deleting that message, works and verifies.
+- With another chat window over the target window, `full` and `photo` still worked (26.10.0): bringing KakaoTalk to
+  the front and `AXRaise` on the chat put it on top before the hit-test. A pointer resting on the bubble shows a
+  share button beside it, not over the strip. When the hit-test still finds something else over the point, no
+  click is made; the chat is raised again and the click tried once more.
 
 ### Screenshots
 
@@ -246,6 +256,9 @@ The three buttons under the input have no AX actions. Their help texts are `추�
 - An image arrives as a photo (`사진`), anything else as `파일: <name>`.
 - macOS hands a path back from the pasteboard with Korean decomposed into jamo, so names are compared in composed
   form. Without that, a Korean file name was refused before anything was pasted.
+- Right after `osascript` puts a file on the pasteboard, reading it back can find the pasteboard empty for a moment
+  (no flavour at all; seen once in three runs, the next set read back fine). The read-back is polled for a second
+  and the file put once more before `send-file` gives up with `picker_unexpected`.
 - Only the plain text that was on the pasteboard is put back. An image, rich text or a file that was there is lost,
   so `send-file` refuses when the pasteboard holds something that is not text.
 
@@ -320,8 +333,11 @@ button. A window that does not have this shape is not closed.
   row to the top of the list, so the row's old element goes stale: look the row up again by title before reading
   the result. On a pinned room the item gains a submenu (`최상단으로`, `한 칸 위로`, `한 칸 아래로`), and then neither
   `AXPress` nor `AXPick` on it unpins; the menu just stays open. Unpinning is refused and left to the person.
-- `읽음 처리` is disabled when nothing is unread. Not pressed yet: `읽음 처리` on an unread room, `조용한 채팅방으로 보관`
-  and `채팅방 나가기`.
+- `읽음 처리` is disabled when nothing is unread (26.10.0, checked again on your own chat), so `room read` on such a
+  room presses nothing and reports it already read. Not pressed yet: `읽음 처리` on an unread room,
+  `조용한 채팅방으로 보관` and `채팅방 나가기`.
+- **Your own chat's row menu is shorter**: `채팅방 열기`, `채팅방 이름 설정`, `채팅방 상단 고정`, `알림`, `읽음 처리`,
+  `새폴더 만들기`, `숨김`. It has no `조용한 채팅방으로 보관`, so `room hide` is refused there.
 - **Reading the whole list is slow**: about 40 ms a row, 6 s for 157 rows, because off-screen cells are built on
   demand. Scan once to prove a title unique, then read only that row again.
 

@@ -94,6 +94,15 @@ def documents_dir():
     return pathlib.Path.home() / "Documents"
 
 
+def default_download_dir(platform=None):
+    """Where KakaoTalk saves received files unless download_dir says otherwise. Windows: Documents\\카카오톡 받은 파일.
+    macOS: the Downloads folder (the sandboxed app's own Downloads links there; live, 26.10.0), which also holds what
+    other apps downloaded."""
+    if (platform or sys.platform) == "darwin":
+        return pathlib.Path.home() / "Downloads"
+    return documents_dir() / "카카오톡 받은 파일"
+
+
 def kind_of(path):
     ext = path.suffix.lower()
     return next((k for k, exts in KINDS.items() if ext in exts), "other")
@@ -984,7 +993,7 @@ class Bridge:
         cfg = self.config()
         allowed = [self.data.resolve()]
         if cfg.get("files", True):
-            allowed.append(pathlib.Path(cfg.get("download_dir") or documents_dir() / "카카오톡 받은 파일").resolve())
+            allowed.append(pathlib.Path(cfg.get("download_dir") or default_download_dir()).resolve())
         if not any(path.is_relative_to(folder) for folder in allowed):
             raise KakaoError("path_not_allowed", "only images in agent-kakao's data folder, or KakaoTalk's download "
                              "folder unless files is false")
@@ -1454,7 +1463,7 @@ class Bridge:
         if not cfg.get("files", True):
             raise KakaoError("files_disabled", "\"files\" is false in config.json; set it to true (or remove it) to list "
                              "the KakaoTalk download folder")
-        folder = pathlib.Path(cfg.get("download_dir") or documents_dir() / "카카오톡 받은 파일")
+        folder = pathlib.Path(cfg.get("download_dir") or default_download_dir())
         if not folder.is_dir():
             raise KakaoError("download_dir_missing", f"{folder} does not exist; set download_dir in config.json")
         found = [f for f in folder.rglob("*") if f.is_file() and (kind is None or kind_of(f) == kind)]

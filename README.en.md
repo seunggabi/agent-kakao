@@ -194,7 +194,7 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `read_any` | `false` | read any chat by its exact title, not only allowlisted ones |
 | `send_any` | `false` | send to any chat by its exact title (refused while `send_enabled` is `false`) |
 | `files` | `true` | allow `files` and `ocr` on the download folder; it holds files from every room, so set `false` to keep agents out |
-| `download_dir` | `Documents\카카오톡 받은 파일` | where KakaoTalk saves files |
+| `download_dir` | Windows `Documents\카카오톡 받은 파일`, macOS `~/Downloads` | where KakaoTalk saves files. On macOS that folder also holds what other apps downloaded |
 | `safe_mode` | `false` | refuse `edit`, `unsend`, `send-file`, `schedule`, `autoreply`, `leave`, `leave-channels`, `selftest`, and hold scheduled messages; `init` asks too. `"strict"` also refuses `send`, `ask`, `flush` and `run` |
 | `mcp_tools` | `all` | MCP tool profile: `read`, `send` or `all` (`agent-kakao mcp --tools` overrides it) |
 | `leave_channels_max` | none | `leave-channels` leaves at most this many rooms per run; more is refused with `leave_cap` |
