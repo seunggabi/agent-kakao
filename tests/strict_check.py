@@ -34,7 +34,7 @@ def test_init_keeps_strict_on_yes():
     import sys
     for answer, want in (("", "strict"), ("y", "strict"), ("n", False)):
         with room({}, safe_mode="strict") as c:
-            answers = iter(["y", "", "", "", answer])
+            answers = iter(["y", "", "", "", "", "", answer])  # risk, title, send, files, room default, allow-any
             real_input, real_err = builtins.input, sys.stderr
             builtins.input, sys.stderr = (lambda prompt="": next(answers)), io.StringIO()
             try:

@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
+
+PackageIdentifier: seunggabi.agent-kakao
+PackageVersion: 1.2.0
+PackageLocale: en-US
+Publisher: seunggabi
+PublisherUrl: https://github.com/seunggabi
+PublisherSupportUrl: https://github.com/seunggabi/agent-kakao/issues
+PackageName: agent-kakao
+PackageUrl: https://github.com/seunggabi/agent-kakao
+License: MIT
+LicenseUrl: https://github.com/seunggabi/agent-kakao/blob/main/LICENSE
+ShortDescription: KakaoTalk for Windows as a CLI and MCP server for AI agents, with allowlisted rooms and send limits.
+Description: |-
+  agent-kakao lets AI agents (Claude Code, Codex, Cursor) and shell scripts read, send and organize messages in
+  allowlisted KakaoTalk chat rooms through a CLI and an MCP server. It is unofficial and not made or endorsed by Kakao.
+Moniker: agent-kakao
+Tags:
+- kakaotalk
+- mcp
+- ai-agent
+- cli
+ReleaseNotesUrl: https://github.com/seunggabi/agent-kakao/releases/tag/v1.2.0
+ManifestType: defaultLocale
+ManifestVersion: 1.12.0

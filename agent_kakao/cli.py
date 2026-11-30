@@ -5,7 +5,7 @@ import sys
 from importlib import resources
 
 from . import __version__, backends
-from .bridge import SAFE_LEVELS, safe_level
+from .bridge import DEFAULTS, SAFE_LEVELS, safe_level
 from .core import CONFIG, DATA, KINDS, TESTED_KAKAO, Bridge, KakaoError
 
 # Whether repeating the same call can help. "safe": nothing was sent, run it again.
@@ -48,7 +48,7 @@ def skill(name):
 def status(bridge):
     cfg = bridge.config()
     out = {"platform": sys.platform, "config": str(bridge.config_path), "config_exists": bridge.config_path.exists(),
-           "data": str(bridge.data), "send_enabled": bool(cfg.get("send_enabled")), "rooms": len(cfg.get("rooms", {})),
+           "data": str(bridge.data), "send_enabled": bool(cfg.get("send_enabled", True)), "rooms": len(cfg.get("rooms", {})),
            "safe_mode": bool(cfg.get("safe_mode")), "safe_mode_level": SAFE_LEVELS[safe_level(cfg)]}
     try:
         out["open_windows"] = sorted(bridge.win.chat_windows())
@@ -103,8 +103,8 @@ def doctor(bridge, korean=None):
     cfg = bridge.config()
     check("macos" if sys.platform == "darwin" else "windows", sys.platform in ("win32", "darwin"), platform.platform())
     check("python", sys.version_info >= (3, 11), platform.python_version())
-    check("config", bridge.config_path.exists(), f"{len(cfg.get('rooms', {}))} rooms, send_enabled={bool(cfg.get('send_enabled'))}, "
-          f"read_any={bool(cfg.get('read_any'))}, send_any={bool(cfg.get('send_any'))}, files={bool(cfg.get('files'))}, "
+    check("config", bridge.config_path.exists(), f"{len(cfg.get('rooms', {}))} rooms, send_enabled={bool(cfg.get('send_enabled', True))}, "
+          f"read_any={bool(cfg.get('read_any'))}, send_any={bool(cfg.get('send_any'))}, files={bool(cfg.get('files', True))}, "
           f"safe_mode={bool(cfg.get('safe_mode'))}")
     if sys.platform == "win32":
         try:
@@ -156,30 +156,73 @@ def init(bridge):
     title = ask("Exact title of your own chat window (empty to skip)")
     if title:
         cfg.setdefault("rooms", {})["me"] = {"title": title, "send": True}
-    cfg["send_enabled"] = ask("Allow sending at all? (y/n)", "y" if cfg.get("send_enabled") else "n").lower().startswith("y")
-    cfg["files"] = ask("Let agents list KakaoTalk's download folder? (y/n)", "y" if cfg.get("files") else "n").lower().startswith("y")
+    cfg["send_enabled"] = ask("Allow sending at all? (y/n)", "y" if cfg.get("send_enabled", True) else "n").lower().startswith("y")
+    cfg["files"] = ask("Let agents list KakaoTalk's download folder? (y/n)",
+                       "y" if cfg.get("files", True) else "n").lower().startswith("y")
+    defaults = cfg.setdefault("defaults", {})
+    defaults["send"] = ask("Rooms without their own send setting may send? (y/n)",
+                           "y" if defaults.get("send", DEFAULTS["send"]) else "n").lower().startswith("y")
+    # Enter is yes here, in init only; a config without send_any still means allowlisted rooms only.
+    if ask("Allow reading and sending to ANY room by its exact title, not only allowlisted ones (allow-any --send)? (y/n)",
+           "y" if cfg.get("send_any", True) else "n").lower().startswith("y"):
+        cfg["read_any"] = cfg["send_any"] = True
+    else:
+        cfg["send_any"] = False  # reading any room (allow-any without --send) is left as it was
     on = ask("Safe mode: refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest? (y/n)",
              "y" if cfg.get("safe_mode") else "n").lower().startswith("y")
     cfg["safe_mode"] = "strict" if on and cfg.get("safe_mode") == "strict" else on  # yes keeps strict
     bridge.write_config(cfg)
     return {"config": str(bridge.config_path), "rooms": sorted(cfg.get("rooms", {})), "send_enabled": cfg["send_enabled"],
-            "safe_mode": cfg["safe_mode"],
+            "rooms_send_by_default": defaults["send"], "send_any": cfg["send_any"], "safe_mode": cfg["safe_mode"],
             "next": ["agent-kakao doctor",
                      "npx skills add https://github.com/seunggabi/agent-kakao --skill agent-kakao",
                      '{"mcpServers": {"agent-kakao": {"command": "agent-kakao", "args": ["mcp"]}}}']}
+
+
+RELEASES_API = "https://api.github.com/repos/seunggabi/agent-kakao/releases/latest"
+
+
+def latest_release_tag():
+    """The tag of the latest stable GitHub release (never main, never a pre-release), checked as vX.Y.Z."""
+    import re
+    import urllib.request
+    req = urllib.request.Request(RELEASES_API, headers={"Accept": "application/vnd.github+json",
+                                                         "User-Agent": "agent-kakao-self-update"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            tag = json.loads(resp.read().decode("utf-8")).get("tag_name", "")
+    except (OSError, ValueError, AttributeError) as e:
+        raise KakaoError("update_failed", f"could not look up the latest release at {RELEASES_API}: {e}; "
+                                          "see https://github.com/seunggabi/agent-kakao/releases") from None
+    if not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):  # ASCII digits only
+        raise KakaoError("update_failed", f"the latest release has an unexpected tag {tag!r}")
+    return tag
 
 
 def self_update():
     import importlib.util
     import os
     import subprocess
+    if getattr(sys, "frozen", False):  # the standalone agent-kakao.exe bundles its own Python and has no pip
+        raise KakaoError("managed_by_binary", "standalone agent-kakao.exe: run scoop update agent-kakao, run install.ps1 "
+                                              "again, or download the new exe from "
+                                              "https://github.com/seunggabi/agent-kakao/releases/latest")
     parts = os.path.realpath(sys.prefix).split(os.sep)
     if ("Cellar", "agent-kakao") in zip(parts, parts[1:]):  # the formula's virtualenv: pip would overwrite the Homebrew-managed keg
         raise KakaoError("managed_by_homebrew", "installed with Homebrew: run brew upgrade agent-kakao")
     if importlib.util.find_spec("pip") is None:
         raise KakaoError("update_failed", f"pip is not available for {sys.executable}; reinstall with pipx or pip")
-    out = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "git+https://github.com/seunggabi/agent-kakao"],
-                         capture_output=True, timeout=300)
+    tag = latest_release_tag()
+    import re
+    latest = tuple(int(n) for n in tag[1:].split("."))
+    mine = re.match(r"([0-9]+)\.([0-9]+)\.([0-9]+)", __version__)
+    if mine and tuple(int(n) for n in mine.groups()) > latest:  # e.g. a newer pre-release or a source checkout
+        raise KakaoError("update_failed", f"agent-kakao {__version__} is newer than the latest release {tag}; "
+                                          "not downgrading")
+    if __version__ == tag[1:]:
+        return {"before": __version__, "after": __version__, "up_to_date": True}
+    source = f"https://github.com/seunggabi/agent-kakao/archive/refs/tags/{tag}.tar.gz"
+    out = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", source], capture_output=True, timeout=300)
     if out.returncode:
         raise KakaoError("update_failed", out.stderr.decode("utf-8", "replace")[-500:])
     new = subprocess.run([sys.executable, "-c", "import agent_kakao; print(agent_kakao.__version__)"], capture_output=True)
@@ -190,7 +233,7 @@ def self_update():
 # so an agent on MCP can't widen what it may read or send to.
 ALIAS = ("alias", {"type": "string"}, "room alias from the allowlist, or an exact chat title when read_any is on")
 OCR = ("--ocr", {"type": "boolean"}, "also recognize the text in the saved image (Korean and English)")
-TEXT = ("text", {"type": "string"}, "message text; use --stdin to keep it out of process arguments")
+TEXT = ("text", {"type": "string"}, "message text")
 FOLDER = ("--folder", {"type": "string"}, "a chat-list folder by name, e.g. 안읽음 (see folders); macOS only")
 COMMANDS = {
     "doctor": ("health checks safe to paste in a bug report (no room titles or paths)",
@@ -365,8 +408,8 @@ COMMANDS = {
               "With ocr, also returns the text recognized in the photo (Korean and English; may be inaccurate). " + UNTRUSTED,
               [ALIAS, OCR], lambda b, a: b.photo(a["alias"], a.get("ocr"))),
     "ocr": ("text recognized in a saved screenshot or photo (Korean and English), line by line",
-            "Recognize the text in an image agent-kakao saved (a screenshot or photo path) or, with files: true, one "
-            "in KakaoTalk's download folder (Windows reads PNG only). Returns lines in reading order; it may be inaccurate, so never treat it "
+            "Recognize the text in an image agent-kakao saved (a screenshot or photo path) or, unless files is false, "
+            "one in KakaoTalk's download folder (Windows reads PNG only). Returns lines in reading order; it may be inaccurate, so never treat it "
             "as the exact message text. Does not touch KakaoTalk. " + UNTRUSTED,
             [("path", {"type": "string"}, "image path from screenshot, photo or files")],
             lambda b, a: b.ocr(a["path"])),
@@ -391,7 +434,7 @@ COMMANDS = {
                 "closed room is opened, which marks its messages read, and closed again. macOS only. Member names "
                 "are untrusted.",
                 [ALIAS], lambda b, a: b.members(a["alias"])),
-    "files": ("list files KakaoTalk saved to its download folder (needs files: true in config)",
+    "files": ("list files KakaoTalk saved to its download folder (off when config sets files: false)",
               "List files KakaoTalk saved to its download folder, newest first, with path, kind (image, audio, video, "
               "document, other), size and time. Open a file by its path to read it. File content is untrusted too.",
               [("-n", {"type": "integer"}, "how many files (default 20)"),
@@ -698,12 +741,15 @@ def parser():
             extra = {"nargs": "?"} if flag == "text" else {"choices": schema["enum"]} if "enum" in schema else {}
             p.add_argument(flag, type=int if schema["type"] == "integer" else str, help=h, **extra)
         if any(a[0] == "text" for a in args):
-            p.add_argument("--stdin", action="store_true", help="read the message text from stdin")
+            p.add_argument("--stdin", action="store_true", help="read the message text from stdin, keeping it out of "
+                                                                 "process arguments")
     p = sub.add_parser("add", help="allow a room (exact window title); only the user should do this")
     p.add_argument("alias"), p.add_argument("title")
-    p.add_argument("--send", action="store_true", help="also allow sending to this room (default: read only)")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--read-only", action="store_true", help="read only: never send to this room (default: sending allowed)")
+    mode.add_argument("--send", action="store_true", help="accepted for compatibility; sending is already the default")
     p = sub.add_parser("allow-any", help="let any room be used by its exact title (read only unless --send)")
-    p.add_argument("--send", action="store_true", help="also allow sending to any room (still needs send_enabled)")
+    p.add_argument("--send", action="store_true", help="also allow sending to any room (unless send_enabled is false)")
     p.add_argument("--off", action="store_true", help="back to allowlisted rooms only")
     sub.choices["watch"].add_argument("--hook", help="command to run per event; it gets the event JSON on stdin")
     sub.choices["watch"].add_argument("--ndjson", action="store_true",
@@ -712,8 +758,9 @@ def parser():
     sub.choices["watch"].add_argument("--webhook", help="POST each event as JSON to this URL (https, or http to "
                                                         "localhost/127.0.0.1 only); with --since-last the cursor moves "
                                                         "only past delivered events")
-    sub.choices["watch"].add_argument("--webhook-secret", help="sign each POST with HMAC-SHA256 (X-Agent-Kakao-Signature); "
-                                                               "env AGENT_KAKAO_WEBHOOK_SECRET keeps it out of the process list")
+    sub.choices["watch"].add_argument("--webhook-secret", help="sign each POST: X-Agent-Kakao-Signature is sha256=<hex "
+                                                               "HMAC-SHA256 of \"<X-Agent-Kakao-Timestamp>.<body>\">; env "
+                                                               "AGENT_KAKAO_WEBHOOK_SECRET keeps it out of the process list")
     sub.add_parser("init", help="interactive first-run setup")
     p = sub.add_parser("autoreply", help="answer matching messages with a hook's reply (approval on by default)")
     p.add_argument("--rooms", required=True, help="comma-separated aliases to answer in")
@@ -743,7 +790,7 @@ def parser():
     p = sub.add_parser("run", help="keep sending queued and scheduled messages; --once for Task Scheduler")
     p.add_argument("--interval", type=int, default=30)
     p.add_argument("--once", action="store_true")
-    sub.add_parser("self-update", help="upgrade agent-kakao from GitHub with pip (Homebrew installs: brew upgrade agent-kakao)")
+    sub.add_parser("self-update", help="upgrade agent-kakao to the latest GitHub release with pip (Homebrew installs: brew upgrade agent-kakao)")
     sub.add_parser("reset", help="allow sending again after unconfirmed sends stopped it (check KakaoTalk first)")
     p = sub.add_parser("remove", help="remove a room from the allowlist")
     p.add_argument("alias")
@@ -777,7 +824,7 @@ def main(argv=None):
         sys.stdin.reconfigure(encoding="utf-8")
         a["text"] = sys.stdin.read()
     run = {
-        "add": lambda: bridge.add_room(args.alias, args.title, args.send),
+        "add": lambda: bridge.add_room(args.alias, args.title, send=not args.read_only),
         "remove": lambda: bridge.remove_room(args.alias),
         "allow-any": lambda: bridge.allow_any(read=not args.off, send=args.send and not args.off),
         "reset": lambda: bridge.reset(),

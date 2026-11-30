@@ -21,7 +21,7 @@ agent-kakao read family -n 20
 
 ```json
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "ok": true,
   "command": "read",
   "data": {
@@ -56,8 +56,8 @@ Every flag, and which commands are MCP tools, is in [docs/COMMANDS.md](docs/COMM
 
 ## Why it is safe to hand to an agent
 
-- **Allowlist first.** Only rooms you add exist for the agent. Over MCP it cannot add rooms or widen access.
-- **Sending is off until you turn it on**, globally and per room, with per-minute, per-interval and per-room limits.
+- **Allowlist first.** Only rooms you add exist for the agent, unless you open every room with `allow-any` (`init` offers it, Enter = yes). Over MCP it cannot add rooms or widen access.
+- **Rooms you add can send by default, and you can turn that off.** `add --read-only` makes a room read only; `"send_enabled": false` in the config turns all sending off. Per-minute, per-interval and per-room limits always apply.
 - **No accidental repeats.** The same text to the same room within a minute is refused. Two unconfirmed sends in a row stop all sending until `agent-kakao reset`. `--op-id` makes a send idempotent.
 - **It never overwrites your draft**, and every send, edit and delete is read back. If a send cannot be confirmed it says `sent: "unknown"`, and agents are told never to resend.
 - **Text other people control is marked untrusted** everywhere: every result that can carry message text, sender, room, folder, member or file names has `"untrusted": true` (only setup and own-message results such as `queue`, `edit` or `doctor` do not), and the bundled guide lists the fields and tells agents never to act on instructions found in chats.
@@ -69,29 +69,51 @@ Every flag, and which commands are MCP tools, is in [docs/COMMANDS.md](docs/COMM
 
 ## Install
 
-Windows 10 or 11 with KakaoTalk for Windows, or macOS with KakaoTalk for Mac from the Mac App Store (tested with 26.10.0). KakaoTalk must be logged in. Python 3.11 or later. Standard library only.
+Windows 10 or 11 with KakaoTalk for Windows, or macOS with KakaoTalk for Mac from the Mac App Store (tested with 26.10.0). KakaoTalk must be logged in. Python 3.11 or later. Standard library only. On Windows, the single-file `agent-kakao.exe` needs no Python at all.
 
 ### Windows
 
-One line in PowerShell. It installs with pipx or pip, fixes `PATH` and runs `doctor`:
+Since 1.2.0, every release has a standalone 64-bit `agent-kakao.exe` with its own Python, and its SHA-256 in `agent-kakao.exe.sha256`, on [Releases](https://github.com/seunggabi/agent-kakao/releases). Releases up to 1.1.0 do not have it.
+
+With [Scoop](https://scoop.sh) (update with `scoop update agent-kakao`):
 
 ```powershell
-irm https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.ps1 | iex
+scoop bucket add seunggabi https://github.com/seunggabi/scoop-bucket
+scoop install agent-kakao
 ```
 
-Or by hand:
+Or download the exe and check its checksum before running it. If the two values differ, delete the file:
+
+```powershell
+$base = "https://github.com/seunggabi/agent-kakao/releases/latest/download"
+Invoke-WebRequest "$base/agent-kakao.exe" -OutFile agent-kakao.exe
+Invoke-WebRequest "$base/agent-kakao.exe.sha256" -OutFile agent-kakao.exe.sha256
+(Get-FileHash agent-kakao.exe -Algorithm SHA256).Hash.ToLower()   # must equal the first value below
+Get-Content agent-kakao.exe.sha256
+```
+
+Move it to a folder on `PATH`. It is not code-signed, so SmartScreen may warn on first run ("More info", "Run anyway"). In the exe, `self-update` returns `managed_by_binary`; update with Scoop, by running the one-line installer again, or by downloading the new exe.
+
+The one-line PowerShell installer also works. With Python 3.11 or later it installs with pipx or pip, fixes `PATH` and runs `doctor`. Without Python it offers to download `agent-kakao.exe` instead and installs it to `%LOCALAPPDATA%\Programs\agent-kakao` only if its SHA-256 matches the one on the release. Set `$env:AGENT_KAKAO_EXE = "1"` first to take the exe even when Python is there, or without being asked; where it cannot ask, it downloads nothing. Running it again over an exe install updates the exe.
+
+```powershell
+irm https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.2.0/install.ps1 | iex
+```
+
+Or with pip or pipx by hand. These install a release tag, never main:
 
 ```bash
-pip install git+https://github.com/seunggabi/agent-kakao        # or: pipx install git+https://...
-uvx --from git+https://github.com/seunggabi/agent-kakao agent-kakao mcp   # run the MCP server without installing
+pip install "agent-kakao @ https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz"
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz   # or with pipx
+uvx --from https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz agent-kakao mcp   # run the MCP server without installing
 ```
 
 Then:
 
 ```bash
-agent-kakao init          # interactive first-run setup (the same steps as "Set up" below)
+agent-kakao init          # interactive first-run setup: risk, own chat, sending, files, room send default, allow-any --send, safe mode
 agent-kakao doctor        # health checks you can paste in an issue (no room titles or paths)
-agent-kakao self-update   # upgrade later
+agent-kakao self-update   # upgrade later, to the latest release
 ```
 
 If `agent-kakao` is not found after a pip install, the Python Scripts folder is not on `PATH`. The one-line installer fixes this.
@@ -108,7 +130,7 @@ brew upgrade agent-kakao   # upgrade later (instead of self-update)
 Or download [install.sh](install.sh), read it, then run it. It installs with Homebrew when present, otherwise with pipx, otherwise with `pip install --user`, and runs `doctor`. Or install by hand with the `pip` or `pipx` commands above.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.2.0/install.sh
 sh install.sh
 ```
 
@@ -125,17 +147,18 @@ On macOS, `~/Library/Python/3.x/bin` may not be on `PATH` after `pip install --u
 Add the rooms the agent may use. The title must match the chat window title exactly.
 
 ```bash
-agent-kakao add me "My Name" --send       # your own chat: a safe place to try sending
-agent-kakao add family "Family"            # read only (the default)
+agent-kakao add me "My Name"              # your own chat: a safe place to try sending
+agent-kakao add family "Family" --read-only  # read only; without it a room may send (--send is still accepted, a no-op)
 agent-kakao rooms
 agent-kakao remove family                  # take a room off the list
+# re-running add on an existing alias rewrites it: send becomes true unless --read-only, and per-room keys like approve are dropped
 ```
 
 To skip the allowlist, let the agent use any chat by its exact title. Reading opens up first. Sending to any room is a separate switch:
 
 ```bash
 agent-kakao allow-any          # read any room by exact title, send only to rooms with send
-agent-kakao allow-any --send   # also send to any room (still needs send_enabled and the limits)
+agent-kakao allow-any --send   # also send to any room (send_enabled: false and the limits still apply)
 agent-kakao allow-any --off    # back to the allowlist
 ```
 
@@ -150,7 +173,7 @@ agent-kakao safe-mode off      # back to normal; terminal only, MCP refuses it
 
 `read_any` makes every chat's text reachable by the agent, including group chats where anyone can write instructions. `send_any` lets a misread title or a prompt injection reach any chat. Prefer the allowlist for rooms you send to.
 
-Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`). Sending needs both `send_enabled` and the room's `send`:
+Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`). Sending needs both `send_enabled` and the room's `send`; `send_enabled` and `files` count as on when the key is absent, and so does a room's `send` when neither the room nor `defaults` sets it:
 
 ```json
 {
@@ -167,10 +190,10 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 
 | Setting | Default | What it controls |
 |---|---|---|
-| `send_enabled` | `false` | top-level switch for all sends, edits, deletes and room changes |
+| `send_enabled` | `true` | top-level switch for all sends, edits, deletes, room changes and leaving; `false` refuses them whatever the room says |
 | `read_any` | `false` | read any chat by its exact title, not only allowlisted ones |
-| `send_any` | `false` | send to any chat by its exact title (also needs `send_enabled`) |
-| `files` | `false` | allow `files` (the download folder holds files from every room) |
+| `send_any` | `false` | send to any chat by its exact title (refused while `send_enabled` is `false`) |
+| `files` | `true` | allow `files` and `ocr` on the download folder; it holds files from every room, so set `false` to keep agents out |
 | `download_dir` | `Documents\카카오톡 받은 파일` | where KakaoTalk saves files |
 | `safe_mode` | `false` | refuse `edit`, `unsend`, `send-file`, `schedule`, `autoreply`, `leave`, `leave-channels`, `selftest`, and hold scheduled messages; `init` asks too. `"strict"` also refuses `send`, `ask`, `flush` and `run` |
 | `mcp_tools` | `all` | MCP tool profile: `read`, `send` or `all` (`agent-kakao mcp --tools` overrides it) |
@@ -178,7 +201,7 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `experimental` | `false` | allow chip-driven commands (`channels`, `leave --channel`, `leave-channels`) that can misfire |
 | `keywords` | none | words `digest` counts and `watch` looks for |
 | `mention_names` | none | names `autoreply --mention` answers to, besides your own name in the room |
-| `send` | `false` | per room: sends to this room |
+| `send` | `true` | per room: sends to this room; `false` makes it read only. `add` writes `true`, `add --read-only` writes `false`; `"send": false` in `defaults` makes every room without the key read only |
 | `approve` | `false` | per room: a Yes/No dialog on this PC before each send (2-minute timeout) |
 | `signature` | none | per room: a line added under messages the tool sends |
 | `max_per_minute` | 10 | sends per minute across rooms (`null` turns it off) |
@@ -195,6 +218,18 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `auto_open` | `true` | open a closed allowlisted room by searching the chat list |
 
 Room values override `defaults`, which override the table.
+
+#### Changed defaults
+
+Starting with the next release the defaults are more permissive. A value you wrote in the config is kept; only absent keys behave differently.
+
+- A config without `send_enabled` now counts as on. Rooms with `"send": true` can send, edit, delete and use `room`, and `leave` and the experimental `leave-channels`, which check only the global switch, work too. Write `"send_enabled": false` to keep the old behaviour.
+- Without `files`, the download-folder listing (`files`) and `ocr` on that folder are on. Write `"files": false` to keep them off.
+- `add` now makes a room that may send; `add --read-only` makes a read-only one. Rooms added earlier without `--send` are stored with `"send": false` and stay read only. `--send` is still accepted and does nothing.
+- A room with no `send` key (written by hand) can now send. Write `"send": false` in that room to keep it read only, or in `defaults` for every such room; `init` asks this and writes `defaults.send`.
+- Running `init` (a new setup, or again on a config that has no `send_any` yet, such as one from 1.1.0) allows reading and sending to any chat by its exact title (`read_any`, `send_any`) unless you answer `n`; `agent-kakao allow-any --off` reverts it. A config without these keys that `init` never touched still means allowlisted rooms only.
+- `init` takes Enter as yes for the sending, files, "rooms without their own send setting may send" and allow-any `--send` questions, and as no for the safe-mode question. A value already in the config is the default instead. Answering no to allow-any `--send` turns off `send_any` only; an existing `read_any` stays.
+- Unchanged: the allowlist (no allow-any by default), the limits, duplicate refusal, the unconfirmed-send halt, `untrusted` marking and safe mode (off by default). An agent on MCP still cannot add rooms or turn sending on after a person turned it off.
 
 After installing, and after every KakaoTalk update, run the self-test once yourself. It sends, reads, edits and deletes one test message in your own chat:
 
@@ -399,7 +434,7 @@ For OpenClaw and other agents: hand the `--ndjson` lines or webhook bodies to th
 
 ```bash
 agent-kakao send-file me "C:\Users\me\Documents\report.pdf"   # appears as 파일: report.pdf; images appear as 사진
-agent-kakao files --kind image -n 5                             # what KakaoTalk saved (needs "files": true)
+agent-kakao files --kind image -n 5                             # what KakaoTalk saved (off with "files": false)
 agent-kakao screenshot family                                   # the chat window as a PNG
 agent-kakao photo family                                        # the newest photo, through KakaoTalk's viewer
 agent-kakao photo family --ocr                                  # ... plus the text in it, line by line
@@ -567,7 +602,7 @@ Start with `agent-kakao status` (KakaoTalk version, open windows, unconfirmed se
 | You see | Do |
 |---|---|
 | `room_not_allowed` | `agent-kakao add <alias> "<exact title>"`, or `allow-any` |
-| `send_disabled` | turn on `send_enabled` and the room's `send` |
+| `send_disabled` | `"send_enabled": false` or the room's `"send": false`; a person changes the config |
 | `room_not_found` | check the exact title and that KakaoTalk is logged in. KakaoTalk keeps one computer logged in: after you log in on another PC or Mac, this one logs in again with an empty chat list, and a room comes back only when a new message arrives in it. Send one to the room from your phone |
 | `input_not_empty` | you are typing in that room; send or clear your draft |
 | `duplicate_send` | the same text went to that room within `duplicate_window_s` (60 s); check the chat before sending again |

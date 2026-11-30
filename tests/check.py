@@ -115,7 +115,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 for label, kw, rooms, expected in (
     ("master switch off", {"send_enabled": False}, {"a": ROOM}, "send_disabled"),
-    ("room switch off", {}, {"a": {"title": "방"}}, "send_disabled"),
+    ("room switch off", {}, {"a": {"title": "방", "send": False}}, "send_disabled"),
     ("human says no", {"approve": False}, {"a": {**ROOM, "approve": True}}, "not_approved"),
 ):
     with tempfile.TemporaryDirectory() as tmp:
@@ -188,8 +188,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
 with tempfile.TemporaryDirectory() as tmp:
     b, win, clock, asked = bridge(tmp, {})
-    assert b.add_room("r", "방")["send"] is False, "rooms are read-only unless asked"
-    assert b.add_room("s", "방", send=True)["send"] is True
+    assert b.add_room("r", "방")["send"] is True, "added rooms may send unless made read-only"
+    assert b.add_room("s", "방", send=False)["send"] is False
     assert code(lambda: b.send("nope", "x")) == "room_not_allowed"
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -252,7 +252,8 @@ print("agent-kakao core check ok")
 
 with tempfile.TemporaryDirectory() as tmp:
     b, win, clock, asked = bridge(tmp, {})
-    assert code(lambda: b.files()) == "files_disabled", "the download folder spans every room, so it is opt-in"
+    b.write_config(json.loads(b.config_path.read_text("utf-8")) | {"files": False})
+    assert code(lambda: b.files()) == "files_disabled", "an explicit files: false turns the listing off"
     folder = pathlib.Path(tmp) / "받은 파일"
     folder.mkdir()
     for i, name in enumerate(["a.pdf", "b.m4a", "c.JPG", "d.xyz"]):
@@ -311,7 +312,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code(lambda: b.edit("a", "y")) == "not_own_message", "only when our message is the last one"
 
 with tempfile.TemporaryDirectory() as tmp:
-    b, win, clock, asked = bridge(tmp, {"a": {"title": "방"}})
+    b, win, clock, asked = bridge(tmp, {"a": {"title": "방", "send": False}})
     fake_edit(win)
     assert code(lambda: b.unsend("a")) == "send_disabled", "edit and delete need the send switches"
 with tempfile.TemporaryDirectory() as tmp:

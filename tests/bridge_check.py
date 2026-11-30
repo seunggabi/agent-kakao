@@ -145,7 +145,7 @@ def test_two_windows_with_one_title_is_ambiguous():
 
 
 def test_rooms_lists_open_state_and_send_switch():
-    with room({"a": ROOM, "b": {"title": "닫힌 방"}}) as c:
+    with room({"a": ROOM, "b": {"title": "닫힌 방", "send": False}}) as c:
         assert c.b.rooms() == [{"alias": "a", "title": "방", "open": True, "send": True},
                                {"alias": "b", "title": "닫힌 방", "open": False, "send": False}]
 
@@ -406,7 +406,7 @@ def test_selftest_cleans_up_even_when_a_step_fails():
 
 
 def test_selftest_reports_a_refused_send():
-    with room({"a": {"title": "방"}}) as c:
+    with room({"a": {"title": "방", "send": False}}) as c:
         r = c.b.selftest("a")
         assert r["ok"] is False and r["steps"] == [{"step": "send", "ok": False, "error": "send_disabled"}]
 
