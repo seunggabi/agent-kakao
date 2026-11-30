@@ -1639,6 +1639,33 @@ class MacOS:
     def leave_old_channels(self, cutoff, keep=(), limit=40, unknown="stop", preview=False):
         self._unsupported("leaving rooms")
 
+    # --- member list and chat-list folders (backends/maclists.py) ---
+
+    def chat_list_window(self):
+        return self._main_window(self._app())
+
+    def chat_list_table(self, main):
+        return self._list_table(main)
+
+    @_ax_errors
+    def member_list(self, hwnd):
+        """A group room's members (name, isSelf, role), from its 대화상대 N명 list, closed again afterwards."""
+        from . import maclists
+        self._chat(hwnd)
+        return maclists.members(self, hwnd.element)
+
+    @_ax_errors
+    def room_folders(self):
+        """The chat list's folders with their unread counts and which one is showing. Switches no folder."""
+        from . import maclists
+        return maclists.list_folders(self)
+
+    @_ax_errors
+    def folder_rooms(self, folder, limit, unread_only=False):
+        """The chat-list rows of one folder: switch to it through AXSelectedChildren (no mouse), read, switch back."""
+        from . import maclists
+        return maclists.in_folder(self, folder, limit, unread_only)
+
 
 # --- doctor: works whether or not the backend can be constructed ---
 

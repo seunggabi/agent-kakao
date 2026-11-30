@@ -1024,6 +1024,44 @@ class Bridge:
             r["readable"] = any_title or r["title"] in allowed
         return {**out, "note": "nothing was opened or marked read; channel rooms are counted, not named"}
 
+    def _mark_rooms(self, rooms):
+        """Add each chat-list row's allowlist alias (or None) and whether read/missed may open it."""
+        cfg = self.config()
+        aliases = {r["title"]: a for a, r in cfg.get("rooms", {}).items()}
+        any_title = bool(cfg.get("read_any") or cfg.get("send_any"))
+        for r in rooms:
+            r["alias"] = aliases.get(r["title"])
+            r["readable"] = any_title or r["alias"] is not None
+        return rooms
+
+    def folder_rooms(self, folder, limit=200, unread_only=False):
+        """The chat-list rows of one KakaoTalk folder (e.g. 안읽음), without opening any room. The backend switches to
+        the folder and back; folderRestored says whether the previous folder is showing again."""
+        if not folder or not folder.strip():
+            raise KakaoError("invalid_args", "folder is empty")
+        out = self.win.folder_rooms(folder.strip(), max(1, min(limit, 300)), unread_only)
+        self._mark_rooms(out["rooms"])
+        return {"untrusted": True, **out, "note": "nothing was opened or marked read; on macOS channel rooms cannot "
+                "be told apart and are listed like any room, as in unread"}
+
+    def folders(self):
+        """KakaoTalk's chat-list folders, their unread counts and which one is showing. Switches no folder."""
+        return {"untrusted": True, **self.win.room_folders()}
+
+    def members(self, alias):
+        """A group room's members from its 대화상대 list: name, isSelf, role (owner, staff or None)."""
+        room = self.room(alias)
+        if not getattr(type(self.win), "member_list_supported", True):  # before hwnd(): auto_open would mark it read
+            raise KakaoError("member_list_unsupported", "the member list is read on macOS only for now")
+        was_open = room["title"] in self.win.chat_windows()
+        hwnd = self.hwnd(room)
+        try:
+            out = self.win.member_list(hwnd)
+        finally:
+            if not was_open:
+                self.win.close_window(hwnd)
+        return {"untrusted": True, "room": alias, **out}
+
     def channels(self, limit=5):
         """Channel (business) rooms at the top of the 채널 filter, with how much of each looks like advertising."""
         self._experimental("channels")

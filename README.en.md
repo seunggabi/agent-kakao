@@ -37,6 +37,7 @@ Every command prints one JSON envelope like this, or an error with `code`, `mess
 |---|---|
 | Read | `read`, `history` (whole history), `full` (messages cut at ~500 characters), `recent` (several rooms at once) |
 | Catch up | `missed` (since my last message), `unread` (rooms with unread messages, without opening them), `digest` (per-room overview), `todos` (promises and deadlines, `--ics` for calendars) |
+| Room list and members (macOS) | `folders` (chat-list folders and unread counts), `rooms --folder 안읽음` (that folder's rooms, unopened), `members` (a group room's members, owner and staff) |
 | Search and logs | `search` (`--rank` for BM25), `stats`, `export` (Markdown or JSONL), `style` (how I write in a room) |
 | Send | `send` (`--dry-run`, `--op-id`), `send-file`, `ask`, `wait`, `edit`, `unsend`, `schedule`, queue while locked |
 | Automate | `watch` (keywords, a hook command, an NDJSON or webhook live feed, `--since-last`), `autoreply` (rules, a hook writes the reply, approval by default) |
@@ -232,6 +233,16 @@ agent-kakao todos --days 7 --ics    # promises, deadlines and dated events; date
 ```
 
 `missed` moves each room's catch-up point, so the next run starts where this one ended. Add `--peek` to look without moving it. Each room returns its newest 100 messages; when `omitted` is above 0, `--all` returns up to 2000, and the agent guide tells agents to read every message before they summarize. `unread` marks nothing read, and counts channel rooms without naming them. Feed its names to `read`, `missed --room` or `room <alias> read`. The `.ics` file lands in `~/.agent-kakao/data/exports/` and opens in Google, Outlook or Apple calendars.
+
+### Folders and members (macOS)
+
+```bash
+agent-kakao folders                 # chat-list folders, unread count per folder, which one shows; switches no folder
+agent-kakao rooms --folder 안읽음    # that folder's rooms without opening them; switched back afterwards
+agent-kakao members team            # a group room's members: name, isSelf, role (owner/staff/null)
+```
+
+`rooms --folder` (and `unread --folder`) switch the chat list to the folder through accessibility, with no mouse, read it, and put the previous folder and scroll position back (`folderChanged`, `folderRestored`). Each room carries `unread`, `muted`, `pinned` and `memberCount`; a value the row does not show readably is `null`. The ChatGPT folder is not a plain folder and cannot be selected (`folder_select_not_observed`). `members` opens the room's `대화상대 N명` list, reads it and closes it again; `complete` tells whether every member was read. The room's window must be open; with `auto_open` a closed room is opened (marking it read) and closed again. Both commands bring the main window to its chat list (창 > 채팅) first. 1:1 rooms and your own chat give `member_list_unavailable`. Windows does not support these yet (`member_list_unsupported`, `folder_unsupported`).
 
 A scheduled agent task can turn this into a morning message to your own chat:
 
