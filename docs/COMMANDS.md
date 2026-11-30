@@ -416,7 +416,7 @@ agent-kakao leave-channels [--only ONLY] [--keep KEEP] [--max MAX] [--older-than
 
 - `--only`: comma-separated channel titles to leave; default: every channel not kept
 - `--keep`: comma-separated channel titles to keep, e.g. banks
-- `--max`: rows to check at most
+- `--max`: rows to check at most (default 30, or leave_channels_max when set)
 - `--older-than`: only rooms whose newest message is older than this many days (oldest first)
 - `--unknown`: with --older-than, a room whose date cannot be read (card-only channels): stop, keep it, or leave it
 - `--preview`: with --older-than, list what would be left and leave nothing
@@ -430,7 +430,7 @@ agent-kakao leave-channels [--only ONLY] [--keep KEEP] [--max MAX] [--older-than
 | `add` | CLI only | allow a room (exact window title); only the user should do this |
 | `remove` | CLI only | remove a room from the allowlist |
 | `allow-any` | CLI only | let any room be used by its exact title (read only unless --send) |
-| `safe-mode` | `kakao_safe_mode` | refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest (on, off or status) |
+| `safe-mode` | `kakao_safe_mode` | refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest (on, strict: also every send, off or status) |
 | `doctor` | `kakao_doctor` | health checks safe to paste in a bug report (no room titles or paths) |
 | `selftest` | CLI only | send, read, edit and delete one test message in your own chat to check this KakaoTalk version |
 | `reset` | CLI only | allow sending again after unconfirmed sends stopped it (check KakaoTalk first) |
@@ -473,7 +473,7 @@ agent-kakao allow-any [--send] [--off]
 agent-kakao safe-mode <action>
 ```
 
-- `action`: on, off (CLI only) or status
+- `action`: on, strict, off (CLI only) or status
 
 ### doctor
 
@@ -510,5 +510,7 @@ agent-kakao skills <action> [name]
 ### mcp
 
 ```text
-agent-kakao mcp
+agent-kakao mcp [--tools TOOLS]
 ```
+
+- `--tools`: tool profile: read (17 read-only tools), send (read plus send, ask, wait, queue), or all (default, or config mcp_tools)
