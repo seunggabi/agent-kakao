@@ -1504,7 +1504,11 @@ def step_tester_media(s):
         raise Skip("tester did not send a file")
     if not s.files_dir:
         raise Skip("no download folder to list the tester's file in")
-    listed = s.ok("files", "-n", 10)["files"]
+    s.files_switch(True)  # the files step leaves the switch off
+    try:
+        listed = s.ok("files", "-n", 10)["files"]
+    finally:
+        s.files_switch(False)
     return {"photo_ocr": "ok" if "ocr" in shot else "error", "files_listed": len(listed)}
 
 
