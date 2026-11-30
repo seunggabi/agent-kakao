@@ -269,10 +269,29 @@ with tempfile.TemporaryDirectory() as tmp:
         cfg.write_text(json.dumps({"rooms": {"me": {"title": "나"}}, "files": True, "download_dir": str(downloads)}), "utf-8")
         assert b.ocr(downloads / "a.jpg")["untrusted"] is True
         assert code(lambda: b.ocr(downloads / "notes.txt")) == "not_an_image"
-        # Only files straight in the download folder (it may be all of ~/Downloads), symlinks resolved first.
+        # A folder set in download_dir keeps its subfolders; the macOS default (all of ~/Downloads) its top level only.
         (downloads / "sub").mkdir()
         (downloads / "sub" / "b.jpg").write_bytes(jpeg(64, 48))
-        assert code(lambda: b.ocr(downloads / "sub" / "b.jpg")) == "path_not_allowed"
+        assert b.ocr(downloads / "sub" / "b.jpg")["untrusted"] is True
+        import agent_kakao.bridge as bridge_mod
+        real_folder = bridge_mod.download_folder
+        bridge_mod.download_folder = lambda cfg, platform=None: (downloads, True)
+        try:
+            assert code(lambda: b.ocr(downloads / "sub" / "b.jpg")) == "path_not_allowed"
+            assert b.ocr(downloads / "a.jpg")["untrusted"] is True
+        finally:
+            bridge_mod.download_folder = real_folder
+        # A file swapped while it is read is refused.
+        swap = downloads / "swap.jpg"
+        swap.write_bytes(jpeg(64, 48))
+
+        def swapping(p, size):
+            swap.unlink()
+            swap.write_bytes(jpeg(64, 48))
+            return [("ok", None, None)]
+        ocr.engine_for = lambda platform=None: ("fake", swapping)
+        assert code(lambda: b.ocr(swap)) == "path_not_allowed"
+        ocr.engine_for = lambda platform=None: ("fake", lambda p, size: [("ok", None, None)])
         try:
             (downloads / "link.png").symlink_to(outside)
         except (OSError, NotImplementedError):

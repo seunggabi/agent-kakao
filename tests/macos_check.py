@@ -851,6 +851,18 @@ pressed = list(chat.pressed)
 assert w.list_action("열 방", "read") == {"room": "열 방", "action": "read", "kind": "chat", "unread": 0,
                                          "already_read": True}
 assert chat.menu.done == ["AXCancel"] and chat.pressed == pressed
+# A message that comes in while the menu is open: the row read again shows it, so already_read is not claimed.
+w3, chat3 = lister(["조용한 방"])
+real_menu = chat3._menu
+
+
+def menu_then_message(cell, info):
+    real_menu(cell, info)  # built while nothing is unread: 읽음 처리 disabled
+    info["unread"] = 1
+    chat3._render(info)
+chat3._menu = menu_then_message
+assert code(lambda: w3.list_action("조용한 방", "read")) == "menu_not_found" and chat3.pressed == []
+assert chat3.menu.done == ["AXCancel"]
 # A disabled 읽음 처리 next to an unread count is not that case: refused as before.
 w2, chat2 = lister([{"title": "새 방", "unread": 2}])
 chat2.disabled.add("읽음 처리")
@@ -1289,6 +1301,8 @@ def fake_run(argv, **kw):
     envs.append(kw.get("env") or {})
     if argv[0] == "/usr/bin/pbpaste":
         return Ran(b"text")
+    if argv[0] == "/usr/bin/osascript" and "writeObjects" in argv[2]:
+        return Ran(b"false\n" if argv[-1] == "/tmp/refused" else b"true\n")
     if argv[0] == "/usr/bin/osascript" and "furl" in argv[2]:
         return Ran("/tmp/a b\"; rm.pdf\n".encode())
     if argv[0] == "/usr/bin/osascript" and "clipboard info" in argv[2]:
@@ -1304,6 +1318,7 @@ mb = mac.macboard
 weird = '/tmp/a b"; rm.pdf'
 assert mb.text(fake_run) == b"text" and mb.put_text(b"x", fake_run) and calls[-1] == (["/usr/bin/pbcopy"], b"x")
 assert mb.put_file(weird, fake_run) and calls[-1][0][-1] == weird and weird not in calls[-1][0][2]
+assert not mb.put_file("/tmp/refused", fake_run), "a write the pasteboard refused is not taken for a put"
 assert mb.file(fake_run) == weird and mb.kinds(fake_run) == ["«class furl»", "string"]
 assert mb.only_non_text(["«class furl»"]) and not mb.only_non_text([]) and not mb.only_non_text(["string"])
 assert mb.only_non_text(["«class furl»", "string"]) and mb.only_non_text(["«class PNGf»", "string"])
@@ -1419,9 +1434,23 @@ for opens in ("none", "two", "chat", "plain"):
     left = list(d.opened)
     assert code(lambda: d.backend.newest_photo(d.h)) == "viewer_not_found", opens
     assert d.fronts == [True] and d.shots == [] and all(not w.stale for w in d.opened), "nothing closed: " + opens
+# Blocked once while another window comes up: the retry takes the window list again, so that window is not taken
+# for one the click opened, and the viewer is still found and closed.
+d = PhotoDesk("viewer")
+stray = Room("다른 창").window
+first_click = d.backend.click
+
+
+def blocked_by_stray(*a, **k):
+    if stray not in d.opened:
+        d.opened.append(stray)
+        raise KakaoError("click_blocked", "another window")
+    first_click(*a, **k)
+d.backend.click = blocked_by_stray
+assert d.backend.newest_photo(d.h)[0] == 864 and d.opened == [stray] and not stray.stale
 d = PhotoDesk()
 d.opens = "viewer"
-d.backend.run = lambda cmd, **kw: (_ for _ in ()).throw(subprocess.SubprocessError("no"))
+d.backend.run =lambda cmd, **kw: (_ for _ in ()).throw(subprocess.SubprocessError("no"))
 assert code(lambda: d.backend.newest_photo(d.h)) == "capture_failed" and d.opened == [] and d.fronts == [True]
 
 # Through Bridge.photo: the PNG passes through unchanged.

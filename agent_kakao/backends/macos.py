@@ -1336,6 +1336,9 @@ class MacOS:
                 self.sleep(0.3)
                 if not element_of(self._last_block(hwnd, wanted)[1]) == element:
                     raise KakaoError("bubble_not_found", "the chat changed before the click; nothing clicked") from e
+                # Taken again: a window that came up meanwhile must not count as one this click opened.
+                before = self._windows(app)
+                numbers = {n for n, _ in self.windows_of(self.pid)}
                 self.click(app, hwnd.element, element, count=count, where=where, locked=self.screen_locked)
         except BaseException:
             self._give_front(front, app)
@@ -1693,7 +1696,13 @@ class MacOS:
         out = {"room": title, "action": action, "kind": "chat"}
         if action == "read" and self._nothing_unread(row, menu):
             self._cancel(menu)
-            return {**out, "unread": 0, "already_read": True}  # 읽음 처리 is disabled: nothing was pressed
+            # 읽음 처리 is disabled: nothing was pressed. The row is read once more, so a message that came in while
+            # the menu was open is not reported as read.
+            again = self._row_again(table, row)
+            if again is None or again["unread"]:
+                raise KakaoError("menu_not_found", "the room changed while its menu was open (a new message?); "
+                                 "nothing was clicked")
+            return {**out, "unread": 0, "already_read": True}
         before = self._popups(app)
         self._press_row_item(row, menu, LIST_ITEMS[action])
         try:
