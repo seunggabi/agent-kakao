@@ -181,6 +181,9 @@ with tempfile.TemporaryDirectory() as tmp:
     r = b.watch(["nope"], (), duration=6, since_last=True, on_error=errors.append)
     assert r["events"] == [] and r["errors"] == {"nope": "room_not_allowed"}
     assert errors == [{"type": "error", "room": "nope", "code": "room_not_allowed"}]
+    cold = Bridge(data=b.data, config=b.config_path, now=b.now, sleep=b.sleep)
+    assert cold.watch(["nope"], (), duration=6)["errors"] == {"nope": "room_not_allowed"}
+    assert cold._win is None, "a room off the allowlist never starts the KakaoTalk backend"
 print("agent-kakao watch cursor check ok")
 
 

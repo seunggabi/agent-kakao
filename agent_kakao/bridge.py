@@ -187,7 +187,8 @@ class Bridge:
 
     def sync(self, alias):
         """Read the room and append unseen messages to its log. Return only the unseen ones."""
-        current = parse(self.win.read_raw(self.hwnd(self.room(alias))))
+        room = self.room(alias)  # the allowlist first, before the backend even starts
+        current = parse(self.win.read_raw(self.hwnd(room)))
         self.current = current
         saved = self.saved(alias)
         fresh = new_since(saved, current)
