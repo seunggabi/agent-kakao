@@ -53,7 +53,7 @@ SELF_LIMITS = {"min_interval_s": 1, "max_per_minute": 20}
 TESTER_LIMITS = {"min_interval_s": 3, "max_per_minute": 10}
 GAP_MARGIN_S = 0.5
 TESTER_PREFIX = "[agent-kakao 테스트"  # every message to the tester starts with it (see tester_messages)
-TESTER_MAX_SENDS = 7  # an intro, five numbered instructions and one automatic reply
+TESTER_MAX_SENDS = 10  # an intro, five numbered instructions, three copy bubbles and one automatic reply
 SELF, TESTER = "me", "tester"
 OWN_SENDER = "(나)"  # how the macOS backend names your own messages (backends/macos.py)
 # Commands that send, or change a chat or the chat list. --no-send refuses them (send --dry-run stays allowed).
@@ -318,6 +318,7 @@ class Suite:
         self.tester_send_on = False
         self.tester_lost = None  # why the tester room stopped answering mid-run, if it did
         self.tester_intro_sent = False
+        self.tester_copy_next = None  # the one bare text allowed next: the copy bubble of the last instruction
         self.previous, self.previous_run = load_previous(args.rerun) if args.rerun else ({}, None)
         self.procs = []
         self.mute_original = None  # the self chat's muted state before room_actions toggled it
@@ -355,8 +356,14 @@ class Suite:
                 raise Refused("tester not validated or not confirmed")
             if cmd in TEXT_SENDS:
                 text = stdin if "--stdin" in argv else (argv[2] if len(argv) > 2 and not argv[2].startswith("-") else "")
-                if not (text or "").startswith(TESTER_PREFIX):
-                    raise Refused("a message to the tester must start with the test prefix")
+                if (text or "").startswith(TESTER_PREFIX):
+                    if cmd in ("send", "ask"):
+                        self.tester_copy_next = None  # a new instruction; tell_tester sets its copy text after it
+                elif cmd in ("send", "ask") and text and text == self.tester_copy_next:
+                    self.tester_copy_next = None  # the bare copy bubble right after its instruction, once
+                else:
+                    raise Refused("a message to the tester must start with the test prefix (a bare copy bubble only "
+                                  "right after its instruction)")
             if cmd in ("send", "ask"):
                 if self.tester_sends >= TESTER_MAX_SENDS:
                     raise Refused(f"at most {TESTER_MAX_SENDS} messages to the tester per run")
@@ -1291,33 +1298,55 @@ def step_send_files(s):
 # ---- the tester room. Each step skips (never fails) without a tester or when the tester does not answer. ----
 
 def tester_messages(s):
-    """What the tester reads, in Korean, so it can be acted on without any other context: the step number, the exact
-    text to send back (or 답장 필요 없음) and the time limit. The same text is printed to the console as it goes out."""
+    """What the tester reads, in Korean, so it can be acted on without any other context. A step that needs a text
+    back sends two bubbles: the instruction (step number, time limit) and then, on its own, exactly the text to copy
+    and send back (the *_copy keys), so it can be copied as is. The same texts are printed to the console."""
     d, limit = s.digits, s.args.tester_timeout
     head = TESTER_PREFIX
+    copy = f"아래 말풍선을 그대로 복사해서 이 방에 보내 주세요 ({limit}초 안에)"
     return {
-        "intro": f"{head}] 지금부터 agent-kakao 자동 테스트를 시작합니다. 메시지 5개가 차례로 오고, 그중 4개에 답장을 "
-                 f"부탁드려요. 각 메시지에 보낼 글과 제한 시간이 적혀 있어요. 이 메시지는 답장 필요 없음",
-        "ask": f"{head} 1/5] 지금 이 방에 ok {d} 라고만 보내 주세요 ({limit}초 안에)",
-        "ping": f"{head} 2/5] 지금 이 방에 ping {d} 라고만 보내 주세요 ({limit}초 안에)",
-        "auto": f"{head} 3/5] 지금 이 방에 auto {d} 라고만 보내 주세요 ({limit}초 안에). 보내면 자동 응답이 하나 와요",
+        "intro": f"{head}] 지금부터 agent-kakao 자동 테스트를 시작합니다. 안내 5개가 차례로 와요. 3개는 안내 바로 아래 "
+                 f"말풍선을 그대로 복사해서 보내 주시면 되고, 1개는 사진과 파일을 보내 주시면 돼요. 이 메시지는 답장 필요 없음",
+        "ask": f"{head} 1/5] {copy}",
+        "ask_copy": f"ok {d}",
+        "ping": f"{head} 2/5] {copy}",
+        "ping_copy": f"ping {d}",
+        "auto": f"{head} 3/5] {copy}. 보내면 자동 응답이 하나 와요",
+        "auto_copy": f"auto {d}",
         "autoreply": f"{head} 자동응답] 자동 응답 확인 {d}. 답장 필요 없음",
         "edit": f"{head} 4/5] 이 메시지는 곧 수정된 뒤 삭제됩니다. 답장 필요 없음",
-        "media": f"{head} 5/5] 지금 이 방에 사진 한 장을 보낸 다음, 아무 파일 하나를 보내 주세요 (각각 {limit}초 안에)",
+        "media": f"{head} 5/5] 지금 이 방에 사진 한 장을 보낸 다음, 아무 파일 하나를 보내 주세요 (각각 {limit}초 안에). "
+                 f"복사할 말풍선은 없어요",
     }
 
 
+
+
 def tell_tester(s, key):
-    """Send one tester message (the intro first, once) and print it; returns the text."""
+    """Send one tester message (the intro first, once) and print it; returns the text. After an instruction that has a
+    copy bubble, exactly that bare text may go out next (Suite.guard allows it once), by send or by ask."""
     if key != "intro" and not s.tester_intro_sent:
         tell_tester(s, "intro")
-    text = tester_messages(s)[key]
+    msgs = tester_messages(s)
+    text = msgs[key]
     print(f"  tester <- {text}", file=sys.stderr, flush=True)
     s.ok("send", TESTER, "--stdin", stdin=text)
     s.pending[TESTER] = text
     if key == "intro":
         s.tester_intro_sent = True
+    s.tester_copy_next = msgs.get(f"{key}_copy")
     return text
+
+
+def copy_bubble(s, key):
+    """The bare copy text for the instruction just sent, as its own bubble; returns it."""
+    text = tester_messages(s)[f"{key}_copy"]
+    print(f"  tester <- {text}", file=sys.stderr, flush=True)
+    s.ok("send", TESTER, "--stdin", stdin=text)
+    s.pending[TESTER] = text
+    return text
+
+
 
 
 @step("tester", ["unread", "unread --folder"])
@@ -1354,9 +1383,8 @@ def need_go(s):
 @step("tester", ["ask", "ask --timeout", "ask --stdin"])
 def step_tester_ask(s):
     need_go(s)
-    if not s.tester_intro_sent:
-        tell_tester(s, "intro")
-    text = tester_messages(s)["ask"]
+    tell_tester(s, "ask")
+    text = tester_messages(s)["ask_copy"]
     print(f"  tester <- {text}", file=sys.stderr, flush=True)
     data = s.ok("ask", TESTER, "--stdin", "--timeout", s.args.tester_timeout, stdin=text,
                 timeout=s.args.tester_timeout + 120)
@@ -1364,7 +1392,7 @@ def step_tester_ask(s):
     if not data.get("replied"):
         raise Skip("tester did not reply")
     assert data["untrusted"] is True and data["messages"], "ask: replied without messages"
-    assert all(m["sender"] != OWN_SENDER for m in data["messages"]), "ask: a reply from yourself"
+    assert all(m["sender"] != OWN_SENDER for m in data["messages"]), "ask: our own copy bubble taken as the reply"
 
 
 @step("tester", ["watch --keywords", "watch --hook", "watch --webhook", "watch --webhook-secret", "wait",
@@ -1381,11 +1409,13 @@ def step_tester_watch(s):
                                  name=cursor)
         assert s.wait_for(s.cursor_file(cursor, TESTER).exists, 60), "watch: no baseline cursor"
         tell_tester(s, "ping")
+        copy_bubble(s, "ping")  # our own bubble: watch, wait and missed skip it by sender, not by text
         waited = s.ok("wait", TESTER, "--timeout", s.args.tester_timeout, timeout=s.args.tester_timeout + 120)
         if not waited["replied"]:
             s.stop(proc, err)
             raise Skip("tester did not reply")
         sender = waited["messages"][-1]["sender"]
+        assert sender != OWN_SENDER, "wait: our own copy bubble taken as the tester's reply"
         # Up to three polls after the reply is in (interval 5), plus room for a slow read.
         s.wait_for(lambda: out.exists() and "ping" in out.read_text("utf-8").lower(), 45, 2)
         code, envelope = s.stop(proc, err)
@@ -1419,6 +1449,7 @@ def step_tester_autoreply(s):
     need_go(s)
     key = f"auto {s.digits}"
     tell_tester(s, "auto")
+    copy_bubble(s, "auto")  # holds the keyword too; autoreply answers only messages from others
     reply = tester_messages(s)["autoreply"]
     hook = f"{shlex_quote(sys.executable)} -c \"print({reply!r})\""
     if s.tester_sends >= TESTER_MAX_SENDS:
@@ -1432,6 +1463,7 @@ def step_tester_autoreply(s):
         raise Skip("tester did not reply" if not first else
                    f"no reply sent: {first.get('skipped') or first.get('error') or 'unknown'}")
     assert sent[0]["reply"] == reply
+    assert key in sent[0].get("to", ""), "autoreply answered something other than the tester's auto text"
     s.pending[TESTER] = reply
 
 
@@ -1697,13 +1729,39 @@ def self_check():
     except Refused:
         pass
     msgs = tester_messages(Suite(parse_args(["--tester", "Kim", "--tester-timeout", "45"])))
-    assert all(m.startswith(TESTER_PREFIX) for m in msgs.values()), "a tester message without the prefix"
+    copies = {k: v for k, v in msgs.items() if k.endswith("_copy")}
     assert len(msgs) <= TESTER_MAX_SENDS, "more tester messages than the cap"
     for key, m in msgs.items():
+        if key in copies:
+            assert not m.startswith(TESTER_PREFIX) and re.fullmatch(r"(ok|ping|auto) \d{6}", m), f"copy bubble {key}: {m}"
+            assert key.removesuffix("_copy") in msgs and "복사해서" in msgs[key.removesuffix("_copy")]
+            continue
+        assert m.startswith(TESTER_PREFIX), f"tester message {key} without the prefix"
         assert "답장 필요 없음" in m or ("보내 주세요" in m and "45초 안에" in m), f"tester message {key} is unclear"
         if key not in ("intro", "autoreply"):
             assert re.search(r" \d/5\]", m), f"tester message {key} has no step number"
-    assert "ok " in msgs["ask"] and "ping " in msgs["ping"] and "auto " in msgs["auto"]
+    copier = Suite(parse_args(["--tester", "Kim"]))
+    copier.tester_ok = copier.tester_go = True
+    for argv, stdin in ((["send", TESTER, "--stdin"], "ping 123456"),):  # a bare text with no instruction before it
+        try:
+            copier.guard(argv, stdin)
+            raise AssertionError("a bare tester text went out without its instruction")
+        except Refused:
+            pass
+    copier.guard(["send", TESTER, "--stdin"], msgs["ping"])
+    copier.tester_copy_next = msgs["ping_copy"]  # what tell_tester sets after the instruction went out
+    try:
+        copier.guard(["send", TESTER, "--stdin"], "auto 123456")
+        raise AssertionError("a bare text other than the expected copy went out")
+    except Refused:
+        pass
+    copier.guard(["send", TESTER, "--stdin"], msgs["ping_copy"])
+    try:
+        copier.guard(["send", TESTER, "--stdin"], msgs["ping_copy"])
+        raise AssertionError("the copy bubble went out twice")
+    except Refused:
+        pass
+    assert copier.tester_sends == 2, "copy bubbles count toward the cap"
     # who the tester is: tester/테스터 found by itself, --tester overrides, --no-tester turns it off
     one = {"kind": None, "memberCount": None}
     chats = [{"title": "Me", "kind": "self", "memberCount": None}, {"title": "Tester", **one},
@@ -2036,6 +2094,9 @@ def cleanup(s):
         attempt(f"unsend {alias}", lambda a=alias: s.tidy(a))
         if s.pending.get(alias):
             s.leftovers.append(f"{alias}: the suite's last message is still in the chat")
+    if s.tester_sends:  # only the last message can be unsent, so earlier instructions and copy bubbles stay
+        s.leftovers.append(f"{TESTER}: up to {s.tester_sends} test messages (instructions, copy bubbles) stay in the "
+                           "room by design; agent-kakao unsends only the last one")
     attempt("restore mute", s.restore_mute)
     if s.left_files:
         s.leftovers.append(f"{SELF}: {s.left_files} file/photo messages stay (agent-kakao unsends text only)")

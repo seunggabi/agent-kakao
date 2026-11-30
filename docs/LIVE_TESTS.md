@@ -36,7 +36,8 @@ Things it leaves behind on purpose:
 - **Files and photos in your own chat.** The `send_files` step sends a PNG, a JPEG, a PDF and a .txt, and
   agent-kakao only unsends text. The step runs last among the self-chat steps.
 - **The tester's room keeps the instruction messages.** That means an intro, up to five numbered instructions (one
-  of them is deleted again for everyone) and one automatic reply. Each starts with `[agent-kakao 테스트`.
+  of them is deleted again for everyone), three bare copy bubbles and one automatic reply. All but the copy bubbles
+  start with `[agent-kakao 테스트`.
 
 ## Run it
 
@@ -147,13 +148,26 @@ suite checks that it is exactly one such row in 전체.
 1. Ask the tester to send you one message before the run while the room is closed, so `unread` has something to find.
 2. Run the suite. The tester room being there (or named with `--tester`) is the permission: nothing else is asked. The
    suite prints one line listing every message it will send, then goes on.
-3. An intro message goes first. It says that a test is starting, and that four of the five messages that follow ask
-   for a reply. Every message is a Korean instruction that can be followed without any other context: its step
-   number, the exact text to send back (or `답장 필요 없음`, no reply needed) and the time limit. For example:
-   `[agent-kakao 테스트 2/5] 지금 이 방에 ping 123456 라고만 보내 주세요 (45초 안에)`. The same text is printed on the
-   console as it goes out.
-4. At most seven messages go out per run: the intro, five instructions and one automatic reply. The tester room is
-   capped in the scratch config too (`max_sends`, `autoreply_max_per_hour: 1`).
-5. If the tester does not answer within `--tester-timeout`, the step is skipped with `tester did not reply`.
-6. If the tester room cannot be opened again mid-run (`room_not_found`), the remaining tester steps are skipped and the
+3. An intro message goes first and says a test is starting. Every instruction after it is in Korean and can be
+   followed without any other context: its step number, the time limit, and what to do. A step that needs a text back
+   sends it as a **second bubble with nothing else in it**, so the tester can copy it as is:
+
+   ```
+   [agent-kakao 테스트 2/5] 아래 말풍선을 그대로 복사해서 이 방에 보내 주세요 (45초 안에)
+   ping 123456
+   ```
+
+   A message that needs no answer says `답장 필요 없음` (no reply needed). Every text is printed on the console as it
+   goes out.
+4. Every message carries the `[agent-kakao 테스트` prefix, except a copy bubble. The runner allows one bare copy bubble,
+   and only its exact text, right after its own instruction.
+5. At most ten messages go out per run: the intro, five instructions, three copy bubbles and one automatic reply. The
+   tester room is capped in the scratch config too (`max_sends`, `autoreply_max_per_hour: 1`).
+6. The tester's replies are told apart from the suite's own copy bubbles by **sender**, never by their text:
+   - `ask`, `wait`, `watch`, `missed` and `autoreply` skip your own messages;
+   - the suite also checks that the reply's sender is not `(나)`.
+7. agent-kakao can unsend only the last message it sent in a room. So the suite unsends its last tester message in
+   cleanup when nothing came after it. Earlier instructions and copy bubbles stay in the room, which the report lists.
+8. If the tester does not answer within `--tester-timeout`, the step is skipped with `tester did not reply`.
+9. If the tester room cannot be opened again mid-run (`room_not_found`), the remaining tester steps are skipped and the
    rest of the run goes on.
