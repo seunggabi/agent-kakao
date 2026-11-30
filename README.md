@@ -110,7 +110,13 @@ python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
 
 ### macOS
 
-[install.sh](install.sh)를 내려받아 내용을 읽어 본 뒤 실행합니다. pipx가 있으면 pipx로, 없으면 `pip install --user`로 설치하고 `doctor`를 실행합니다. 위의 `pip`나 `pipx` 명령으로 직접 설치해도 됩니다.
+Homebrew로 설치합니다. Python도 Homebrew가 맞춰 줍니다.
+
+```bash
+brew install seunggabi/tap/agent-kakao
+```
+
+[install.sh](install.sh)를 내려받아 내용을 읽어 본 뒤 실행해도 됩니다. Homebrew가 있으면 Homebrew로, 없으면 pipx로, pipx도 없으면 `pip install --user`로 설치하고 `doctor`를 실행합니다. 위의 `pip`나 `pipx` 명령으로 직접 설치해도 됩니다.
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.sh
@@ -125,7 +131,7 @@ agent-kakao doctor        # 권한을 주기 전에는 accessibility 점검이 �
 
 `pip install --user`로 설치하면 `~/Library/Python/3.x/bin`이 PATH에 없을 수 있습니다. pipx는 이 문제가 없습니다.
 
-업데이트는 `self-update`로 합니다. GitHub에서 pip로 다시 설치하고, 결과에 이전 버전과 새 버전이 나옵니다.
+업데이트는 `self-update`로 합니다. GitHub에서 pip로 다시 설치하고, 결과에 이전 버전과 새 버전이 나옵니다. Homebrew로 설치했다면 `self-update` 대신 `brew upgrade agent-kakao`로 업데이트합니다.
 
 ```powershell
 agent-kakao self-update

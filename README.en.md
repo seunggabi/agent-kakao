@@ -94,7 +94,14 @@ If `agent-kakao` is not found after a pip install, the Python Scripts folder is 
 
 ### macOS
 
-Download [install.sh](install.sh), read it, then run it. It installs with pipx, or with `pip install --user` when pipx is missing, and runs `doctor`. Or install by hand with the `pip` or `pipx` commands above.
+With Homebrew, which also brings a suitable Python:
+
+```bash
+brew install seunggabi/tap/agent-kakao
+brew upgrade agent-kakao   # upgrade later (instead of self-update)
+```
+
+Or download [install.sh](install.sh), read it, then run it. It installs with Homebrew when present, otherwise with pipx, otherwise with `pip install --user`, and runs `doctor`. Or install by hand with the `pip` or `pipx` commands above.
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.sh
