@@ -42,8 +42,10 @@ Inspecting the app shows real room names and previews, so it needs the account o
 The app is sandboxed (`com.apple.security.app-sandbox`), with a container at
 `~/Library/Containers/com.kakao.KakaoTalkMac`. Relevant entitlements:
 
-- `files.downloads.read-write`: the app can write to `~/Downloads` without asking. Received files most likely land
-  there. Confirm with one real download before `files` and `photo` rely on it.
+- `files.downloads.read-write`: the app can write to `~/Downloads` without asking. The sandboxed app's own Downloads
+  folder links to `~/Downloads` (26.10.0), so `files` and `ocr` use `~/Downloads` when `download_dir` is not set.
+  This was inferred from that link, not from watching a save. Because the folder also holds other apps' downloads,
+  only its top level is read; a folder set in `download_dir` keeps its subfolders.
 - `files.user-selected.read-write` and `files.bookmarks.app-scope`: any other save folder goes through a picker.
 - `application-groups`: a shared group container exists. Do not read it or the app container. They hold the local
   database, which is out of scope (see [Responsible use](../README.en.md#responsible-use)).
@@ -72,8 +74,11 @@ Both options work. The backend starts on `ctypes` so the package stays stdlib-on
   as an `argv` item, never into the script source, because it comes from chats. Giving up, an error or a timeout all
   mean not approved.
 - **Screen lock**: `CGSessionCopyCurrentDictionary()` from CoreGraphics returns the session dictionary through
-  `ctypes`. The key `CGSSessionScreenIsLocked` is absent while unlocked. Its presence while locked, and whether AX
-  still answers then, are unverified.
+  `ctypes`. The key `CGSSessionScreenIsLocked` is absent while unlocked. `locked()` counts the session as locked when
+  there is no dictionary (no GUI session, such as a login over SSH), when that key is set, when
+  `kCGSSessionOnConsoleKey` is false (another user switched in) or when `kCGSessionLoginDoneKey` is false. When the
+  chat list cannot be reached and `locked()` is true, the error is `screen_locked` (retry `wait`), not
+  `chat_tab_unavailable`.
 - **Permissions**: `AXIsProcessTrusted()` reports the Accessibility grant of the process that hosts Python (the
   terminal, or the MCP client). Screen Recording is a separate grant, needed only for `screenshot` and `photo`.
 
@@ -256,9 +261,10 @@ The three buttons under the input have no AX actions. Their help texts are `추�
 - An image arrives as a photo (`사진`), anything else as `파일: <name>`.
 - macOS hands a path back from the pasteboard with Korean decomposed into jamo, so names are compared in composed
   form. Without that, a Korean file name was refused before anything was pasted.
-- Right after `osascript` puts a file on the pasteboard, reading it back can find the pasteboard empty for a moment
-  (no flavour at all; seen once in three runs, the next set read back fine). The read-back is polled for a second
-  and the file put once more before `send-file` gives up with `picker_unexpected`.
+- `set the clipboard to POSIX file` through `osascript` sometimes reported success and left the pasteboard empty (no
+  flavour at all, for every read-back over 2.4 s). The file is now put with `NSPasteboard writeObjects:` and an
+  `NSURL`, as Finder's copy does, and that call's result says whether the pasteboard took it. The read-back is still
+  polled for up to a second and the file put once more before `send-file` gives up with `picker_unexpected`.
 - Only the plain text that was on the pasteboard is put back. An image, rich text or a file that was there is lost,
   so `send-file` refuses when the pasteboard holds something that is not text.
 
@@ -360,7 +366,7 @@ Run against a real room with `agent-kakao` itself, KakaoTalk in the background o
 `add`, `rooms`, `read` (which opens the room from the list by itself), `history`, `unread`, `send`, `send --stdin`
 with three lines and an emoji, a message near the length limit, the duplicate block, `edit`, `unsend --everyone`,
 `unsend`, `screenshot`, and `send-file` with an image and with a text file whose name is Korean. Each send, edit and delete came back `verified: true` from the re-read. `agent-kakao mcp` lists the same
-31 tools as on Windows.
+tools as on Windows.
 
 Also run: `room <alias> mute` twice (on, then off again) and `room <alias> pin`.
 
@@ -376,8 +382,14 @@ Also run: `selftest` (send, read, edit, delete: all four steps verified), and `s
 the message at its minute and emptied the queue. A regular install from the repository (`pip install git+…` into
 a fresh environment) ships the backend and the agent guide, and its `doctor` passes.
 
-Not run on a real room: `room` with read or hide, `ask`, `wait` and `watch` (they need someone to answer), and the
-queue while the screen is locked. `leave` raises `unsupported_on_macos`: `채팅방 나가기` has never been pressed,
+Also run: `room <alias> read` on your own chat with nothing unread (nothing pressed, `already_read: true`).
+
+Run by the live suite ([LIVE_TESTS.md](LIVE_TESTS.md)) on 2026-12-01: `ask`, `wait`, `watch`, `missed` and
+`autoreply` against a real 1:1 room with a tester who answered (the `tester_ask`, `tester_watch`, `tester_missed` and
+`tester_autoreply` steps), and `watch` in your own chat (`watch_self`: no events, since your own messages are
+skipped).
+
+Not run on a real room: `room` read on an unread room, `room` hide, and the queue while the screen is locked. `leave` raises `unsupported_on_macos`: `채팅방 나가기` has never been pressed,
 and this app's `모두에게서 삭제` acts with no confirmation, so nothing may assume that leaving asks first.
 
 ## Still to inspect
@@ -394,6 +406,9 @@ With `--menus` it also prints menu-bar titles as they are; read that output befo
 - [ ] The filter chips above the chat list.
 - [ ] `저장하기` on a photo or file that can still be saved.
 - [ ] Whether KakaoTalk posts macOS notifications.
-- [ ] `CGSSessionScreenIsLocked` while locked, and AX while locked.
+- [x] `CGSSessionScreenIsLocked` while locked, and AX while locked. The live suite's preflight reads
+  `CGSSessionScreenIsLocked` from `ioreg` and stops on a locked screen. On a real locked screen the chat list could
+  not be reached through AX, which gave `chat_tab_unavailable` before #44; the chat-list paths now answer
+  `screen_locked` (retry `wait`) when `locked()` is true.
 - [ ] Keyboard shortcuts (search, close window).
 - [ ] Where a received file is saved.

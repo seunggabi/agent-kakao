@@ -76,7 +76,7 @@ Close it and run again.
 | `--rerun REPORT` | Run again the failed and skipped steps (including `run stopped`) of an earlier `--json` report, plus the steps they need in a fresh home. Each result shows `(was …)` and keeps a `history`. Steps not run again are carried over (`carried: true`), so the new report stays complete. |
 | `--home DIR` | Scratch home to use instead of a new temp folder. |
 | `--keep-home` | Keep the temp scratch home after the run instead of deleting it. |
-| `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps. Default: `~/Documents/카카오톡 받은 파일` if it exists; otherwise those steps skip. |
+| `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps; the suite sets it as `download_dir` in the scratch config. Default: the first of `~/Documents/카카오톡 받은 파일` and `~/Downloads/KakaoTalk` that exists; with neither, those steps skip. |
 | `--json FILE` | Machine-readable report: steps, timings, reasons, leftovers and coverage. It holds no room titles and no message text except the suite's own test strings. |
 | `--tester TITLE` | Exact title of the tester's 1:1 room (or env `AGENT_KAKAO_TESTER`). Default: the one 1:1 room titled `tester` or `테스터`. |
 | `--no-tester` | Run no tester steps. |

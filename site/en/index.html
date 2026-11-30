@@ -136,7 +136,7 @@
     <div class="wrap">
       <p class="kicker">Safety model</p>
       <h2 id="safety-h">Every message passes several gates</h2>
-      <p class="intro">Agents make mistakes, and chat rooms carry text written by other people. So the default is "no", and a person opens each gate.</p>
+      <p class="intro">Agents make mistakes, and chat rooms carry text written by other people. So a room is off limits until a person adds it, and every send passes these gates.</p>
       <ol class="gates">
         <li class="gate"><div><h3>Allowlist first</h3><p>Only rooms you add exist for the agent. Over MCP it cannot add rooms or widen its access. Adding rooms, <code>reset</code> and <code>leave</code> are CLI only.</p></div><span class="code">room_not_allowed</span></li>
         <li class="gate"><div><h3>Sending can be switched off</h3><p>Rooms you add can send by default. <code>add --read-only</code> makes a room read only, and <code>"send_enabled": false</code> in the config turns all sending off. A room can also ask for a Yes/No dialog before every send (<code>approve</code>).</p></div><span class="code">send_disabled</span></li>
@@ -248,7 +248,7 @@ run `agent-kakao skills get kakao` and follow it.</pre>
             <tr><th scope="row">Agent hookup</th><td class="us">CLI, MCP, skill</td><td>CLI, MCP, skill</td><td>CLI, MCP, skill</td><td>CLI (JSON), MCP skill definition, webhooks</td></tr>
             <tr><th scope="row">macOS permissions</th><td class="us">Accessibility (Screen Recording for <code>screenshot</code> and <code>photo</code>)</td><td>Accessibility (Screen Recording for photos)</td><td>Accessibility</td><td>Full Disk Access, Accessibility</td></tr>
             <tr><th scope="row">Send safeguards in the docs</th><td class="us">Allowlist, read-only rooms and a send off switch, rate and interval limits, duplicate refusal, circuit breaker, <code>--op-id</code>, <code>--dry-run</code>, approval dialog</td><td><code>operation_id</code> for idempotency; on <code>outcome_unknown</code>, look up <code>send_result</code> instead of resending; stops on same-name rooms or leftover drafts; on Windows checks login, lock, modal dialogs and live user input</td><td><code>--dry-run</code>; the skill previews before sending</td><td><code>--dry-run</code>; test with the self-chat (<code>--me</code>)</td></tr>
-            <tr><th scope="row">Strong at</th><td class="us">Allowlist first and conservative defaults; an agent on MCP can only narrow its scope (adding rooms, <code>reset</code> and turning safe mode off are for people)</td><td>Single binary with no runtime, OCR for photos</td><td>Native Swift CLI, image sending, self-healing AX paths</td><td>Fast search over long history and SQL queries, thanks to the database</td></tr>
+            <tr><th scope="row">Strong at</th><td class="us">Allowlist first and low send limits by default; an agent on MCP can only narrow its scope (adding rooms, <code>reset</code> and turning safe mode off are for people)</td><td>Single binary with no runtime, OCR for photos</td><td>Native Swift CLI, image sending, self-healing AX paths</td><td>Fast search over long history and SQL queries, thanks to the database</td></tr>
           </tbody>
         </table>
       </div>
