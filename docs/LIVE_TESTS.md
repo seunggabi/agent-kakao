@@ -77,7 +77,7 @@ Close it and run again.
 | `--rerun REPORT` | Run again the failed and skipped steps (including `run stopped`) of an earlier `--json` report, plus the steps they need in a fresh home. Each result shows `(was …)` and keeps a `history`. Steps not run again are carried over (`carried: true`), so the new report stays complete. |
 | `--home DIR` | Scratch home to use instead of a new temp folder. |
 | `--keep-home` | Keep the temp scratch home after the run instead of deleting it. |
-| `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps; the suite sets it as `download_dir` in the scratch config. Default: none is set, so `files` lists the product's own default folder, exactly as for a user (`~/Downloads`, top level only, on macOS; `Documents\카카오톡 받은 파일` on Windows), and the `files` step checks that this is the folder it listed. When that folder does not exist, those steps skip. |
+| `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps; the suite sets it as `download_dir` in the scratch config. Default: none is set, so `files` lists the product's own default folder, exactly as for a user (`~/Downloads`, top level only, on macOS; `Documents\카카오톡 받은 파일` on Windows), and the `files` step checks that this is the folder it listed (only when the CLI under test is this checkout's version, since another version may pick another default; otherwise a `NOTE:` says it was not checked). When that folder does not exist, those steps skip. |
 | `--json FILE` | Machine-readable report: steps, timings, reasons, leftovers and coverage. It holds no room titles and no message text except the suite's own test strings. |
 | `--tester TITLE` | Exact title of the tester's 1:1 room (or env `AGENT_KAKAO_TESTER`). Default: the one 1:1 room titled `tester` or `테스터`. |
 | `--no-tester` | Run no tester steps. |
@@ -125,8 +125,11 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
   `"<timestamp>.<body>"`), run in the tester room.
 - **Pin cannot be undone on macOS.** The suite presses pin only when your own chat is already pinned, and expects
   `not_supported`. Mute is toggled twice and must come back to where it was. The row can lag a toggle by a moment,
-  so the restore reads it again after a short pause before it toggles, and trusts the state `room mute` returns. If
-  the restore itself fails inside the step, the step still reports its own failure; cleanup tries the restore again.
+  so the restore reads it again after a short pause before it toggles, and after a toggle it waits up to 5 s for the
+  row itself to show the original state (`room mute`'s own answer comes from the same row, so it is not trusted
+  alone). Until the row confirms it, the restore stays pending: if it fails inside the step, the step still reports
+  its own failure and cleanup tries again; if cleanup cannot restore it either, a `LEFT:` line says mute is still not
+  back, and the run fails.
 - **Skipped on purpose:**
   - `leave` and `leave-channels`: destructive;
   - `channels`: marks channel rooms read;
@@ -164,8 +167,12 @@ What differs, and why:
 
 - **`--self-title` is required.** KakaoTalk for Windows draws its chat list itself, so the suite cannot read the rows
   to find your own chat or check that no other room has the same title. The suite still stops when a chat window with
-  that title is already open. Before the run, type the title into KakaoTalk's chat-list search and check that exactly
-  one room, your own chat, comes up; rename a friend saved under your own name first.
+  that title is already open. **The risk is real:** if a friend or a group has the same title, the self-chat steps'
+  test messages and files go to them, and nothing on Windows lets the suite notice: neither the chat list, nor the
+  window, nor the sender names (your own messages carry your display name in every room). Before the run, type the
+  title into KakaoTalk's chat-list search and check that exactly one room, your own chat, comes up; rename a friend
+  saved under your own name first. The preflight prints this warning and waits 10 s, before anything is sent, so
+  you can still press Ctrl+C.
 - **No tester steps.** The tester room cannot be checked to be a plain 1:1 room without the rows, and nothing is sent
   to a room that was not checked, so every tester step is skipped with that reason, even with `--tester`.
 - **Skipped or narrowed, with the reason in the report:**
@@ -179,10 +186,13 @@ What differs, and why:
 - **Stopping a watch.** On macOS the suite sends SIGINT. Windows has no SIGINT for another process, so `watch` and
   `autoreply` run in their own process group and get Ctrl+Break, which the CLI handles like Ctrl+C. Windows delivers
   it once the current poll's sleep ends (up to `--interval`, 5 s here). The final envelope must still say
-  `"stopped": "signal"`. The self-check stops a real child process this way, and CI runs that check on Windows.
+  `"stopped": "signal"`. The self-check stops a real child process this way, and CI runs that check on Windows. A
+  watch, autoreply or MCP server that does not stop is killed with its whole process tree (`taskkill /T /F`), since a
+  pip launcher or the one-file exe runs the real CLI as a child that would otherwise outlive the suite.
 - **Your own messages in `watch`.** Windows names your own messages with your display name, learned from the first
   verified send (the `send_op` step). Run the self-chat steps in order, or `watch_self` may count its own message.
-- **Hooks** run through `cmd.exe`, so the suite quotes their arguments for `cmd.exe`.
+- **Hooks** run through `cmd.exe`, so the suite puts each argument in double quotes. `cmd.exe` expands `%VAR%` even
+  inside quotes, so a path holding `%` or `"` is refused (the step skips) instead of being quoted wrongly.
 - **The scratch home.** Windows has no 0700 mode. The temp scratch home sits in your own `%TEMP%`, which only your
   account can open; a `--home` you name keeps that folder's own permissions, so pick one inside your profile.
 
