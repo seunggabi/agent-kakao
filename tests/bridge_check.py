@@ -380,6 +380,24 @@ def test_send_file_confirms_a_photo_album_and_rejects_a_missing_file():
         assert code(lambda: c.b.send_file("a", str(c.tmp / "없음.jpg"))) == "file_not_found"
 
 
+def test_send_file_confirms_a_photo_identical_to_the_ones_before_it():
+    """Live: a png, then a jpg. The png read 10:05 when it was confirmed, later as 10:00 (the chat carries the time
+    over), so the log and the chat disagree and the jpg, the same 사진 again, was never new to the log: unknown."""
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[상대] [09:00] 글", "[나] [10:00] 사진", "[나] [10:05] 사진"]
+        c.b.sync("a")
+        c.win.lines[-1] = "[나] [10:00] 사진"
+        pic = c.tmp / "b.jpg"
+        pic.write_bytes(b"x")
+        c.win.send_file = lambda hwnd, path: c.win.lines.append("[나] [10:00] 사진")
+        r = c.b.send_file("a", str(pic))
+        assert r["sent"] is True and r["verified"] is True, r
+        c.win.send_file = lambda hwnd, path: None  # nothing arrives: one more 사진 is still needed
+        other = c.tmp / "c.jpg"
+        other.write_bytes(b"x")
+        assert c.b.send_file("a", str(other))["sent"] == "unknown"
+
+
 # --- unread, selftest ---
 
 def test_unread_marks_which_rooms_may_be_read_and_clamps_the_count():

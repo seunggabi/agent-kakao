@@ -1048,17 +1048,25 @@ class Bridge:
         self._save_state(state)
         shown = re.compile(r"^(사진( \d+장)?|동영상)$") if kind_of(path) in ("image", "video") else None
         me = self._me(alias, state)
+
+        def ours(m):  # only ours when we know our name: "사진 보내줘" from someone else must not look like our photo
+            return me in (None, m["sender"]) and (m["text"] == f"파일: {path.name}" or bool(shown and shown.match(m["text"])))
+
+        def run(msgs):  # how many of the newest messages in a row look like this send
+            return next((i for i, m in enumerate(reversed(msgs)) if not ours(m)), len(msgs))
+        # Read by _gates right before the press. Photos in a row are identical messages (사진, ours, and a time the
+        # chat may carry over from an earlier one), so the log cannot always tell the new one apart: one more of
+        # them at the bottom of the chat counts too.
+        before = run(self.current or [])
         for _ in range(15):
             self.sleep(0.6)
             try:
                 fresh = self.sync(alias)
             except KakaoError:
                 continue
-            # Only the newest message counts, and only ours when we know our name: "사진 보내줘" from someone else
-            # must not look like our photo.
+            # Only the newest message counts.
             last = fresh[-1] if fresh else None
-            if last and me in (None, last["sender"]) and (
-                    last["text"] == f"파일: {path.name}" or (shown and shown.match(last["text"]))):
+            if (last and ours(last)) or run(self.current) > before:
                 state["unconfirmed"] = 0
                 self._save_state(state)
                 return {"sent": True, "verified": True, "file": str(path), "bytes": path.stat().st_size}
