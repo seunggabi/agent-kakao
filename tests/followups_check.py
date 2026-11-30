@@ -249,4 +249,15 @@ def test_pre_release_tags_never_bump_package_managers():
         assert run(script, TAG="v1.2.0", NEWEST="true", **{token: ""})["go"] == "false", token
 
 
+def test_live_suite_self_check_passes_here():
+    """The manual live suite's --self-check (#33, #34) on macOS and Windows alike: static checks and fakes only. It
+    starts no agent-kakao CLI and touches no KakaoTalk; the suite itself never runs here."""
+    suite = pathlib.Path(__file__).resolve().parent / "live" / "live_check.py"
+    env = {k: v for k, v in os.environ.items() if k not in ("AGENT_KAKAO_LIVE", "COVERAGE_PROCESS_START")}
+    out = subprocess.run([sys.executable, str(suite), "--self-check"], capture_output=True, timeout=300,
+                         env={**env, "PYTHONUTF8": "1"})
+    text = (out.stdout + out.stderr).decode("utf-8", "replace")
+    assert out.returncode == 0 and "live suite self-check ok" in text, text[-3000:]
+
+
 run_all(globals(), "followups")

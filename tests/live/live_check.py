@@ -1,4 +1,4 @@
-"""Manual real-device regression suite for agent-kakao on macOS. NOT run in CI.
+"""Manual real-device regression suite for agent-kakao on macOS and Windows. NOT run in CI.
 
 It drives the installed CLI (and its MCP server over stdio) against the real KakaoTalk app, sending only to your own
 chat (나와의 채팅) and, when one is configured and has agreed, to one 1:1 room of a human tester. See docs/LIVE_TESTS.md.
@@ -7,7 +7,8 @@ chat (나와의 채팅) and, when one is configured and has agreed, to one 1:1 r
     python3 tests/live/live_check.py --self-check     # static checks only: starts no CLI, touches nothing
 
 Safety rules this file keeps:
-- Refuses to run without AGENT_KAKAO_LIVE=1, and only on macOS.
+- Refuses to run without AGENT_KAKAO_LIVE=1, and only on macOS or Windows. On Windows the chat list cannot be read,
+  so --self-title is required and the tester steps are skipped (the tester room cannot be checked to be 1:1 there).
 - A scratch AGENT_KAKAO_HOME (a new temp dir, or --home with the suite's marker file); never ~/.agent-kakao.
 - Commands run one after another. Before the first step and after every step the composer of each target room is
   probed with `send --dry-run`; an edit in progress or a draft stops the run.
@@ -27,10 +28,12 @@ import hmac
 import http.server
 import io
 import json
+import functools
+import importlib
 import os
 import pathlib
+import queue
 import re
-import select
 import shutil
 import signal
 import struct
@@ -187,16 +190,86 @@ def rendered_png(folder, lines, stem="render"):
     return png.read_bytes()
 
 
-def token_image(folder, text):
+def token_image(folder, text, platform=None):
     """The run token for the ocr step, in a real font. Vision misreads the blocky 5x7 GLYPHS now and then (6 as 5,
-    a 0 or 8 dropped: about 6 tokens in 14 measured), so token_png is only the fallback when the macOS tools fail."""
+    a 0 or 8 dropped: about 6 tokens in 14 measured), so token_png is only the fallback when the macOS tools fail,
+    and what Windows (no cupsfilter or sips) always gets."""
+    if (platform or sys.platform) != "darwin":
+        return token_png(text)
     try:
         return rendered_png(folder, [text], stem="token")
     except (OSError, subprocess.SubprocessError):
         return token_png(text)
 
 
+def repo_module(name):
+    """A module of this checkout's agent_kakao, imported by path from next to this file, never from the current
+    folder: the Windows session checks and the product's default download folder."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    return importlib.import_module(name)
+
+
+@functools.lru_cache(maxsize=1)
+def windows_backend():
+    """The product's Win32 helper (backends/windows.py); building it only loads user32 and kernel32."""
+    return repo_module("agent_kakao.backends.windows").Win32()
+
+
 LOCKED_MESSAGE = "the screen is locked: unlock it and keep it unlocked during the run"
+NOT_RUNNING_MESSAGE = "KakaoTalk is not running: start it and log in"
+NO_MAIN_WINDOW_MESSAGE = ("KakaoTalk's main window (the chat list) cannot be reached: open KakaoTalk, log in and leave "
+                          "its main window open")
+WINDOWS_NO_LIST = "Windows: the chat list's rows and folders cannot be read (owner-drawn, no text)"
+
+
+def session_locked(platform=None, win=None):
+    """The lock check before the run and before every step: ioreg on macOS, the Windows backend's locked() (the
+    input desktop cannot be opened while the session is locked or on the secure desktop) on Windows."""
+    if (platform or sys.platform) == "win32":
+        return bool((win or windows_backend()).locked())
+    return screen_is_locked()
+
+
+def kakao_process_running(tasklist_text=None):
+    """Whether KakaoTalk.exe is running, from `tasklist` (touches no app). When tasklist itself fails the answer is
+    True, and the main-window check after it decides."""
+    if tasklist_text is None:
+        try:
+            tasklist_text = subprocess.run(["tasklist", "/FI", "IMAGENAME eq KakaoTalk.exe", "/NH", "/FO", "CSV"],
+                                           capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
+        except (OSError, subprocess.TimeoutExpired):
+            return True
+    return '"kakaotalk.exe"' in tasklist_text.lower()
+
+
+def windows_preflight(win=None, running=None):
+    """None when this Windows session is ready for the run; otherwise why not, in the order a person fixes it: the
+    session is locked, KakaoTalk is not running, or its main window (which every chat-list action starts from) is
+    not there. Starts no CLI and clicks nothing."""
+    win = win or windows_backend()
+    if win.locked():
+        return LOCKED_MESSAGE
+    if not (kakao_process_running() if running is None else running):
+        return NOT_RUNNING_MESSAGE
+    if not win.kakao_exe():  # found through the main window's title, as the product finds it
+        return NO_MAIN_WINDOW_MESSAGE
+    return None
+
+
+def interrupt(proc, platform=None):
+    """Ctrl+C for a watch or autoreply the suite started: SIGINT on macOS. On Windows a child cannot get SIGINT, so it
+    runs in its own process group (popen_flags) and gets CTRL_BREAK_EVENT, which the CLI handles as SIGBREAK, the same
+    way as Ctrl+C."""
+    if (platform or sys.platform) == "win32":
+        proc.send_signal(getattr(signal, "CTRL_BREAK_EVENT", 1))
+    else:
+        proc.send_signal(signal.SIGINT)
+
+
+def popen_flags(platform=None):
+    """creationflags for a child that interrupt() may stop: its own process group on Windows."""
+    return getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) if (platform or sys.platform) == "win32" else 0
 
 
 def screen_is_locked(ioreg_text=None):
@@ -342,7 +415,7 @@ class Suite:
         self.self_title = args.self_title
         self.tester_title = None if args.no_tester else args.tester or os.environ.get("AGENT_KAKAO_TESTER") or None
         self.home = self.env = self.cli_path = None
-        self.files_dir = None
+        self.tester_note = None  # why there is no tester room, when there is none
         self.ready = False  # preflight done: only then may cleanup touch KakaoTalk
         self.home_created = False  # made by new_home in this run: deleted at the end unless --keep-home
 
@@ -542,18 +615,25 @@ class Suite:
         self.pending[alias] = None
         return data
 
-    def restore_mute(self):
-        """Toggle mute until the self chat's row reads as it did before (at most twice), by what the row shows."""
+    def restore_mute(self, settle=1.0):
+        """Toggle mute until the self chat's row reads as it did before (at most twice). The row can still show the
+        old state right after a toggle, so a row that differs is read again after a short settle before toggling; and
+        a toggle that returns its new state (`room mute` reads the row back) is taken at its word."""
         if self.mute_original is None:
             return
         for _ in range(2):
             row = self.self_row()
+            if row is not None and row.get("muted") is not None and row["muted"] != self.mute_original:
+                time.sleep(settle)
+                row = self.self_row()
             if row is None or row.get("muted") is None:
                 raise AssertionError("mute state unreadable; check the own chat's notifications by hand")
             if row["muted"] == self.mute_original:
                 self.mute_original = None
                 return
-            self.ok("room", SELF, "mute")
+            if self.ok("room", SELF, "mute").get("muted") == self.mute_original:
+                self.mute_original = None
+                return
         raise AssertionError("mute could not be restored; check the own chat's notifications by hand")
 
     def tidy(self, alias):
@@ -569,14 +649,39 @@ class Suite:
         for item in self.ok("queue")["items"]:
             self.ok("cancel", item["id"])
 
+    def download_dir(self):
+        """The folder `files` must list: --download-dir when given, else the product's own default
+        (bridge.default_download_dir: Documents\\카카오톡 받은 파일 on Windows, ~/Downloads on macOS)."""
+        if self.args.download_dir:
+            return pathlib.Path(self.args.download_dir).expanduser()
+        return repo_module("agent_kakao.bridge").default_download_dir()
+
     def files_switch(self, on):
+        """files on or off. On, download_dir is written only for --download-dir: without it the product picks its
+        default folder itself, exactly as for a user (an explicit download_dir would also list subfolders)."""
         cfg = self.config()
+        cfg.pop("download_dir", None)
         if on:
-            cfg["files"], cfg["download_dir"] = True, str(self.files_dir)
+            cfg["files"] = True
+            if self.args.download_dir:
+                cfg["download_dir"] = str(self.download_dir())
         else:  # files is on unless the config says false (1.2.0), so off is written out
             cfg["files"] = False
-            cfg.pop("download_dir", None)
         self.write_config(cfg)
+
+    def list_files(self, *extra):
+        """`files` with the switch on, and off again after; its data. Skip when the folder does not exist."""
+        self.files_switch(True)
+        try:
+            out = self.run("files", *extra)
+        finally:
+            self.files_switch(False)
+        if not out.get("ok"):
+            code = (out.get("error") or {}).get("code")
+            if code == "download_dir_missing":
+                raise Skip("KakaoTalk's download folder does not exist yet (nothing received?); pass --download-dir")
+            raise AssertionError(f"files: expected ok, got {code}")
+        return out["data"]
 
     def last_messages(self, alias, n=5):
         return self.ok("read", alias, "-n", n)["messages"]
@@ -594,21 +699,23 @@ class Suite:
         folder = self.home / "live"
         folder.mkdir(exist_ok=True)
         out, err = folder / f"{name}.out", folder / f"{name}.err"
-        proc = subprocess.Popen([self.cli_path, *argv], stdout=out.open("wb"), stderr=err.open("wb"),
-                                stdin=subprocess.DEVNULL, env=self.env, cwd=self.home)
+        with out.open("wb") as stdout, err.open("wb") as stderr:  # the child keeps its own handles
+            proc = subprocess.Popen([self.cli_path, *argv], stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
+                                    env=self.env, cwd=self.home, creationflags=popen_flags())
         self.procs.append(proc)
         return proc, out, err
 
     def stop(self, proc, err_path, timeout=30):
-        """SIGINT, then the final envelope from the last stderr line."""
+        """Ctrl+C (interrupt: SIGINT, or CTRL_BREAK_EVENT on Windows), then the final envelope from the last stderr
+        line."""
         if proc.poll() is None:
-            proc.send_signal(signal.SIGINT)
+            interrupt(proc)
         try:
             proc.wait(timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(10)
-            raise AssertionError("watch did not stop within 30s of SIGINT") from None
+            raise AssertionError("watch did not stop within 30s of the interrupt") from None
         finally:
             if proc in self.procs:
                 self.procs.remove(proc)
@@ -628,7 +735,8 @@ class Suite:
         return check()
 
     def images(self):
-        """Test images in the data folder (ocr only reads there): fixture PNG with a run tag, JPEG, HEIC, token PNG."""
+        """Test images in the data folder (ocr only reads there): fixture PNG with a run tag, JPEG, HEIC (made with
+        sips, so macOS only), token PNG."""
         folder = self.home / "data" / "live"
         folder.mkdir(parents=True, exist_ok=True)
         out = {}
@@ -656,7 +764,7 @@ def step_status(s):
     data = s.ok("status")
     assert data["config_exists"] is True, "status: config_exists is false"
     assert data["safe_mode"] is False and data.get("safe_mode_level") == "off", "status: safe mode is not off at start"
-    assert data["platform"] == "darwin", "status: not macOS"
+    assert data["platform"] == sys.platform, f"status: platform {data['platform']!r}, not {sys.platform!r}"
     if data.get("unconfirmed_sends"):
         raise AssertionError("status: unconfirmed_sends is not 0 in a fresh scratch home")
 
@@ -666,7 +774,7 @@ def step_doctor(s):
     data = s.ok("doctor")
     failed = [c["check"] for c in data.get("checks", []) if not c.get("ok")]
     assert data.get("checks"), "doctor: no checks"
-    hard = [c for c in failed if c in ("macos", "python", "config", "accessibility", "kakaotalk_running")]
+    hard = [c for c in failed if c in ("macos", "windows", "python", "config", "accessibility", "kakaotalk_running")]
     assert not hard, f"doctor: failing checks {hard}"
     return {"failing_checks": failed}
 
@@ -730,6 +838,10 @@ def step_init(s):
 
 @step("read", ["folders", "rooms --folder"])
 def step_folders(s):
+    if sys.platform == "win32":
+        s.err("folder_unsupported", "folders")
+        s.err("folder_unsupported", "rooms", "--folder", "안읽음")
+        raise Skip(WINDOWS_NO_LIST + "; folders and rooms --folder answer folder_unsupported, as expected")
     before = s.ok("folders")
     names = [f["name"] for f in before["folders"]]
     assert sum(1 for f in before["folders"] if f["selected"]) == 1, "folders: not exactly one selected"
@@ -747,6 +859,9 @@ def step_folders(s):
 def step_unread(s):
     data = s.ok("unread", "-n", 5)
     assert isinstance(data["rooms"], list) and len(data["rooms"]) <= 5, "unread -n 5: not a list of at most 5 rooms"
+    if sys.platform == "win32":
+        s.err("folder_unsupported", "unread", "--folder", "안읽음", "-n", 20)
+        return {"unread_rooms": len(data["rooms"]), "unread --folder": "folder_unsupported (Windows)"}
     data = s.ok("unread", "--folder", "안읽음", "-n", 20)
     assert all(r.get("unread") for r in data["rooms"]), "unread --folder: a room without unread"
     return {"unread_rooms": len(data["rooms"])}
@@ -889,7 +1004,7 @@ def step_ocr(s):
     notes = {}
     for ext in ("png", "jpg", "heic"):
         if ext not in imgs:
-            notes[ext] = "skipped: sips could not make it"
+            notes[ext] = "skipped: sips could not make it" if sys.platform == "darwin" else "skipped: made with sips, macOS only"
             continue
         data = s.ok("ocr", imgs[ext])
         hits = fixture_hits(ocr_text(data))
@@ -911,26 +1026,23 @@ def step_ocr(s):
 
 @step("read", ["files", "files -n", "files --kind"])
 def step_files(s):
+    """Lists the folder the product picks itself (bridge.default_download_dir), or --download-dir when given."""
     s.files_switch(False)
     s.err("files_disabled", "files")
-    folder = s.files_dir
-    if not folder:
-        raise Skip("no KakaoTalk download folder found; pass --download-dir")
-    s.files_switch(True)
-    try:
-        data = s.ok("files", "-n", 5)
-        assert len(data["files"]) <= 5 and data["folder"] == str(folder), "files -n 5: more than 5 files, or another folder"
-        s.ok("files", "--kind", "image")
-    finally:
-        s.files_switch(False)
-    return {"files": data["total"]}
+    data = s.list_files("-n", 5)
+    want = str(s.download_dir())
+    assert data["folder"] == want, "files: listed another folder than the product's default (or --download-dir)"
+    assert len(data["files"]) <= 5, "files -n 5: more than 5 files"
+    s.list_files("--kind", "image")
+    return {"files": data["total"], "folder": "--download-dir" if s.args.download_dir else "product default"}
 
 
 
 
 @step("read", ["members"])
 def step_members_self(s):
-    s.err("member_list_unavailable", "members", SELF)
+    # Windows reads no member list at all, and says so before it opens the room
+    s.err("member_list_unsupported" if sys.platform == "win32" else "member_list_unavailable", "members", SELF)
 
 
 @step("read", ["self-update"])
@@ -942,28 +1054,44 @@ def step_self_update(s):
 
 
 class Mcp:
-    def __init__(self, suite, *extra):
-        suite.record(["mcp", *extra])
-        self.proc = subprocess.Popen([suite.cli_path, "mcp", *extra], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    def __init__(self, suite, *extra, command=None):
+        """command: the server's argv instead of `<cli> mcp ...` (the self-check's stand-in server)."""
+        if command is None:
+            suite.record(["mcp", *extra])
+            command = [suite.cli_path, "mcp", *extra]
+        self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, env=suite.env, cwd=suite.home)
         self.next = 0
+        # A thread reads the answers: select() works on pipes on macOS only, never on Windows.
+        self.lines = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in iter(self.proc.stdout.readline, b""):
+            self.lines.put(line)
+        self.lines.put(b"")  # the server exited
 
     def call(self, method, params=None, timeout=300):
         self.next += 1
         rid = self.next
-        self.proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}},
-                                          ensure_ascii=False) + "\n").encode("utf-8"))
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}},
+                                              ensure_ascii=False) + "\n").encode("utf-8"))
+            self.proc.stdin.flush()
+        except OSError:  # the pipe broke: the server is gone
+            raise AssertionError("mcp: the server exited") from None
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            ready, _, _ = select.select([self.proc.stdout], [], [], 1)
-            if ready:
-                line = self.proc.stdout.readline()
-                if not line:
-                    raise AssertionError("mcp: the server exited")
-                msg = json.loads(line)
-                if msg.get("id") == rid:
-                    return msg
+            try:
+                line = self.lines.get(timeout=min(1.0, max(0.01, deadline - time.monotonic())))
+            except queue.Empty:
+                continue
+            if not line:
+                self.lines.put(b"")  # stays exited for the next call
+                raise AssertionError("mcp: the server exited")
+            msg = json.loads(line)
+            if msg.get("id") == rid:
+                return msg
         raise AssertionError(f"mcp: no answer to {method} within {timeout}s")
 
     def tool(self, name, arguments=None):
@@ -996,6 +1124,8 @@ MCP_CALLS = {
     "kakao_send": ({"alias": SELF, "text": PREFIX + "mcp dry run", "dry_run": True}, "ok"),
     "kakao_photo": ({"alias": SELF}, "any"), "kakao_watch": ({"rooms": SELF, "duration": 6, "interval": 5}, "ok"),
 }
+# What Windows answers instead: it reads no chat-list folders and no member list (backends/windows.py).
+MCP_WINDOWS = {"kakao_folders": "folder_unsupported", "kakao_members": "member_list_unsupported"}
 MCP_SKIPPED = {
     "kakao_send_file": "sends a file: covered by the send_files step", "kakao_schedule": "covered by the schedule step",
     "kakao_edit": "covered by edit_unsend", "kakao_unsend": "covered by edit_unsend", "kakao_room": "toggles the room",
@@ -1018,6 +1148,8 @@ def step_mcp(s):
         unplanned = sorted(set(tools) - set(MCP_CALLS) - set(MCP_SKIPPED))
         assert not unplanned, f"mcp tools with no plan here: {unplanned}"
         for name, (arguments, expected) in MCP_CALLS.items():
+            if sys.platform == "win32":
+                expected = MCP_WINDOWS.get(name, expected)
             if s.args.quick and name == "kakao_history":
                 continue  # --quick: no whole-history scroll
             if name not in tools:
@@ -1192,6 +1324,12 @@ def step_safe_mode(s):
 
 @step("send", ["room", "room read", "room mute"])
 def step_room_actions(s):
+    if sys.platform == "win32":
+        marked = s.run("room", SELF, "read")
+        read_result = "ok" if marked["ok"] else marked["error"]["code"]
+        assert marked["ok"] or read_result == "not_supported", f"room read: {read_result}"
+        raise Skip(f"{WINDOWS_NO_LIST}, so mute and pin cannot be read back; room read: {read_result}, mute was not "
+                   "toggled")
     row = s.self_row()
     if row is None:
         raise AssertionError("the self chat row is not in 전체")
@@ -1206,10 +1344,15 @@ def step_room_actions(s):
     try:
         first = s.ok("room", SELF, "mute")
         second = s.ok("room", SELF, "mute")
-    finally:
-        s.restore_mute()
-    after = s.self_row()
-    assert after and after.get("muted") == row["muted"], "mute was not restored"
+    except BaseException:
+        try:  # the toggle's own failure is what the report shows; cleanup tries the restore once more
+            s.restore_mute()
+        except Exception as e:  # noqa: BLE001
+            s.notes.append(f"room_actions: mute not restored after the failure ({e})")
+        raise
+    s.restore_mute()
+    restored = s.wait_for(lambda: (s.self_row() or {}).get("muted") == row["muted"], 5)  # the row may lag a toggle
+    assert restored, "mute was not restored"
     if "muted" in first:
         assert first["muted"] != row["muted"] and second.get("muted", row["muted"]) == row["muted"], \
             "room mute: the first toggle did not change it or the second did not bring it back"
@@ -1269,8 +1412,9 @@ def watch_self(s, with_webhook):
         assert code == 0 and envelope and envelope["ok"], "watch: unclean stop"
         assert envelope["data"].get("stopped") == "signal", "watch: not stopped by the signal"
         events = [json.loads(x) for x in out.read_text("utf-8").splitlines() if x.strip()]
-        # Own messages are never events (bridge.watch skips sender == me; macOS always knows "me"), so the self
-        # chat must give none; the tester room checks that a message from someone else gives exactly one.
+        # Own messages are never events (bridge.watch skips sender == me; macOS always knows "me", Windows learned
+        # it from the first verified send, send_op's), so the self chat must give none; the tester room checks that a
+        # message from someone else gives exactly one.
         assert not events, f"watch: {len(events)} events for own messages, expected 0"
         assert envelope["data"].get("events", 0) == 0, "watch: the final envelope counts events for own messages"
         if sink:
@@ -1333,8 +1477,10 @@ def step_send_files(s):
         if label == "jpg":
             assert pathlib.Path(s.ok("photo", SELF)["path"]).is_file(), "photo: no PNG for the jpg"
         out[label] = "sent"
-    if s.files_dir:
-        s.ok("files", "-n", 10)
+    try:
+        out["files"] = f"{s.list_files('-n', 10)['total']} listed"
+    except Skip as e:
+        out["files"] = f"skipped: {e}"
     return out
 
 
@@ -1551,17 +1697,15 @@ def step_tester_media(s):
         tell_tester(s, "file")
     if not s.wait_for(lambda: sent_since_instruction(r"^파일: "), s.args.tester_timeout, 10):
         raise Skip("tester did not send a file")
-    if not s.files_dir:
-        raise Skip("no download folder to list the tester's file in")
-    s.files_switch(True)  # the files step leaves the switch off
-    try:
-        listed = s.ok("files", "-n", 10)["files"]
-    finally:
-        s.files_switch(False)
+    listed = s.list_files("-n", 10)["files"]  # the files step leaves the switch off; list_files turns it on and off
     return {"photo_ocr": "ok" if "ocr" in shot else "error", "files_listed": len(listed)}
 
 
-def shlex_quote(text):
+def shlex_quote(text, platform=None):
+    """One argument of a --hook command line, which the CLI runs with shell=True: sh quoting, or cmd.exe's on
+    Windows."""
+    if (platform or sys.platform) == "win32":
+        return subprocess.list2cmdline([text])
     import shlex
     return shlex.quote(text)
 
@@ -1569,9 +1713,11 @@ def shlex_quote(text):
 # ---- the run ----
 
 def parse_args(argv=None):
-    ap = argparse.ArgumentParser(description="agent-kakao manual live regression suite (macOS, your own chat only)")
+    ap = argparse.ArgumentParser(description="agent-kakao manual live regression suite (macOS or Windows, your own "
+                                             "chat only)")
     ap.add_argument("--cli", default="agent-kakao", help="agent-kakao executable to test (default: on PATH)")
-    ap.add_argument("--self-title", help="exact window title of your own chat; default: the one 전체 row of kind self")
+    ap.add_argument("--self-title", help="exact window title of your own chat; default on macOS: the one 전체 row of "
+                                         "kind self; required on Windows")
     ap.add_argument("--home", help="scratch AGENT_KAKAO_HOME (default: a new temp dir)")
     ap.add_argument("--json", help="write the JSON report here")
     ap.add_argument("--only", help="comma-separated step names to run")
@@ -1579,7 +1725,8 @@ def parse_args(argv=None):
                                                        "the steps they need) again; each result shows the old status")
     ap.add_argument("--skip", help="comma-separated step names to leave out")
     ap.add_argument("--no-send", action="store_true", help="read-side steps only; the runner refuses every send")
-    ap.add_argument("--download-dir", help="KakaoTalk's download folder for the files steps")
+    ap.add_argument("--download-dir", help="KakaoTalk's download folder for the files steps (default: the product's "
+                                           "own default, which is left unset in the config)")
     who = ap.add_mutually_exclusive_group()
     who.add_argument("--tester", help="exact title of a 1:1 room whose person agreed to help (env AGENT_KAKAO_TESTER); "
                                       "default: the one 1:1 room titled tester or 테스터, if any")
@@ -1710,6 +1857,130 @@ def coverage_plan(surface=None):
 
 
 
+def windows_self_check():
+    """The platform branches with fakes, on any OS: the Windows preflight, lock check, stop signal and hook quoting;
+    mute restore, the files folder and the MCP reader. Starts no agent-kakao and touches no KakaoTalk."""
+    class FakeWin:
+        def __init__(self, locked=False, exe="C:\\KakaoTalk\\KakaoTalk.exe"):
+            self.is_locked, self.exe = locked, exe
+
+        def locked(self):
+            return self.is_locked
+
+        def kakao_exe(self):
+            return self.exe
+    assert session_locked("win32", FakeWin(locked=True)) is True and session_locked("win32", FakeWin()) is False
+    assert windows_preflight(FakeWin(locked=True), running=True) == LOCKED_MESSAGE, "a locked session goes first"
+    assert windows_preflight(FakeWin(), running=False) == NOT_RUNNING_MESSAGE
+    assert windows_preflight(FakeWin(exe=None), running=True) == NO_MAIN_WINDOW_MESSAGE
+    assert windows_preflight(FakeWin(), running=True) is None
+    assert kakao_process_running('"KakaoTalk.exe","10424","Console","1","312,400 K"\r\n')
+    assert not kakao_process_running("INFO: No tasks are running which match the specified criteria.\r\n")
+    sent = []
+
+    class FakeProc:
+        def send_signal(self, sig):
+            sent.append(sig)
+    interrupt(FakeProc(), "win32")
+    interrupt(FakeProc(), "darwin")
+    assert sent == [getattr(signal, "CTRL_BREAK_EVENT", 1), signal.SIGINT], sent
+    assert popen_flags("win32") == 0x200 and popen_flags("darwin") == 0, "Windows children get their own group"
+    assert shlex_quote("C:\\a b\\hook.jsonl", "win32") == '"C:\\a b\\hook.jsonl"'
+    assert shlex_quote("/a b/hook.jsonl", "darwin") == "'/a b/hook.jsonl'"
+    # Windows: no chat-list rows, so no tester; the own chat's title is only checked against open windows
+    assert pick_tester(None, "Kim", "Me")[0] is None and "tester steps skipped" in pick_tester(None, None, "Me")[1]
+    check_self_title(None, "Me", ["Kim"])
+    try:
+        check_self_title(None, "Me", ["Me"])
+        raise AssertionError("Windows: an open window titled like the own chat was accepted")
+    except SystemExit:
+        pass
+    assert set(MCP_WINDOWS) <= set(MCP_CALLS), "MCP_WINDOWS names a tool that is not called"
+    # restore_mute: a row that still shows the toggle is read again after the settle; a toggle's answer counts
+    for reads, answers, toggles in (([True, False], [], 0), ([True, True], [{"muted": False}], 1),
+                                    ([True, True, False], [{}], 1), ([True, True, True, True], [{}, {}], 2)):
+        muted = Suite(parse_args([]))
+        muted.mute_original, calls = False, []
+        rows, said = list(reads), list(answers)
+        muted.self_row = lambda rows=rows: {"muted": rows.pop(0)} if rows else {"muted": True}
+
+        def toggle(*argv, said=said):
+            calls.append(argv)
+            return said.pop(0)
+        muted.ok = toggle
+        try:
+            muted.restore_mute(settle=0)
+            restored = True
+        except AssertionError:
+            restored = False
+        assert len(calls) == toggles and restored is (toggles < 2), (reads, answers, calls)
+    # files: the product's own default folder unless --download-dir; the switch goes off again; no folder is a skip
+    with tempfile.TemporaryDirectory() as tmp:
+        for argv, folder in (([], None), (["--download-dir", tmp], tmp)):
+            files = Suite(parse_args(argv))
+            files.home = pathlib.Path(tmp)
+            files.write_config({"rooms": {}, "download_dir": "stale"})
+            files.files_switch(True)
+            assert files.config().get("download_dir") == folder and files.config()["files"] is True, argv
+            files.files_switch(False)
+            assert "download_dir" not in files.config() and files.config()["files"] is False, argv
+            want = pathlib.Path(tmp) if folder else repo_module("agent_kakao.bridge").default_download_dir()
+            assert files.download_dir() == want, argv
+            seen = []
+
+            def missing(*argv_, seen=seen, files=files, **kw):
+                seen.append(files.config().get("files"))
+                return {"ok": False, "error": {"code": "download_dir_missing"}}
+            files.run = missing
+            try:
+                files.list_files("-n", 5)
+                raise AssertionError("a missing download folder did not skip")
+            except Skip:
+                pass
+            assert seen == [True] and files.config()["files"] is False, "files was not on while listing, or left on"
+    # the MCP client reads answers on a thread (select() cannot wait on a pipe on Windows), skipping notifications
+    server = ("import json, sys\n"
+              "for line in sys.stdin:\n"
+              "    req = json.loads(line)\n"
+              "    print(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/x'}), flush=True)\n"
+              "    print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'echo': req['method']}}), flush=True)\n"
+              "    if req['method'] == 'bye':\n"
+              "        break\n")
+    client = Mcp(Suite(parse_args([])), command=[sys.executable, "-c", server])
+    try:
+        assert client.call("ping", timeout=60)["result"] == {"echo": "ping"}
+        assert client.call("bye", timeout=60)["result"] == {"echo": "bye"}
+        try:
+            client.call("after", timeout=60)
+            failure = None
+        except AssertionError as e:
+            failure = str(e)
+        assert failure == "mcp: the server exited", f"a call after the server quit: {failure!r}"
+    finally:
+        client.close()
+    # a real child stopped the way watch is stopped: SIGINT, or CTRL_BREAK_EVENT to its own group on Windows
+    child = ("import signal, sys, time\n"
+             "def stop(*a):\n"
+             "    raise KeyboardInterrupt\n"
+             "for name in ('SIGTERM', 'SIGBREAK'):\n"
+             "    if hasattr(signal, name):\n"
+             "        signal.signal(getattr(signal, name), stop)\n"
+             "print('ready', flush=True)\n"
+             "try:\n"
+             "    time.sleep(60)\n"
+             "except KeyboardInterrupt:\n"
+             "    print('stopped', flush=True)\n")
+    proc = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE, creationflags=popen_flags())
+    try:
+        assert proc.stdout.readline().strip() == b"ready"
+        interrupt(proc)
+        assert proc.wait(30) == 0 and proc.stdout.read().strip() == b"stopped", "the interrupt did not stop it cleanly"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdout.close()
+
+
 def self_check():
     """Validate steps, arguments and the coverage plan; start no CLI and touch nothing."""
     names = [st["name"] for st in STEPS]
@@ -1718,6 +1989,7 @@ def self_check():
     assert not missing, f"commands/options neither covered nor skipped: {missing}"
     surface = cli_surface()
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
+    env["PYTHONUTF8"] = "1"  # the help texts hold Korean; the Windows console code page would mangle them
 
     def repo_help(args):  # this checkout's CLI by module; --help exits before any backend exists
         out = subprocess.run([sys.executable, "-m", "agent_kakao.cli", *args, "--help"], capture_output=True,
@@ -1845,6 +2117,8 @@ def self_check():
     # generated files
     with tempfile.TemporaryDirectory() as tmp:  # no folder to render in: the glyph PNG
         assert token_image(pathlib.Path(tmp) / "missing", "LIVE 1") == token_png("LIVE 1"), "token fallback"
+        assert token_image(pathlib.Path(tmp), "LIVE 1", platform="win32") == token_png("LIVE 1"), "Windows: glyph PNG"
+    windows_self_check()
     check_read({"untrusted": True, "messages": [], "has_more": True, "offset": 5, "next_offset": 5,
                 "coverage": {"rows": 0, "oldest": None, "newest": None, "truncated_before": {}, "complete": False,
                              "stop_reason": "limit"}}, 5)  # a later page goes on from its own offset
@@ -2001,12 +2275,14 @@ def self_check():
     workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text("utf-8")
     assert "tests/live" not in workflow and "live_check" not in workflow, "the live suite must never run in CI"
     assert set(MCP_CALLS).isdisjoint(MCP_SKIPPED)
-    # the scratch home: owner-only, deleted by default, kept with --keep-home, a named --home never deleted
+    # the scratch home: owner-only, deleted by default, kept with --keep-home, a named --home never deleted. On
+    # Windows mode bits mean nothing; mkdtemp's folder is in the user's own %TEMP%, which only that user can open.
+    posix = os.name != "nt"
     with contextlib.redirect_stderr(io.StringIO()):
         for keep in (False, True):
             probe = Suite(parse_args([]))
             probe.home, probe.home_created = new_home(), True
-            assert probe.home.stat().st_mode & 0o777 == 0o700, "the scratch home is not 0700"
+            assert not posix or probe.home.stat().st_mode & 0o777 == 0o700, "the scratch home is not 0700"
             (probe.home / "data").mkdir()
             retire_home(probe, keep)
             assert probe.home.exists() is keep, f"scratch home {'deleted despite' if keep else 'kept without'} --keep-home"
@@ -2015,7 +2291,7 @@ def self_check():
         with tempfile.TemporaryDirectory() as tmp:
             named = Suite(parse_args([]))
             named.home = safe_home(pathlib.Path(tmp) / "named")
-            assert named.home.stat().st_mode & 0o777 == 0o700, "--home is not 0700"
+            assert not posix or named.home.stat().st_mode & 0o777 == 0o700, "--home is not 0700"
             retire_home(named, False)
             assert named.home.exists(), "a --home the person named was deleted"
     sys.path.insert(0, str(ROOT))
@@ -2049,8 +2325,10 @@ def safe_home(path):
 
 def preflight(s):
     args = s.args
-    if sys.platform != "darwin":
-        raise SystemExit("the live suite runs on macOS only (Windows-only paths are skipped by design)")
+    if sys.platform not in ("darwin", "win32"):
+        raise SystemExit("the live suite runs on macOS and Windows only")
+    if sys.platform == "win32" and not s.self_title:
+        raise SystemExit(f"pass --self-title on Windows ({WINDOWS_NO_LIST}, so your own chat cannot be found there)")
     found = shutil.which(args.cli) or (args.cli if os.access(args.cli, os.X_OK) else None)
     s.cli_path = os.path.abspath(found) if found else None  # commands run with the scratch home as cwd
     if not s.cli_path:
@@ -2073,35 +2351,32 @@ def preflight(s):
                              cwd=s.home).stdout.decode().strip()
     print(f"agent-kakao {version} at {s.cli_path}", file=sys.stderr)
     s.write_config({"send_enabled": True, "rooms": {}, "defaults": dict(SELF_LIMITS)})
-    if screen_is_locked():
-        raise SystemExit(LOCKED_MESSAGE)
-    listing = s.run("rooms", "--folder", "전체")  # switches the folder and back; opens nothing
-    if not listing.get("ok"):
-        code = (listing.get("error") or {}).get("code")
-        raise SystemExit({"screen_locked": LOCKED_MESSAGE,
-                          "kakao_not_running": "KakaoTalk is not running: start it and log in",
-                          "chat_tab_unavailable": "KakaoTalk's main window (the chat list) cannot be reached: open "
-                                                  "KakaoTalk, log in and leave its main window open",
-                          }.get(code, f"the chat list could not be read ({code})"))
-    rows = listing["data"]["rooms"]
-    own = [r for r in rows if r.get("kind") == "self"]
-    if not s.self_title:
-        if len(own) != 1:
-            raise SystemExit(f"found {len(own)} own-chat rows in 전체; pass --self-title")
-        s.self_title = own[0]["title"]
-    elif sum(1 for r in own if r["title"] == s.self_title) != 1:
-        raise SystemExit("--self-title does not match exactly one own-chat (나와의 채팅) row in 전체; nothing was sent")
+    if sys.platform == "win32":
+        why = windows_preflight()  # session lock, KakaoTalk running, its main window there
+        if why:
+            raise SystemExit(why)
+        rows = None  # no chat-list rows on Windows: the title is the person's, the open-window check below still runs
+    else:
+        if screen_is_locked():
+            raise SystemExit(LOCKED_MESSAGE)
+        listing = s.run("rooms", "--folder", "전체")  # switches the folder and back; opens nothing
+        if not listing.get("ok"):
+            code = (listing.get("error") or {}).get("code")
+            raise SystemExit({"screen_locked": LOCKED_MESSAGE, "kakao_not_running": NOT_RUNNING_MESSAGE,
+                              "chat_tab_unavailable": NO_MAIN_WINDOW_MESSAGE,
+                              }.get(code, f"the chat list could not be read ({code})"))
+        rows = listing["data"]["rooms"]
+        own = [r for r in rows if r.get("kind") == "self"]
+        if not s.self_title:
+            if len(own) != 1:
+                raise SystemExit(f"found {len(own)} own-chat rows in 전체; pass --self-title")
+            s.self_title = own[0]["title"]
+        elif sum(1 for r in own if r["title"] == s.self_title) != 1:
+            raise SystemExit("--self-title does not match exactly one own-chat (나와의 채팅) row in 전체; nothing was sent")
     check_self_title(rows, s.self_title, s.ok("open-windows"))
     s.ok("add", SELF, s.self_title, "--send")
-    if args.download_dir:
-        s.files_dir = pathlib.Path(args.download_dir).expanduser()
-    else:
-        for guess in (pathlib.Path.home() / "Documents" / "카카오톡 받은 파일", pathlib.Path.home() / "Downloads" / "KakaoTalk"):
-            if guess.is_dir():
-                s.files_dir = guess
-                break
-    if s.files_dir and not s.files_dir.is_dir():
-        raise SystemExit(f"--download-dir {s.files_dir} is not a folder")
+    if args.download_dir and not s.download_dir().is_dir():
+        raise SystemExit(f"--download-dir {s.download_dir()} is not a folder")
     s.probes()
     s.ready = True
     if not args.no_send and not args.no_tester:
@@ -2115,8 +2390,10 @@ TESTER_NAMES = ("tester", "테스터")  # a KakaoTalk contact by this name is pi
 def check_self_title(rows, title, open_windows):
     """Sends find a room by its window first (bridge.hwnd), so the self chat's title must name nothing else: exactly
     one row in 전체 of any kind (a friend saved under your own name would be a second one), and no chat window open
-    with it yet, since that window could be the friend's. Raises SystemExit, before anything is sent."""
-    same = sum(1 for r in rows if r.get("title") == title)
+    with it yet, since that window could be the friend's. Raises SystemExit, before anything is sent.
+    rows None (Windows, where the chat list cannot be read): only the open-window half; that no other room shares
+    the title is the person's to check (docs/LIVE_TESTS.md)."""
+    same = 1 if rows is None else sum(1 for r in rows if r.get("title") == title)
     if same != 1:
         raise SystemExit(f"{same} chat-list rows are titled like your own chat (another room has the same name); "
                          "nothing was sent")
@@ -2135,7 +2412,10 @@ def plain_one_to_one(row):
 
 def pick_tester(rows, title=None, self_title=None):
     """(title, note) of the tester's 1:1 room: the named one, else the one row titled tester or 테스터 (any case).
-    title None means none to use; the note says why."""
+    title None means none to use; the note says why. rows None (Windows): none, since no row can show the room is a
+    plain 1:1 room, and nothing goes to a room that was not checked."""
+    if rows is None:
+        return None, f"{WINDOWS_NO_LIST}, so no tester room can be checked to be a plain 1:1 room; tester steps skipped"
     if title is None:
         found = [r for r in rows if r.get("title", "").casefold() in TESTER_NAMES and plain_one_to_one(r)]
         if not found:
@@ -2156,15 +2436,18 @@ def tester_preflight(s, rows):
     s.tester_title = title
     if note:
         s.notes.append(note)
+        s.tester_note = note
         return
     s.tester_ok = True
     cfg = s.config()
     cfg["rooms"][TESTER] = {"title": s.tester_title, "send": False, "max_sends": TESTER_MAX_SENDS, **TESTER_LIMITS,
                             "autoreply_max_per_hour": 1}
     s.write_config(cfg)
-    plan = list(tester_messages(s).values())
+    msgs = tester_messages(s)
+    plan, copies = list(msgs.values()), sum(1 for k in msgs if k.endswith("_copy"))
     # The tester room itself is the permission (the person agreed); say once what goes out, then go on.
-    print(f"tester: up to {len(plan)} messages, each starting {TESTER_PREFIX!r}: " + " | ".join(plan), file=sys.stderr)
+    print(f"tester: up to {len(plan)} messages; all but the {copies} copy bubbles start with {TESTER_PREFIX!r}: "
+          + " | ".join(plan), file=sys.stderr)
     s.tester_go = True
 
 
@@ -2173,9 +2456,9 @@ def cleanup(s):
     probe. Every action is guarded on its own, so one failure never skips the rest."""
     for proc in list(s.procs):
         try:
-            proc.send_signal(signal.SIGINT)
+            interrupt(proc)
             proc.wait(20)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             try:
                 proc.kill()
             except OSError:
@@ -2241,12 +2524,12 @@ def run_steps(s, args):
             s.results.append({"step": st["name"], "status": "skip", "reason": s.tester_lost, "seconds": 0})
             continue
         if st["kind"] == "tester" and not s.tester_title:
-            s.results.append({"step": st["name"], "status": "skip", "reason": "no tester", "seconds": 0})
+            s.results.append({"step": st["name"], "status": "skip", "reason": s.tester_note or "no tester", "seconds": 0})
             continue
         if st["kind"] == "tester" and not s.tester_ok:
             s.results.append({"step": st["name"], "status": "skip", "reason": "tester room not validated", "seconds": 0})
             continue
-        if screen_is_locked():
+        if session_locked():
             aborted = LOCKED_MESSAGE
             s.results.append({"step": st["name"], "status": "skip", "reason": "screen locked", "seconds": 0})
             print(f"STOP: {aborted}", file=sys.stderr, flush=True)
@@ -2364,8 +2647,9 @@ def main(argv=None):
 
     def terminate(signum, frame):
         raise KeyboardInterrupt
-    for name in ("SIGTERM", "SIGHUP"):  # a closed terminal stops the run as cleanly as Ctrl+C
-        signal.signal(getattr(signal, name), terminate)
+    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):  # a closed terminal, or Ctrl+Break on Windows, stops the run as
+        if hasattr(signal, name):                  # cleanly as Ctrl+C (SIGHUP is POSIX only, SIGBREAK Windows only)
+            signal.signal(getattr(signal, name), terminate)
     s = Suite(args)
     started = time.monotonic()
     version, aborted, counts = None, None, None

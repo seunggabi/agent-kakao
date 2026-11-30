@@ -1,8 +1,9 @@
-# Live tests on a real Mac
+# Live tests on a real Mac or Windows PC
 
 `tests/live/live_check.py` is a manual regression suite that runs the installed `agent-kakao` against the real
-KakaoTalk for macOS. It is not part of CI and never will be: it sends real messages. A person runs it on their own Mac
-after a KakaoTalk or macOS update, or before a release.
+KakaoTalk for macOS or Windows. It is not part of CI and never will be: it sends real messages. A person runs it on
+their own Mac or PC after a KakaoTalk or OS update, or before a release. What differs on Windows is in
+[On Windows](#on-windows).
 
 ## What it does
 
@@ -76,12 +77,12 @@ Close it and run again.
 | `--rerun REPORT` | Run again the failed and skipped steps (including `run stopped`) of an earlier `--json` report, plus the steps they need in a fresh home. Each result shows `(was …)` and keeps a `history`. Steps not run again are carried over (`carried: true`), so the new report stays complete. |
 | `--home DIR` | Scratch home to use instead of a new temp folder. |
 | `--keep-home` | Keep the temp scratch home after the run instead of deleting it. |
-| `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps; the suite sets it as `download_dir` in the scratch config. Default: the first of `~/Documents/카카오톡 받은 파일` and `~/Downloads/KakaoTalk` that exists; with neither, those steps skip. |
+| `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps; the suite sets it as `download_dir` in the scratch config. Default: none is set, so `files` lists the product's own default folder, exactly as for a user (`~/Downloads`, top level only, on macOS; `Documents\카카오톡 받은 파일` on Windows), and the `files` step checks that this is the folder it listed. When that folder does not exist, those steps skip. |
 | `--json FILE` | Machine-readable report: steps, timings, reasons, leftovers and coverage. It holds no room titles and no message text except the suite's own test strings. |
 | `--tester TITLE` | Exact title of the tester's 1:1 room (or env `AGENT_KAKAO_TESTER`). Default: the one 1:1 room titled `tester` or `테스터`. |
 | `--no-tester` | Run no tester steps. |
 | `--tester-timeout S` | How long each tester step waits for the tester (default 45). A timeout is a skip, never a failure. |
-| `--self-check` | Static checks only: the step list, the argument parsing, the coverage plan, the runner's refusals and the generated test files. Starts no CLI and touches nothing. |
+| `--self-check` | Static checks only: the step list, the argument parsing, the coverage plan, the runner's refusals and the generated test files, plus the Windows and macOS branches (preflight, lock check, stopping a watch, mute restore, the files folder, the MCP reader) with fakes. Starts no agent-kakao and touches no KakaoTalk. It passes on macOS and Windows; `tests/followups_check.py` runs it in CI, while the suite itself never runs there. |
 
 Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message left in a chat, 2 without
 `AGENT_KAKAO_LIVE=1`.
@@ -96,7 +97,8 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
   - Every step prints its time, and the summary prints the total.
 
 - **Keep the screen unlocked for the whole run.** A locked screen hides KakaoTalk's windows and menus. The suite
-  checks the lock state (`ioreg`, `CGSSessionScreenIsLocked`) before it starts and before every step. If the screen
+  checks the lock state (`ioreg`, `CGSSessionScreenIsLocked`; on Windows the backend's `locked()`) before it starts
+  and before every step. If the screen
   is locked, it stops with `the screen is locked: unlock it and keep it unlocked during the run` instead of failing a
   step. It also stops with a clear message when KakaoTalk is not running or its main window cannot be reached. The CLI
   itself now answers `screen_locked` (retry `wait`) on the chat-list paths, instead of `chat_tab_unavailable`.
@@ -119,7 +121,9 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
   The "one message gives exactly one event" check, and the live HMAC check of a webhook delivery (`sha256=` over
   `"<timestamp>.<body>"`), run in the tester room.
 - **Pin cannot be undone on macOS.** The suite presses pin only when your own chat is already pinned, and expects
-  `not_supported`. Mute is toggled twice and must come back to where it was.
+  `not_supported`. Mute is toggled twice and must come back to where it was. The row can lag a toggle by a moment,
+  so the restore reads it again after a short pause before it toggles, and trusts the state `room mute` returns. If
+  the restore itself fails inside the step, the step still reports its own failure; cleanup tries the restore again.
 - **Skipped on purpose:**
   - `leave` and `leave-channels`: destructive;
   - `channels`: marks channel rooms read;
@@ -128,6 +132,53 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
   - the lock-screen queue path.
 
   `self-update` runs only on a Homebrew install, where it must refuse with `managed_by_homebrew`.
+
+## On Windows
+
+The same suite runs on a Windows PC with KakaoTalk for Windows (Korean or English UI). Install the code under test and
+run it from PowerShell:
+
+```powershell
+py -m venv $HOME\venvs\agent-kakao-main
+& $HOME\venvs\agent-kakao-main\Scripts\pip install -e .
+$env:AGENT_KAKAO_LIVE = "1"
+py tests\live\live_check.py --cli $HOME\venvs\agent-kakao-main\Scripts\agent-kakao.exe `
+  --self-title "<exact title of your own chat window>" --json live-report.json
+```
+
+To test the standalone exe instead, pass `--cli` with the path of `agent-kakao.exe`. Run it from a console window
+(PowerShell or Windows Terminal), not from a scheduled task: stopping a watch needs a console (see below).
+
+Before anything else the suite checks, without starting the CLI or clicking anything:
+
+- **The session is unlocked**, with the product's own Windows check (`locked()` in `backends/windows.py`: the input
+  desktop cannot be opened while the PC is locked or on the secure desktop). It checks again before every step, and
+  stops with the same message as on macOS.
+- **KakaoTalk is running** (`tasklist`), and **its main window is there**, found by its title as the product finds it
+  (KakaoTalk only in the tray, with its window closed, stops the run: open it first).
+
+What differs, and why:
+
+- **`--self-title` is required.** KakaoTalk for Windows draws its chat list itself, so the suite cannot read the rows
+  to find your own chat or check that no other room has the same title. The suite still stops when a chat window with
+  that title is already open. Before the run, type the title into KakaoTalk's chat-list search and check that exactly
+  one room, your own chat, comes up; rename a friend saved under your own name first.
+- **No tester steps.** The tester room cannot be checked to be a plain 1:1 room without the rows, and nothing is sent
+  to a room that was not checked, so every tester step is skipped with that reason, even with `--tester`.
+- **Skipped or narrowed, with the reason in the report:**
+  - `folders`, `rooms --folder` and `unread --folder`: no folders on Windows; the suite checks that they answer
+    `folder_unsupported`.
+  - `room` mute and pin: their state cannot be read back, so mute is never toggled; only `room read` runs.
+  - `members` (and `kakao_members` over MCP): `member_list_unsupported`, before any room is opened.
+  - The JPEG and HEIC copies of the test image are made with macOS `sips`, so the `ocr` step reads the PNG only and
+    `send_files` sends no JPEG. The run's OCR token image is the suite's own pure-Python glyph PNG (on macOS it is
+    rendered in a real font with `cupsfilter` and `sips`). The Korean test image is `tests/fixtures/ocr_ko.png` on both.
+- **Stopping a watch.** On macOS the suite sends SIGINT. Windows has no SIGINT for another process, so `watch` and
+  `autoreply` run in their own process group and get Ctrl+Break, which the CLI handles like Ctrl+C. The final
+  envelope must still say `"stopped": "signal"`.
+- **Your own messages in `watch`.** Windows names your own messages with your display name, learned from the first
+  verified send (the `send_op` step). Run the self-chat steps in order, or `watch_self` may count its own message.
+- **Hooks** run through `cmd.exe`, so the suite quotes their arguments for `cmd.exe`.
 
 ## With a tester
 
