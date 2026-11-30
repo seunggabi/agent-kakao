@@ -7,7 +7,7 @@
 
 **홈페이지: https://seunggabi.github.io/agent-kakao/** (설치, 안전장치, MCP 설정, 비슷한 도구 비교)
 
-AI 에이전트가 윈도우 PC나 맥(macOS)의 카카오톡으로 허용한 방을 읽고, 보내고, 정리하게 하는 CLI·MCP 서버입니다. Claude Code, Codex, Cursor 같은 에이전트나 셸에서 씁니다. 이 문서는 1.1.0 기준입니다.
+AI 에이전트가 윈도우 PC나 맥(macOS)의 카카오톡으로 허용한 방을 읽고, 보내고, 정리하게 하는 CLI·MCP 서버입니다. Claude Code, Codex, Cursor 같은 에이전트나 셸에서 씁니다. 이 문서는 1.2.0 기준입니다.
 
 > **비공식 도구입니다.** 카카오가 만들거나 보증한 도구가 아닙니다. 카카오톡 자동화는 약관 위반으로 보여 계정이 제한될 수 있습니다. 본인 계정에서, 사람 속도로, 본인 책임하에 씁니다. 먼저 [책임 있는 사용](#책임-있는-사용)을 읽어 주세요.
 
@@ -72,7 +72,7 @@ agent-kakao read family -n 20
 
 ### 윈도우
 
-다음 릴리스(1.2.0)부터 릴리스마다 Python이 필요 없는 단일 실행 파일 `agent-kakao.exe`(64비트)와 그 SHA-256(`agent-kakao.exe.sha256`)이 [Releases](https://github.com/seunggabi/agent-kakao/releases)에 올라갑니다. 1.1.0에는 아직 없으니 그 전까지는 아래 pip·pipx 방법을 씁니다.
+1.2.0부터 릴리스마다 Python이 필요 없는 단일 실행 파일 `agent-kakao.exe`(64비트)와 그 SHA-256(`agent-kakao.exe.sha256`)이 [Releases](https://github.com/seunggabi/agent-kakao/releases)에 올라갑니다. 1.1.0까지의 릴리스에는 없습니다.
 
 [Scoop](https://scoop.sh)으로 설치합니다. 업데이트는 `scoop update agent-kakao`로 합니다.
 

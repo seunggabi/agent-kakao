@@ -73,7 +73,7 @@ Windows 10 or 11 with KakaoTalk for Windows, or macOS with KakaoTalk for Mac fro
 
 ### Windows
 
-Starting with the next release (1.2.0), every release has a standalone 64-bit `agent-kakao.exe` with its own Python, and its SHA-256 in `agent-kakao.exe.sha256`, on [Releases](https://github.com/seunggabi/agent-kakao/releases). 1.1.0 does not have it yet; until then use pip or pipx below.
+Since 1.2.0, every release has a standalone 64-bit `agent-kakao.exe` with its own Python, and its SHA-256 in `agent-kakao.exe.sha256`, on [Releases](https://github.com/seunggabi/agent-kakao/releases). Releases up to 1.1.0 do not have it.
 
 With [Scoop](https://scoop.sh) (update with `scoop update agent-kakao`):
 
