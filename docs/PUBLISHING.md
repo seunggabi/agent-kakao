@@ -23,7 +23,15 @@ A tag whose version is already on PyPI fails the upload; PyPI never accepts the 
 
 ## Homebrew tap
 
-`brew install seunggabi/tap/agent-kakao` installs from `Formula/agent-kakao.rb` in https://github.com/seunggabi/homebrew-tap. The formula builds the GitHub source tarball of a release tag into a virtualenv, so it has to be bumped after each tag:
+`brew install seunggabi/tap/agent-kakao` installs from `Formula/agent-kakao.rb` in https://github.com/seunggabi/homebrew-tap. The formula builds the GitHub source tarball of a release tag into a virtualenv, so it has to be bumped after each tag.
+
+The `homebrew-tap` job in `.github/workflows/release.yml` does this on every `v*` tag: it downloads the tag's tarball, writes the new `url` and `sha256` into the formula, and pushes `chore: bump agent-kakao to vX.Y.Z` to the tap as github-actions[bot]. It runs after the build and does not wait for the PyPI upload, so a PyPI failure does not block it. It needs a token that can push to seunggabi/homebrew-tap (a fine-grained token with Contents read and write on that repository), added once:
+
+```bash
+gh secret set HOMEBREW_TAP_TOKEN -R seunggabi/agent-kakao
+```
+
+Without the secret the job skips the bump and leaves a notice in the run summary. To bump by hand:
 
 ```bash
 version=1.0.1   # the new tag without the v

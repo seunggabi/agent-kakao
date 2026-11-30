@@ -1,7 +1,7 @@
 name: release
 
-# Builds the sdist and wheel on a version tag and uploads them to PyPI with trusted publishing.
-# Needs a one-time trusted publisher setup on PyPI; see docs/PUBLISHING.md.
+# On a version tag: builds the sdist and wheel, uploads them to PyPI with trusted publishing, and bumps
+# the Homebrew tap formula. Each needs a one-time setup by the maintainer; see docs/PUBLISHING.md.
 
 on:
   push:
@@ -38,3 +38,47 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  # Bumps Formula/agent-kakao.rb in seunggabi/homebrew-tap. Independent of publish, so a PyPI failure does not block it.
+  homebrew-tap:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: check for the tap token
+        id: token
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::notice title=Homebrew tap not bumped::HOMEBREW_TAP_TOKEN is not set; add it with gh secret set HOMEBREW_TAP_TOKEN -R seunggabi/agent-kakao (see docs/PUBLISHING.md)"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          repository: seunggabi/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+      - name: update url and sha256
+        if: steps.token.outputs.present == 'true'
+        run: |
+          url="https://github.com/seunggabi/agent-kakao/archive/refs/tags/$TAG.tar.gz"
+          sha256=$(curl -fsSL "$url" | shasum -a 256 | awk '{print $1}')
+          sed -i "s|^  url \".*\"|  url \"$url\"|; s|^  sha256 \".*\"|  sha256 \"$sha256\"|" homebrew-tap/Formula/agent-kakao.rb
+          cat homebrew-tap/Formula/agent-kakao.rb
+      - name: commit and push
+        if: steps.token.outputs.present == 'true'
+        working-directory: homebrew-tap
+        run: |
+          if git diff --quiet; then
+            echo "::notice::Formula/agent-kakao.rb already points at $TAG"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/agent-kakao.rb
+          git commit -m "chore: bump agent-kakao to $TAG"
+          git push
