@@ -126,7 +126,7 @@ def test_new_fields_only():
     with room({"a": {"title": "방", "send": True}}, win=Win()) as c:
         before = c.b.history("a")
         after = cli.envelope("history", lambda: c.b.history("a"))["data"]
-        assert {k: v for k, v in after.items() if k != "untrusted"} == before
+        assert after == before and before["untrusted"] is True, "history marks itself now (#34); nothing else changed"
         assert isinstance(pathlib.Path(after["log"]), pathlib.Path)
 
 

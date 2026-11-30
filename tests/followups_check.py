@@ -12,9 +12,10 @@ import subprocess
 import sys
 import tempfile
 
-from fakes import ROOM, code, room, run_all
+from fakes import ROOM, FakeWin, code, room, run_all
 
-from agent_kakao import logs, stream
+from agent_kakao import bridge, logs, stream
+from agent_kakao.errors import KakaoError
 
 
 # --- send-result after flush ---
@@ -204,6 +205,112 @@ def test_a_failed_cursor_write_leaves_no_temp_file():
         finally:
             os.replace = real
         assert not list(pathlib.Path(tmp).glob("*.tmp")) and stream.load_cursor(path) == [{"text": "1"}]
+
+
+# --- #34 safety and correctness ---
+
+def test_history_stats_and_unread_mark_what_others_control():
+    """Sender names and room titles are other people's text: the Bridge results say untrusted themselves, as read,
+    folders and members do, not only once the CLI/MCP envelope adds it."""
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[갑] [09:00] 하나"]
+        assert c.b.history("a")["untrusted"] is True
+        assert c.b.stats()["untrusted"] is True
+        assert c.b.unread()["untrusted"] is True
+
+
+def test_cancelling_a_queued_op_id_send_settles_it():
+    with room({"a": {**ROOM, "queue_when_locked": True}}) as c:
+        q = queued(c, "취소", "op")
+        c.b.cancel(q["id"])
+        got = c.b.send_result("op")
+        assert got["sent"] is False and got["cancelled"] is True, got
+        again = c.b.send("a", "취소", op_id="op")
+        assert again["duplicate_op"] and c.win.sent == [], "never sent after a cancel"
+
+
+def test_a_v1_1_0_fallback_never_takes_another_alias_cursor():
+    """a/b falls back to v1.1.0's a_b.json, which is also a_b's own cursor now: written by a_b, it is not a/b's."""
+    with room({"a_b": {"title": "방"}, "a/b": {"title": "방"}}) as c:
+        c.win.lines = ["[갑] [09:00] 하나"]
+        assert watch(c, "a_b") == []
+        c.win.lines += ["[갑] [09:01] 둘"]
+        assert watch(c, "a/b") == [], "a baseline, not a_b's cursor"
+        c.win.lines += ["[갑] [09:02] 셋"]
+        assert watch(c, "a_b") == ["둘", "셋"] and watch(c, "a/b") == ["셋"]
+
+
+def test_a_v1_1_0_cursor_folder_is_not_taken_from_a_cursor_named_alike():
+    with room({"a": {"title": "방"}}) as c:
+        c.win.lines = ["[갑] [09:00] 하나"]
+        assert named(c, "q_r") == []
+        c.win.lines += ["[갑] [09:01] 둘"]
+        assert named(c, "q/r") == [], "a baseline, not q_r's cursor"
+        assert named(c, "q_r") == ["둘"]
+
+
+class TwoRooms(FakeWin):
+    """Room 방 (hwnd 1) and 다른방 (hwnd 2); 다른방 cannot be read the first `fail` times."""
+
+    def __init__(self, fail):
+        super().__init__()
+        self.extra_windows, self.other, self.fail = {"다른방": [2]}, ["[을] [09:00] 처음"], fail
+
+    def read_raw(self, hwnd):
+        if hwnd == 2:
+            if self.fail:
+                self.fail -= 1
+                raise KakaoError("read_failed", "stuck")
+            return "\n".join(self.other)
+        return super().read_raw(hwnd)
+
+
+def test_a_room_that_could_not_be_read_is_tried_again_and_never_holds_up_the_others():
+    win = TwoRooms(fail=2)
+    with room({"a": {"title": "방"}, "b": {"title": "다른방"}}, win=win) as c:
+        c.win.lines = ["[갑] [09:00] 하나"]
+        errors = []
+        real_sleep = c.b.sleep
+
+        def step(s):
+            real_sleep(s)
+            win.lines.append(f"[갑] [09:0{len(win.lines)}] a{len(win.lines)}")
+            if not win.fail:
+                win.other.append(f"[을] [09:1{len(win.other)}] b{len(win.other)}")
+        c.b.sleep = step
+        r = c.b.watch(["a", "b"], (), interval=5, duration=21, on_error=errors.append)
+        got = [(e["room"], e["message"]["text"]) for e in r["events"]]
+        a_news, b_news = [t for room_, t in got if room_ == "a"], [t for room_, t in got if room_ == "b"]
+        assert a_news and a_news == sorted(a_news, key=lambda t: int(t[1:])), got
+        assert b_news and "b1" not in b_news, ("b was read again: a baseline once it answered, then its news", got)
+        assert errors == [{"type": "error", "room": "b", "code": "read_failed"}], "reported once, not every poll"
+        assert sorted(r["rooms"]) == ["a", "b"]
+
+
+def test_a_broad_download_dir_is_read_at_its_top_level():
+    home = pathlib.Path.home()
+    for broad in (home, home / "Downloads", home / "Documents", home.parent, pathlib.Path(home.anchor)):
+        assert bridge.download_folder({"download_dir": str(broad)}) == (broad, True), broad
+        assert bridge.download_folder({"download_dir": str(broad), "download_recursive": True})[1] is False
+    for narrow in (home / "Downloads" / "KakaoTalk", home / "Documents" / "카카오톡 받은 파일"):
+        assert bridge.download_folder({"download_dir": str(narrow)})[1] is False, narrow
+    with room({"a": ROOM}, files=True) as c:
+        folder = c.tmp / "받은 파일"
+        (folder / "하위").mkdir(parents=True)
+        (folder / "top.pdf").write_bytes(b"x")
+        (folder / "하위" / "deep.pdf").write_bytes(b"x")
+        c.config(download_dir=str(folder))
+        out = c.b.files()
+        assert sorted(f["name"] for f in out["files"]) == ["deep.pdf", "top.pdf"] and out["subfolders"] is True
+        real = bridge.broad_folder
+        bridge.broad_folder = lambda f: True  # as if download_dir were ~/Documents
+        try:
+            out = c.b.files()
+            assert [f["name"] for f in out["files"]] == ["top.pdf"] and out["subfolders"] is False
+            c.config(download_dir=str(folder), download_recursive=True)
+            assert len(c.b.files()["files"]) == 2, "download_recursive opts back in"
+        finally:
+            bridge.broad_folder = real
 
 
 # --- release workflow ---
