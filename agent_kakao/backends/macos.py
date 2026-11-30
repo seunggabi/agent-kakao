@@ -244,19 +244,24 @@ def _skeleton(text):
 def assign_senders(rows):
     """Fill in the sender of incoming messages: the name of the latest profile row, carried over own messages; a
     date line, a gap or a message whose side cannot be told ends it, and with no profile row before, the sender is
-    unknown. Own messages are OWN_SENDER."""
+    unknown. Own messages are OWN_SENDER.
+    sender_source says how the sender was told: explicit (the row shows the name), grouped (carried over from the
+    run's first row), self_position (own, from the bubble's place) or None (unknown)."""
     current = None
     for row in rows:
         if row["kind"] in ("date", "gap"):
             current = None
         elif row["kind"] == "message":
             if row["own"] is None:
-                row["sender"], current = UNKNOWN_SENDER, None
+                row["sender"], current, row["sender_source"] = UNKNOWN_SENDER, None, None
             elif row["own"]:
-                row["sender"] = OWN_SENDER
+                row["sender"], row["sender_source"] = OWN_SENDER, "self_position"
             else:
                 if row.get("profile"):
                     current = _them(row["name"]) if row.get("name") else UNKNOWN_SENDER
+                    row["sender_source"] = "explicit" if row.get("name") else None
+                else:
+                    row["sender_source"] = "grouped" if current and current != UNKNOWN_SENDER else None
                 row["sender"] = current or UNKNOWN_SENDER
     return rows
 
@@ -266,29 +271,36 @@ def _guard_line(line):
     return GUARD + line if MSG_RE.match(stripped) or DATE_RE.match(stripped) else line
 
 
-def build_transcript(rows):
+def build_transcript(rows, sources=None, clocks=None):
     """(text, skipped) in the line format messages.parse reads. Only the last message of a minute carries the time,
     so a time-less message takes the time of the next timed message of the same sender, side and day. One with no
     such message (a deleted placeholder, say) takes the latest time before it that day; with none it is skipped,
     because a line without a header would be glued onto the previous message. Gaps and unknown cells emit nothing
-    and end a run; `수정됨` is not part of the body."""
+    and end a run; `수정됨` is not part of the body. A list given as sources gets each emitted message's
+    sender_source, in transcript order; one given as clocks gets where its time came from: own, next (the next
+    timed message of its run: it was sent no later) or previous (an earlier time: it may be later than that)."""
     lines, pending, last, skipped = [], [], None, 0
     assign_senders(rows)
 
-    def emit(m, clock):
+    def emit(m, clock, how):
         body = _norm(m["body"]).strip().split("\n")
         header = f"[{m['sender']}] [{clock}] {body[0]}".rstrip()
         parsed = MSG_RE.match(header)
+        source = m.get("sender_source")
         if not parsed or parsed[1] != m["sender"]:  # never emit a header that reads back as someone else
-            header = f"[{UNKNOWN_SENDER}] [{clock}] {body[0]}".rstrip()
+            header, source = f"[{UNKNOWN_SENDER}] [{clock}] {body[0]}".rstrip(), None
         lines.append(header)
+        if sources is not None:
+            sources.append(source)
+        if clocks is not None:
+            clocks.append(how)
         lines.extend(_guard_line(line) for line in body[1:])
 
     def flush():
         nonlocal skipped
         for m in pending:
             if last:
-                emit(m, last)
+                emit(m, last, "previous")
             else:
                 skipped += 1
         pending.clear()
@@ -301,7 +313,7 @@ def build_transcript(rows):
             pending.append(row)
             if row["time"]:
                 for m in pending:
-                    emit(m, row["time"])
+                    emit(m, row["time"], "own" if m is row else "next")
                 pending.clear()
                 last = row["time"]
         elif kind != "end":
@@ -707,8 +719,20 @@ class MacOS:
 
     @_ax_errors
     def read_raw(self, hwnd):
+        """The loaded messages as copy text. Also sets last_meta for Bridge: each message's sender_source in order,
+        the rows skipped (no time to give them), the rows between messages that could not be read as one (an
+        expired file, a bubble kind it does not know: voice, transfer, poll, ...), whether a 지난 대화 보기 row
+        (history not loaded) shows and whether one sits between messages, so the loaded messages are not one
+        unbroken run, and where each message's time came from (see build_transcript)."""
         parts = self._chat(hwnd, act=False)
-        text, _ = build_transcript(self._rows(hwnd.element, parts["table"]))
+        rows = self._rows(hwnd.element, parts["table"])
+        sources, clocks = [], []
+        text, skipped = build_transcript(rows, sources, clocks)
+        kinds = [r["kind"] for r in rows if r["kind"] in ("gap", "message", "other")]
+        first = kinds.index("message") if "message" in kinds else len(kinds)
+        inner = kinds[first:len(kinds) - kinds[::-1].index("message")] if "message" in kinds else []
+        self.last_meta = {"sender_source": sources, "skipped": skipped, "older_hidden": "gap" in kinds,
+                          "split": "gap" in inner, "unreadable": inner.count("other"), "time_from": clocks}
         if not text:
             raise KakaoError("empty_transcript", "the chat window shows no messages")
         return text
@@ -732,32 +756,39 @@ class MacOS:
         the time budget or anything in the way (no press then). When the server keeps no older history a popover
         says 대화를 불러올 수 없습니다.; any popover that appears is closed with AXCancel on the popover itself (its
         톡클라우드 button is never pressed) and pressing stops. Growth is the table's row count, read cheaply."""
-        start = self.clock()
+        start, self.last_load = self.clock(), {"stop_reason": "limit"}  # last_load: why loading stopped, for Bridge
         for _ in range(HISTORY_MAX_ROUNDS):
             if self.clock() - start > HISTORY_BUDGET_S:
+                self.last_load = {"stop_reason": "timeout"}
                 break
             try:
                 parts = self._chat(hwnd)
             except KakaoError:
+                self.last_load = {"stop_reason": "blocked"}
                 break  # something is in the way: read what is loaded, press nothing
             table = parts["table"]
             gaps = [r for r in self._rows(hwnd.element, table) if r["kind"] == "gap"]
             if not gaps:
+                self.last_load = {"stop_reason": "end_of_list"}
                 break
             before = len(_kids(table))
             _quiet(gaps[0]["el"].perform, "AXPress")
-            deadline, grew = min(self.clock() + GAP_WAIT_S, start + HISTORY_BUDGET_S), False
+            deadline, grew, reason = min(self.clock() + GAP_WAIT_S, start + HISTORY_BUDGET_S), False, "no_new_rows"
             while self.clock() < deadline:
                 self.sleep(0.2)
                 table = self._chat(hwnd, act=False)["table"]
                 popover, _ = self._popover(table)
                 if popover is not None:
                     _quiet(popover.perform, "AXCancel")
+                    reason = "server_refused"
                     break
                 if len(_kids(table)) != before:
                     grew = True
                     break
             if not grew:
+                if reason == "no_new_rows" and self.clock() - start >= HISTORY_BUDGET_S:
+                    reason = "timeout"  # the overall budget, not the press, ended the wait
+                self.last_load = {"stop_reason": reason}
                 break
         return self.read_raw(hwnd)
 
