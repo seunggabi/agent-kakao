@@ -135,6 +135,21 @@ def test_new_since_matches_a_hovered_tail_and_keeps_a_real_repeat():
     assert new_since(same, same + [M("네", time="10:02")], ["own"], ["own", "own"]) == [M("네", time="10:02")]
 
 
+
+def test_new_since_a_loose_match_never_swallows_a_new_repeat():
+    """Review of #58: the log ends with A read inexactly (previous); M is edited, and A is sent again much later.
+    A loose size-1 match on the newest A would drop it."""
+    x, m, a = M("x", time="09:00"), M("M", time="09:59"), M("A", time="09:59")
+    cur = [x, M("M2", time="09:59"), M("A", time="10:00"), M("A", time="10:30")]
+    fresh = new_since([x, m, a], cur, ["own", "own", "previous"], ["own", "own", "own", "own"])
+    assert M("A", time="10:30") in fresh, fresh
+    assert new_since([a], cur[2:], ["previous"], ["own", "own"]) == [cur[-1]], "keep_messages=1"
+    assert not clock_fits("09:59", "previous", "10:30", "own", 15)
+    assert clock_fits("09:59", "previous", "10:12", "own", 15)
+    two = [M("A", time="10:00"), M("A", time="10:01")]
+    assert new_since([a], two, ["previous"], ["own", "own"]) == two, "two loose places: keep both rather than drop one"
+
+
 # --- same_text, truncated ---
 
 def test_truncated_needs_490_characters_and_dots():

@@ -356,10 +356,14 @@ class Ticks:
         self.slept += 1
 
 
-seen = iter([(5.0, 6.0), (5.0, 6.0), (300.4, 559.6), (1.0, 1.0)])
+seen = iter([(5.0, 6.0), (5.0, 6.0), (300.4, 559.6), (300.0, 560.0), (1.0, 1.0)])
 ticks = Ticks()
 mi._settle(300.0, 560.0, lambda: next(seen), sleep=ticks.sleep, clock=ticks.clock)
-assert ticks.slept == 2, "stops as soon as the pointer is at the click point"
+assert ticks.slept == 3, "stops once the pointer is at the click point on two polls in a row"
+seen = iter([(300.0, 560.0), (5.0, 6.0), (300.0, 560.0), (300.0, 560.0), (1.0, 1.0)])
+ticks = Ticks()
+mi._settle(300.0, 560.0, lambda: next(seen), sleep=ticks.sleep, clock=ticks.clock)
+assert ticks.slept == 3 and next(seen) == (1.0, 1.0), "a pointer that leaves the point again is waited for once more"
 ticks = Ticks()
 mi._settle(300.0, 560.0, lambda: (5.0, 6.0), sleep=ticks.sleep, clock=ticks.clock)
 assert mi.SETTLE_S <= ticks.t < mi.SETTLE_S + 0.02, "a pointer that never arrives ends the wait at the limit"

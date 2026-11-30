@@ -8,8 +8,8 @@ import stat
 import sys
 import time
 from .errors import KakaoError
-from .messages import (URL_RE, clock_fits, minutes_apart, new_since, overview, parse, same_message, same_text, search_messages,
-                       truncated, when)
+from .messages import (URL_RE, clock_fits, minutes_apart, new_since, new_since_at, overview, parse, same_message,
+                       same_text, search_messages, truncated, when)
 from . import backends
 from .backends import approve_dialog
 from .backends import ocr as ocr_mod
@@ -262,23 +262,31 @@ class Bridge:
     def _saved_from(self, alias, saved):
         """Where each logged message's time came from (own, next, previous; None when not known), lined up with
         saved, or None. Kept beside the log for its newest CLOCKS_TAIL lines, so the log holds only messages; a log
-        whose length no longer matches (history rewrote it, or an older version wrote it) has none."""
+        whose length or tail no longer matches (rewritten by history or an older version, edited by hand) has none."""
         try:
             got = json.loads(self._clocks_path(alias).read_text("utf-8"))
         except (OSError, ValueError):
             return None
-        if not isinstance(got, dict) or got.get("count") != len(saved):
+        if (not isinstance(got, dict) or got.get("count") != len(saved)
+                or got.get("tail_hash") != self._tail_hash(saved)):
             return None
         tail = got.get("tail")
         if not isinstance(tail, list) or len(tail) > len(saved):
             return None
         return [None] * (len(saved) - len(tail)) + [t if t in ("own", "next", "previous") else None for t in tail]
 
+    @staticmethod
+    def _tail_hash(lines):
+        """A hash of the log's newest CLOCKS_TAIL lines, so a sidecar is used only with the log it was written for."""
+        tail = "".join(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n" for m in lines[-CLOCKS_TAIL:])
+        return hashlib.sha256(tail.encode("utf-8")).hexdigest()
+
     def _write_log(self, alias, lines, froms, keep):
         stored, froms = (lines[-keep:], froms[-keep:]) if keep else (lines, froms)
         self.data.mkdir(parents=True, exist_ok=True)
         self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in stored), "utf-8")
-        self._clocks_path(alias).write_text(json.dumps({"count": len(stored), "tail": froms[-CLOCKS_TAIL:]}), "utf-8")
+        self._clocks_path(alias).write_text(json.dumps({"count": len(stored), "tail_hash": self._tail_hash(stored),
+                                                        "tail": froms[-CLOCKS_TAIL:]}), "utf-8")
         return stored
 
     def sync(self, alias):
@@ -297,8 +305,9 @@ class Bridge:
             fresh, changed = new_since(saved, current), False
         else:
             saved_from = saved_from or [None] * len(saved)
-            fresh = new_since(saved, current, saved_from, clocks)
-            changed = self._settle_times(saved, saved_from, current, clocks, len(current) - len(fresh))
+            fresh, aligned = new_since_at(saved, current, saved_from, clocks)
+            # Only when the read ends with the log's tail do the two line up; after an edited tail they may not.
+            changed = aligned and self._settle_times(saved, saved_from, current, clocks, len(current) - len(fresh))
         if fresh or changed:
             new_from = clocks[len(current) - len(fresh):] if clocks is not None else [None] * len(fresh)
             self._write_log(alias, saved + fresh, (saved_from or [None] * len(saved)) + new_from,
@@ -341,7 +350,9 @@ class Bridge:
                 "split": meta.get("split") is not False,
                 # unknown (not lined up) means any time may have come from an earlier message
                 "time_from": clocks if isinstance(clocks, list) and len(clocks) == count else ["previous"] * count,
-                # only a list that lines up says which times are exact; sync matches loosely only then
+                # Only a list that lines up says which times are exact; sync matches loosely only then. A list
+                # that does not line up (a row parse() reads differently from the backend) is not trusted at all:
+                # clocks is None and sync compares exactly, as before #53.
                 "clocks": clocks if isinstance(clocks, list) and len(clocks) == count else None}
 
     def _annotated_at(self, indexes):
@@ -554,8 +565,8 @@ class Bridge:
             if mine:
                 room_state["me"] = mine[-1]["sender"]
                 room_state["last_sent_msg"] = self._fingerprint(mine[-1])  # edit and unsend only touch this message
-                at = next(i for i, m in enumerate(self.current) if m is mine[-1])
-                room_state["last_sent_from"] = self._time_from(at)
+                at = next((i for i, m in enumerate(self.current) if m is mine[-1]), None)
+                room_state["last_sent_from"] = self._time_from(at) if at is not None else None
                 room_state["last_sent_copies"] = self._copies(mine[-1])
                 state["unconfirmed"] = 0
                 self._save_state(state)
@@ -634,18 +645,22 @@ class Bridge:
         when it is a hovered row's (#53), and fails closed otherwise: one of the two readings was inexact (previous or
         next) and fits the other, they are at most LOOSE_LAST_MIN minutes apart, and the read holds exactly as many
         copies of this text from this sender on this day as when it was sent, so an identical text sent again later
-        never passes for it. _last_own has already checked that the message is the last one and ours."""
+        never passes for it. _last_own has already checked that the message is the last one and ours.
+        The same copy count is required when the fingerprint matches but this read's time is inexact: a later
+        identical message whose hovered row inherited our time would match it exactly."""
         mark = room_state.get("last_sent_msg")
-        if not mark or self._fingerprint(message) == mark:
-            return bool(mark)
+        if not mark:
+            return False
+        copies_same = (room_state.get("last_sent_copies") is not None
+                       and self._copies(message) == room_state["last_sent_copies"])
+        if self._fingerprint(message) == mark:
+            return message_from not in ("next", "previous") or copies_same
         mark_from = room_state.get("last_sent_from")
         gap = minutes_apart(message["time"], mark[1])
         return ([message["date"], message["text"]] == [mark[0], mark[2]]
                 and (message_from in ("next", "previous") or mark_from in ("next", "previous"))
                 and gap is not None and gap <= LOOSE_LAST_MIN
-                and clock_fits(message["time"], message_from, mark[1], mark_from)
-                and room_state.get("last_sent_copies") is not None
-                and self._copies(message) == room_state["last_sent_copies"])
+                and clock_fits(message["time"], message_from, mark[1], mark_from) and copies_same)
 
     def _remember_last(self, alias, message, message_from=None):
         state = self.state()

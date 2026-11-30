@@ -47,6 +47,7 @@ CENTRE = (0.5, 0.5)
 # pointer on the control. Hovering a chat row swaps its time label for quick-action buttons, so a pointer left on the
 # newest photo hid its time from every later read (#53). The restore waits up to this long for the pointer to arrive.
 SETTLE_S = 0.5
+STAY_S = 0.08  # the pointer must still be at the click point this much later
 
 _I = None
 _I_LOCK = threading.Lock()
@@ -266,15 +267,23 @@ def _verify(app, window, element, locked, hit, shown, points):
 
 
 def _settle(x, y, cursor_now, sleep=time.sleep, clock=time.monotonic, limit=SETTLE_S):
-    """Wait until the posted click has moved the pointer to (x, y), or limit seconds pass, or the pointer cannot be
-    read. Never raises."""
-    deadline = clock() + limit
+    """Wait until the posted click has moved the pointer to (x, y) and it stays there across two polls STAY_S apart
+    (the mouse-up after the down must have landed too), or limit seconds pass, or the pointer cannot be read. Never
+    raises."""
+    deadline, there = clock() + limit, False
     while True:
         try:
             px, py = cursor_now()
         except Exception:
             return
-        if abs(px - x) <= 1 and abs(py - y) <= 1 or clock() >= deadline:
+        if abs(px - x) <= 1 and abs(py - y) <= 1:
+            if there:
+                return
+            there = True
+            sleep(STAY_S)
+            continue
+        there = False
+        if clock() >= deadline:
             return
         sleep(0.01)
 

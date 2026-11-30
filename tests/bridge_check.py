@@ -530,6 +530,43 @@ def test_unsend_finds_the_sent_message_when_its_time_was_read_while_hovered():
         assert code(lambda: c.b.unsend("a")) == "not_agent_message"
 
 
+
+def test_review_58_an_edited_tail_then_a_late_repeat_is_new_and_nothing_is_settled():
+    win = ClockWin()
+    with room({"a": ROOM}, win=win) as c:
+        win.lines = ["[상대] [09:00] x", "[나] [09:59] M", "[나] [09:59] A"]
+        win.froms = ["own", "own", "previous"]
+        c.b.sync("a")
+        win.lines = ["[상대] [09:00] x", "[나] [09:59] M2", "[나] [10:00] A", "[나] [10:30] A"]
+        win.froms = ["own", "own", "own", "own"]
+        fresh = [(m["time"], m["text"]) for m in c.b.sync("a")]
+        assert ("10:30", "A") in fresh, fresh
+
+
+def test_review_58_a_stale_time_source_file_is_ignored():
+    win = ClockWin()
+    with room({"a": ROOM}, win=win) as c:
+        win.lines, win.froms = ["[상대] [09:00] 글", "[나] [10:00] 사진"], ["own", "previous"]
+        c.b.sync("a")
+        log = c.b._log("a")
+        log.write_text(log.read_text("utf-8").replace("사진", "다른 것"), "utf-8")  # same count, other lines
+        assert c.b._saved_from("a", c.b.saved("a")) is None
+        win.lines[-1], win.froms[-1] = "[나] [10:05] 사진", "own"
+        assert [m["text"] for m in c.b.sync("a")] == ["사진"], "no loose match on a sidecar for another log"
+
+
+def test_review_58_an_exact_fingerprint_on_an_inexact_row_needs_the_same_copy_count():
+    """A later identical message whose hovered row inherited our time reads exactly like ours: refused."""
+    win = ClockWin()
+    with room({"a": ROOM}, win=win) as c:
+        win.lines, win.froms = ["[나] [09:58] 앞"], ["own"]
+        c.b.sync("a")
+        assert c.b.send("a", "확인")["verified"] is True  # 10:00, own
+        win.lines.append("[나] [10:00] 확인")
+        win.froms.append("previous")
+        assert code(lambda: c.b.unsend("a")) == "not_agent_message" and len(win.lines) == 3
+
+
 # --- unread, selftest ---
 
 def test_unread_marks_which_rooms_may_be_read_and_clamps_the_count():
