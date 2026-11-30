@@ -515,7 +515,7 @@ If you are from Kakao Corp. and want something changed, including the project's 
 
 **Does this break KakaoTalk's terms?** There is a risk. The terms and operating policy have broad clauses against automated use, and Kakao can restrict accounts. agent-kakao only does what a person at the computer can do, at a human pace. Use it on your own account, for messages you would type yourself. See [Responsible use](#responsible-use).
 
-**Why not decrypt the database?** It would be faster, but database decryption, reading keys from memory, the LOCO protocol and code injection are the methods most often linked to account bans and legal trouble. Instead, `history` fills a local log and `search`, `stats` and `export` work on it.
+**Why not decrypt the database?** It would be faster, but this project judges database decryption, reading keys from memory, the LOCO protocol and code injection to carry the highest risk of account bans and legal trouble. Instead, `history` fills a local log and `search`, `stats` and `export` work on it.
 
 **What do I need on Windows and macOS?** A logged-in KakaoTalk and Python 3.11 or later. On Windows 10 or 11, KakaoTalk for Windows (default light theme, 100% scale). On macOS, KakaoTalk from the Mac App Store and the Accessibility permission for the app that runs the command. Both expect the Korean UI.
 

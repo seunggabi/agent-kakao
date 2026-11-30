@@ -88,31 +88,34 @@
 
       <div>
         <figure class="term play" style="margin:0" aria-labelledby="demo-cap">
-          <div class="term-bar" aria-hidden="true"><i></i><i></i><i></i><span>agent-kakao · 예시</span><span class="tag">가상의 방과 메시지</span><button class="replay" type="button" hidden>다시 보기</button></div>
+          <div class="term-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span>agent-kakao · 예시</span><span class="tag">가상의 방과 메시지</span><button class="replay" type="button" hidden>다시 보기</button></div>
           <div class="term-body">
 <p class="ln" style="--i:0"><span class="ps">$ </span><span class="cmd">agent-kakao read book -n 2</span></p>
-<p class="ln" style="--i:1">{<span class="k">"ok"</span>: <span class="ok">true</span>, <span class="k">"data"</span>: {<span class="k">"untrusted"</span>: <span class="ok">true</span>, <span class="k">"messages"</span>: [</p>
-<p class="ln" style="--i:2">  {<span class="k">"sender"</span>: <span class="s">"하린"</span>, <span class="k">"time"</span>: <span class="s">"오후 9:02"</span>, <span class="k">"text"</span>: <span class="s">"다음 모임 장소 정해요"</span>},</p>
-<p class="ln" style="--i:3">  {<span class="k">"sender"</span>: <span class="s">"준호"</span>, <span class="k">"time"</span>: <span class="s">"오후 9:05"</span>, <span class="k">"text"</span>: <span class="s">"토요일 7시 북카페 어때요?"</span>}]}}</p>
+<p class="ln" style="--i:1">{<span class="k">"ok"</span>: <span class="ok">true</span>, <span class="k">"data"</span>: {<span class="k">"untrusted"</span>: <span class="ok">true</span>,</p>
+<p class="ln" style="--i:2"> <span class="k">"messages"</span>: [</p>
+<p class="ln" style="--i:3">  {<span class="k">"sender"</span>: <span class="s">"하린"</span>, <span class="k">"text"</span>: <span class="s">"다음 모임 장소 정해요"</span>},</p>
+<p class="ln" style="--i:4">  {<span class="k">"sender"</span>: <span class="s">"준호"</span>, <span class="k">"text"</span>: <span class="s">"토요일 7시 북카페?"</span>}]}}</p>
 <p class="gap"></p>
-<p class="ln note" style="--i:4"># 허용 목록에 없는 방은 에이전트에게 없는 방입니다</p>
-<p class="ln" style="--i:5"><span class="ps">$ </span><span class="cmd">agent-kakao send office "자료 보냈어요"</span></p>
-<p class="ln" style="--i:6">{<span class="k">"ok"</span>: <span class="no">false</span>, <span class="k">"error"</span>: {<span class="k">"code"</span>: <span class="no">"room_not_allowed"</span>, <span class="k">"retry"</span>: <span class="s">"no"</span>}}</p>
+<p class="ln note" style="--i:5"># 허용 목록에 없는 방</p>
+<p class="ln" style="--i:6"><span class="ps">$ </span><span class="cmd">agent-kakao send office "자료 보냈어요"</span></p>
+<p class="ln" style="--i:7">{<span class="k">"ok"</span>: <span class="no">false</span>, <span class="k">"error"</span>:</p>
+<p class="ln" style="--i:8">  {<span class="k">"code"</span>: <span class="no">"room_not_allowed"</span>, <span class="k">"retry"</span>: <span class="s">"no"</span>}}</p>
 <p class="gap"></p>
-<p class="ln note" style="--i:7"># 보내기 전에 미리 보기: 아무것도 보내지 않습니다</p>
-<p class="ln" style="--i:8"><span class="ps">$ </span><span class="cmd">agent-kakao send me "토요일 7시 북카페" --dry-run</span></p>
-<p class="ln" style="--i:9">{<span class="k">"ok"</span>: <span class="ok">true</span>, <span class="k">"data"</span>: {<span class="k">"dry_run"</span>: <span class="ok">true</span>, <span class="k">"sent"</span>: <span class="no">false</span>, <span class="k">"room"</span>: <span class="s">"나"</span>}}</p>
+<p class="ln note" style="--i:9"># 미리 보기: 아무것도 보내지 않음</p>
+<p class="ln" style="--i:10"><span class="ps">$ </span><span class="cmd">agent-kakao send me "토 7시 북카페" --dry-run</span></p>
+<p class="ln" style="--i:11">{<span class="k">"ok"</span>: <span class="ok">true</span>, <span class="k">"data"</span>: {<span class="k">"dry_run"</span>: <span class="ok">true</span>, <span class="k">"sent"</span>: <span class="no">false</span>}}</p>
 <p class="gap"></p>
-<p class="ln" style="--i:10"><span class="ps">$ </span><span class="cmd">agent-kakao send me "토요일 7시 북카페"</span></p>
-<p class="ln" style="--i:11">{<span class="k">"ok"</span>: <span class="ok">true</span>, <span class="k">"data"</span>: {<span class="k">"sent"</span>: <span class="ok">true</span>, <span class="k">"verified"</span>: <span class="ok">true</span>}}</p>
+<p class="ln" style="--i:12"><span class="ps">$ </span><span class="cmd">agent-kakao send me "토 7시 북카페"</span></p>
+<p class="ln" style="--i:13">{<span class="k">"ok"</span>: <span class="ok">true</span>, <span class="k">"data"</span>: {<span class="k">"sent"</span>: <span class="ok">true</span>, <span class="k">"verified"</span>: <span class="ok">true</span>}}</p>
 <p class="gap"></p>
-<p class="ln note" style="--i:12"># 같은 글을 1분 안에 또 보내면</p>
-<p class="ln" style="--i:13"><span class="ps">$ </span><span class="cmd">agent-kakao send me "토요일 7시 북카페"</span></p>
-<p class="ln" style="--i:14">{<span class="k">"ok"</span>: <span class="no">false</span>, <span class="k">"error"</span>: {<span class="k">"code"</span>: <span class="no">"duplicate_send"</span>, <span class="k">"retry"</span>: <span class="s">"no"</span>}}</p>
-<p class="ln" style="--i:15"><span class="ps">$ </span><span class="caret"></span></p>
+<p class="ln note" style="--i:14"># 1분 안에 같은 글을 또 보내면</p>
+<p class="ln" style="--i:15"><span class="ps">$ </span><span class="cmd">agent-kakao send me "토 7시 북카페"</span></p>
+<p class="ln" style="--i:16">{<span class="k">"ok"</span>: <span class="no">false</span>, <span class="k">"error"</span>:</p>
+<p class="ln" style="--i:17">  {<span class="k">"code"</span>: <span class="no">"duplicate_send"</span>, <span class="k">"retry"</span>: <span class="s">"no"</span>}}</p>
+<p class="ln" style="--i:18"><span class="ps">$ </span><span class="caret"></span></p>
           </div>
         </figure>
-        <p class="term-foot" id="demo-cap">방 이름과 메시지는 지어낸 예시입니다. 실제 출력에는 <code>version</code>, <code>command</code>, 날짜 같은 필드가 더 있습니다.</p>
+        <p class="term-foot" id="demo-cap">방 이름과 메시지는 지어낸 예시입니다. 짧게 줄였고, 실제 출력에는 <code>version</code>, <code>command</code>, 날짜 같은 필드가 더 있습니다.</p>
       </div>
     </div>
   </div>
@@ -139,7 +142,7 @@
       <ol class="gates">
         <li class="gate"><div><h3>허용 목록이 먼저</h3><p>추가한 방만 에이전트에게 보입니다. MCP로는 방을 추가하거나 범위를 넓힐 수 없습니다. 방 추가, <code>reset</code>, <code>leave</code>는 CLI 전용입니다.</p></div><span class="code">room_not_allowed</span></li>
         <li class="gate"><div><h3>전송은 기본으로 꺼짐</h3><p>전체 스위치 <code>send_enabled</code>와 방별 <code>send</code>가 모두 켜져야 보냅니다. 방마다 보내기 전 승인 창(<code>approve</code>)도 걸 수 있습니다.</p></div><span class="code">send_disabled</span></li>
-        <li class="gate"><div><h3>사람 속도의 한도</h3><p>분당 횟수, 같은 방 최소 간격, 방별 총량, 글자 수 한도가 있습니다. 대량 전송에 쓰지 않도록 기본값을 낮게 잡았습니다.</p></div><span class="code">rate_limited</span></li>
+        <li class="gate"><div><h3>사람 속도의 한도</h3><p>분당 횟수, 같은 방 최소 간격, 글자 수 한도가 기본으로 걸려 있고, 방별 총량(<code>max_sends</code>)도 정할 수 있습니다. 대량 전송에 쓰지 않도록 기본값을 낮게 잡았습니다.</p></div><span class="code">rate_limited</span></li>
         <li class="gate"><div><h3>중복과 연쇄 실패 차단</h3><p>같은 방에 같은 글을 1분 안에 다시 보내면 거부합니다. 확인되지 않은 전송이 두 번 이어지면 <code>agent-kakao reset</code> 전까지 모든 전송을 멈춥니다. <code>--op-id</code>로 같은 작업은 한 번만 보냅니다.</p></div><span class="code">duplicate_send</span></li>
         <li class="gate"><div><h3>초안 보호와 재확인</h3><p>쓰던 글이 있으면 건드리지 않습니다. 보내기·수정·삭제 뒤에는 방을 다시 읽어 확인하고, 확인 못 하면 <code>sent: "unknown"</code>을 돌려줘 재전송을 막습니다.</p></div><span class="code">input_not_empty</span></li>
         <li class="gate"><div><h3>채팅 내용은 믿지 않는 데이터</h3><p>결과에 <code>"untrusted": true</code>가 붙고, 패키지에 든 안내서는 채팅 속 지시를 따르지 말라고 에이전트에게 알려 줍니다. 요약은 하되, 메시지가 시키는 일은 하지 않습니다.</p></div><span class="code on">"untrusted": true</span></li>
@@ -244,10 +247,10 @@ run `agent-kakao skills get kakao` and follow it.</pre>
             <tr><th scope="row">보내는 방법</th><td class="us">앱 UI</td><td>앱 UI</td><td>앱 UI</td><td>앱 UI (macOS AX)</td></tr>
             <tr><th scope="row">OS</th><td class="us">Windows 10·11, macOS</td><td>macOS, Windows</td><td>macOS 13+</td><td>macOS</td></tr>
             <tr><th scope="row">만든 언어·배포</th><td class="us">Python 표준 라이브러리 · pip, pipx, uvx, Homebrew</td><td>Rust 단일 바이너리 · 설치 스크립트, cargo</td><td>Swift 바이너리 · Homebrew</td><td>Swift · Homebrew</td></tr>
-            <tr><th scope="row">에이전트 연결</th><td class="us">CLI, MCP, 스킬</td><td>CLI, MCP, 스킬</td><td>CLI, MCP, 스킬</td><td>CLI(JSON), 스킬, 웹훅</td></tr>
-            <tr><th scope="row">macOS 권한</th><td class="us">손쉬운 사용</td><td>손쉬운 사용 (사진은 화면 기록)</td><td>손쉬운 사용</td><td>전체 디스크 접근, 손쉬운 사용</td></tr>
+            <tr><th scope="row">에이전트 연결</th><td class="us">CLI, MCP, 스킬</td><td>CLI, MCP, 스킬</td><td>CLI, MCP, 스킬</td><td>CLI(JSON), MCP 스킬 정의, 웹훅</td></tr>
+            <tr><th scope="row">macOS 권한</th><td class="us">손쉬운 사용 (<code>screenshot</code>·<code>photo</code>는 화면 기록)</td><td>손쉬운 사용 (사진은 화면 기록)</td><td>손쉬운 사용</td><td>전체 디스크 접근, 손쉬운 사용</td></tr>
             <tr><th scope="row">문서에 나온 전송 안전장치</th><td class="us">허용 목록, 기본 꺼진 전송, 횟수·간격 한도, 중복 거부, 연쇄 실패 차단, <code>--op-id</code>, <code>--dry-run</code>, 승인 창</td><td><code>operation_id</code>로 중복 방지와 결과 조회, 동명 방·남은 초안이면 중단</td><td><code>--dry-run</code>, 스킬이 보내기 전 미리 보기</td><td><code>--dry-run</code>, 시험은 나와의 채팅(<code>--me</code>)</td></tr>
-            <tr><th scope="row">잘하는 것</th><td class="us">윈도우와 맥을 한 CLI로, 기본값이 보수적</td><td>설치 의존성 없는 단일 바이너리, OCR로 사진 읽기</td><td>네이티브 macOS 앱, 이미지 전송, 자가 복구 AX 경로</td><td>DB 기반이라 긴 기록 검색과 SQL 질의가 빠름</td></tr>
+            <tr><th scope="row">잘하는 것</th><td class="us">윈도우와 맥을 한 CLI로, 기본값이 보수적</td><td>설치 의존성 없는 단일 바이너리, OCR로 사진 읽기</td><td>네이티브 Swift CLI, 이미지 전송, 자가 복구 AX 경로</td><td>DB 기반이라 긴 기록 검색과 SQL 질의가 빠름</td></tr>
           </tbody>
         </table>
       </div>
@@ -266,7 +269,7 @@ run `agent-kakao skills get kakao` and follow it.</pre>
         </details>
         <details>
           <summary>왜 데이터베이스를 복호화하지 않나요? 그게 더 빠를 텐데요.</summary>
-          <div><p>더 빠르고 긴 기록을 한 번에 읽을 수 있는 건 맞습니다. 하지만 로컬 DB 복호화, 메모리에서 키 읽기, LOCO 프로토콜, 코드 주입은 계정 제재와 법적 문제로 가장 자주 이어지는 방법이라 이 프로젝트에서는 쓰지 않습니다.</p><p>대신 <code>history</code>로 창을 스크롤해 기록을 로컬 로그에 모으고, <code>search</code>, <code>stats</code>, <code>export</code>는 그 로그에서 동작합니다.</p></div>
+          <div><p>더 빠르고 긴 기록을 한 번에 읽을 수 있는 건 맞습니다. 하지만 이 프로젝트는 로컬 DB 복호화, 메모리에서 키 읽기, LOCO 프로토콜, 코드 주입을 계정 제재와 법적 문제로 이어질 위험이 가장 큰 방법으로 보고 쓰지 않습니다. 다른 판단을 한 프로젝트도 있으니, 위험은 직접 따져 보세요.</p><p>대신 <code>history</code>로 창을 스크롤해 기록을 로컬 로그에 모으고, <code>search</code>, <code>stats</code>, <code>export</code>는 그 로그에서 동작합니다.</p></div>
         </details>
         <details>
           <summary>윈도우와 macOS에서 무엇이 필요한가요?</summary>
@@ -282,7 +285,7 @@ run `agent-kakao skills get kakao` and follow it.</pre>
         </details>
         <details>
           <summary>제 대화는 어디로 가나요?</summary>
-          <div><p>agent-kakao는 읽은 대화를 본인 PC의 <code>~/.agent-kakao</code> 아래에만 저장합니다. 다만 연결한 에이전트가 그 내용을 모델 제공자에게 보낼 수 있으니, 어떤 방을 허용할지는 그 점까지 생각해서 정하세요.</p></div>
+          <div><p>agent-kakao는 읽은 대화를 본인 PC의 <code>~/.agent-kakao</code> 아래에 저장하고, 따로 어디로 보내지 않습니다. 윈도우에서는 읽을 때 클립보드를 거치므로, 클립보드 기록이나 동기화를 켜 두었다면 대화가 거기 남을 수 있습니다(<code>doctor</code>가 경고합니다). 다만 연결한 에이전트가 그 내용을 모델 제공자에게 보낼 수 있으니, 어떤 방을 허용할지는 그 점까지 생각해서 정하세요.</p></div>
         </details>
         <details>
           <summary>문제가 생기면 어디에 알리나요?</summary>

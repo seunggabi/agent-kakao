@@ -123,7 +123,6 @@ code, pre, kbd { font-family: var(--font-mono); font-size: .92em; }
 .hero .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr); gap: 48px; align-items: center; }
 .hero .wrap > div { min-width: 0; }
 @media (max-width: 960px) { .hero .wrap { grid-template-columns: minmax(0, 1fr); } .hero { padding-top: 44px; } }
-@media (max-width: 520px) { .term { font-size: 12px; } .term-body { min-height: 0; } .term-bar .tag { display: none; } }
 .term-bar span, .replay { white-space: nowrap; }
 
 .eyebrow {
@@ -302,3 +301,6 @@ details > div p:last-child { margin: 0; }
 footer { border-top: 1px solid var(--line); padding: 28px 0 44px; color: var(--muted); font-size: 14px; }
 footer .wrap { display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: space-between; }
 footer nav { display: flex; flex-wrap: wrap; gap: 16px; }
+
+/* Small screens: placed last so it wins over the component rules above. */
+@media (max-width: 520px) { .term { font-size: 12px; } .term-body { min-height: 0; } .term-bar .tag { display: none; } .term-body p { white-space: pre-wrap; } }
