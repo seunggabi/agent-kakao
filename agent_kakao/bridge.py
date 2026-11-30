@@ -991,10 +991,11 @@ class Bridge:
         ocr_mod.available()
         path = pathlib.Path(path).expanduser().resolve()
         cfg = self.config()
-        allowed = [self.data.resolve()]
+        inside = path.is_relative_to(self.data.resolve())
         if cfg.get("files", True):
-            allowed.append(pathlib.Path(cfg.get("download_dir") or default_download_dir()).resolve())
-        if not any(path.is_relative_to(folder) for folder in allowed):
+            # Only files straight in the download folder (it may be all of ~/Downloads), symlinks resolved first.
+            inside = inside or path.parent == pathlib.Path(cfg.get("download_dir") or default_download_dir()).resolve()
+        if not inside:
             raise KakaoError("path_not_allowed", "only images in agent-kakao's data folder, or KakaoTalk's download "
                              "folder unless files is false")
         if kind_of(path) != "image":
@@ -1466,7 +1467,10 @@ class Bridge:
         folder = pathlib.Path(cfg.get("download_dir") or default_download_dir())
         if not folder.is_dir():
             raise KakaoError("download_dir_missing", f"{folder} does not exist; set download_dir in config.json")
-        found = [f for f in folder.rglob("*") if f.is_file() and (kind is None or kind_of(f) == kind)]
+        # The top level only (on macOS the folder is all of Downloads), and nothing a symlink leads out of it.
+        base = folder.resolve()
+        found = [f for f in folder.iterdir() if f.is_file() and f.resolve().parent == base
+                 and (kind is None or kind_of(f) == kind)]
         found.sort(key=lambda f: f.stat().st_mtime, reverse=True)
         return {"untrusted": True, "folder": str(folder), "total": len(found), "files": [
             {"path": str(f), "name": f.name, "kind": kind_of(f), "bytes": f.stat().st_size,

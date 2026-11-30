@@ -266,6 +266,16 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [f["name"] for f in r["files"]] == ["d.xyz", "c.JPG", "b.m4a", "a.pdf"], "newest first"
     assert [f["kind"] for f in r["files"]] == ["other", "image", "audio", "document"]
     assert [f["name"] for f in b.files(kind="audio")["files"]] == ["b.m4a"] and len(b.files(limit=1)["files"]) == 1
+    # Top level only (on macOS the folder is all of Downloads), and no symlink out of it.
+    (folder / "하위").mkdir()
+    (folder / "하위" / "deep.pdf").write_bytes(b"x")
+    outside = pathlib.Path(tmp) / "outside.pdf"
+    outside.write_bytes(b"x")
+    try:
+        (folder / "link.pdf").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pass  # Windows without the symlink privilege: the subfolder case is still checked
+    assert sorted(f["name"] for f in b.files()["files"]) == ["a.pdf", "b.m4a", "c.JPG", "d.xyz"], b.files()["files"]
     cfg["download_dir"] = str(folder / "없음")
     b.config_path.write_text(json.dumps(cfg), "utf-8")
     assert code(lambda: b.files()) == "download_dir_missing"

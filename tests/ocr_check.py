@@ -269,6 +269,16 @@ with tempfile.TemporaryDirectory() as tmp:
         cfg.write_text(json.dumps({"rooms": {"me": {"title": "나"}}, "files": True, "download_dir": str(downloads)}), "utf-8")
         assert b.ocr(downloads / "a.jpg")["untrusted"] is True
         assert code(lambda: b.ocr(downloads / "notes.txt")) == "not_an_image"
+        # Only files straight in the download folder (it may be all of ~/Downloads), symlinks resolved first.
+        (downloads / "sub").mkdir()
+        (downloads / "sub" / "b.jpg").write_bytes(jpeg(64, 48))
+        assert code(lambda: b.ocr(downloads / "sub" / "b.jpg")) == "path_not_allowed"
+        try:
+            (downloads / "link.png").symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pass  # Windows without the symlink privilege
+        else:
+            assert code(lambda: b.ocr(downloads / "link.png")) == "path_not_allowed", "no escape through a symlink"
         # Where there is no engine, --ocr refuses before anything is captured.
         ocr.available = lambda: (_ for _ in ()).throw(KakaoError("ocr_unsupported", "no"))
         before = sorted((tmp / "d" / "screens").iterdir())

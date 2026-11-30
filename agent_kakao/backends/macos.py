@@ -1505,14 +1505,15 @@ class MacOS:
                 raise KakaoError("focus_failed", "the chat window changed; nothing sent")
             self._guard_input(parts)
             paste = self._paste_item(app)
+            # The pasteboard read-back may wait a moment, so it comes first and the focus is checked last.
+            if not self._board_file(board, want):
+                raise KakaoError("picker_unexpected", "the pasteboard changed before the paste; nothing sent")
             # 붙여넣기 acts on whatever window is key, so everything is checked again right before the press.
             if not (_get(app, "AXFrontmost") is True and _get(app, "AXFocusedWindow") == hwnd.element
                     and _get(app, "AXFocusedUIElement") == box):
                 raise KakaoError("focus_failed", "the focus moved before the paste; nothing sent")
             if self._value(box):
                 raise KakaoError("input_not_empty", "the input box took text before the paste; nothing sent")
-            if not self._board_file(board, want):
-                raise KakaoError("picker_unexpected", "the pasteboard changed before the paste; nothing sent")
             _quiet(paste.perform, "AXPress")
             seen = []
 
