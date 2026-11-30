@@ -365,10 +365,11 @@ class Bridge:
         self.win.check_input(self.hwnd(room))
         return state, now
 
-    def send(self, alias, text, queue=True, approved=False, dry_run=False, op_id=None):
+    def send(self, alias, text, queue=True, approved=False, dry_run=False, op_id=None, from_queue=False):
         """Send one message. dry_run shows what would happen and sends nothing. op_id makes the send idempotent:
-        the same id never sends twice, and send_result(op_id) reports its outcome."""
-        if op_id and not dry_run:
+        the same id never sends twice, and send_result(op_id) reports its outcome. from_queue is flush sending a
+        queued op_id's item: past its "queued" record, which flush then settles."""
+        if op_id and not dry_run and not from_queue:
             done = self.state().get("ops", {}).get(op_id)
             if done:  # sends nothing, so it answers even in strict mode
                 if done["room"] != alias or done.get("asked") != text.strip():
@@ -379,7 +380,7 @@ class Bridge:
         try:
             result = self._send(alias, text, queue, approved, dry_run, op_id)
         except KakaoError:
-            if op_id and not dry_run:  # every raise in _send comes before Enter: nothing was sent
+            if op_id and not dry_run and not from_queue:  # every raise in _send comes before Enter: nothing was sent
                 state = self.state()
                 if state.get("ops", {}).pop(op_id, None) is not None:
                     self._save_state(state)
@@ -427,7 +428,7 @@ class Bridge:
         if not text:
             raise KakaoError("empty_text")
         if queue and not dry_run and self.var(room, "queue_when_locked") and self.win.locked():
-            return self._enqueue(alias, text, None)  # unsigned: flush sends it through here again
+            return self._enqueue(alias, text, None, op_id)  # unsigned: flush sends it through here again
         if signature := self.var(room, "signature"):
             text = f"{text}\n{signature}"  # marks messages the tool sent, when the room asks for it
         limit = self.var(room, "max_chars")
@@ -444,9 +445,11 @@ class Bridge:
             mine = sum(1 for m in (self.current or []) if me and m["sender"] == me and same_text(m["text"], text))
             state.setdefault("ops", {})[op_id] = {"room": alias, "asked": asked, "text": text, "at": now,
                                                   "mine_before": mine if me else None, "result": {"sent": "pending"}}
-            if len(state["ops"]) > 200:
-                for old in sorted(state["ops"], key=lambda k: state["ops"][k]["at"])[:-200]:
-                    del state["ops"][old]
+            if len(state["ops"]) > 200:  # the oldest go, but never one whose item still waits in the queue
+                waiting = {q.get("op_id") for q in state.get("queue", [])}
+                old = sorted((k for k in state["ops"] if k not in waiting), key=lambda k: state["ops"][k]["at"])
+                for k in old[:len(state["ops"]) - 200]:
+                    del state["ops"][k]
             self._save_state(state)  # recorded before Enter, so a crash still leaves "pending" to check
         if self.var(room, "approve") and not approved and not self.approve(room["title"], text):
             raise KakaoError("not_approved")
@@ -836,10 +839,22 @@ class Bridge:
         if not rooms:
             raise KakaoError("no_rooms", "no open allowlisted room to watch; open one or name rooms")
         since_last = since_last or bool(cursor)
-        folder = self.data / "watch_cursor" / (UNSAFE_NAME.sub("_", cursor or "default").strip(" .") or "default")
+        def encoded(name):  # a name that needs no sanitising keeps its v1.1.0 form, which cannot collide
+            plain = UNSAFE_NAME.sub("_", name).strip(" .")
+            return plain if plain == name else f"{plain}~{hashlib.sha256(name.encode('utf-8')).hexdigest()[:12]}"
+        folder = self.data / "watch_cursor" / encoded(cursor or "default")
+        # How v1.1.0 named them: a/b and a_b shared one file, and one --cursor folder.
+        legacy_folder = self.data / "watch_cursor" / (UNSAFE_NAME.sub("_", cursor or "default").strip(" .") or "default")
+
+        def legacy_path(alias):
+            return legacy_folder / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".json")
 
         def cursor_path(alias):
-            return folder / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".json")
+            return folder / (encoded(alias) + ".json")
+
+        def load(alias):
+            path = cursor_path(alias)
+            return stream.load_cursor(path if path.exists() else legacy_path(alias))  # else a cursor from v1.1.0
         seen, events, errors = {}, [], {}
 
         def emit(event):
@@ -874,7 +889,7 @@ class Bridge:
                 report(alias, e.code)
                 return
             current = list(self.current)
-            before = seen[alias] if alias in seen else stream.load_cursor(cursor_path(alias)) if since_last else None
+            before = seen[alias] if alias in seen else load(alias) if since_last else None
             seen[alias] = current
             if before is None:  # first look without a cursor: the baseline
                 remember(alias, current)
@@ -1020,14 +1035,23 @@ class Bridge:
 
     # --- queue and schedule: messages that go out later, through send() and all its gates ---
 
-    def _enqueue(self, alias, text, at):
+    def _enqueue(self, alias, text, at, op_id=None):
         import uuid
         item = {"id": uuid.uuid4().hex[:8], "room": alias, "text": text, "at": at, "added": self.now()}
+        if op_id:
+            item["op_id"] = op_id  # flush records the outcome under it, so send-result stops saying "queued"
         with self.lock():
             state = self.state()
             state.setdefault("queue", []).append(item)
             self._save_state(state)
         return {"queued": True, "id": item["id"], "at": at, "note": "sent later by `agent-kakao run` or `flush`, under the same limits"}
+
+    def _settle_op(self, op_id, op, result):
+        """The outcome of a queued op_id send, under its original request (asked), so a repeat stays a duplicate."""
+        state = self.state()
+        entry = state.setdefault("ops", {}).get(op_id) or op
+        state["ops"][op_id] = {**entry, "asked": op.get("asked"), "result": result}
+        self._save_state(state)
 
     def schedule(self, alias, text, at):
         """Send text at a local time (YYYY-MM-DDTHH:MM). Checked now against the room's switches, sent by `run`."""
@@ -1090,10 +1114,18 @@ class Bridge:
                 item = due[0]
                 state["queue"] = [q for q in state["queue"] if q["id"] != item["id"]]
                 self._save_state(state)  # out before sending: a crash must not send it twice
+                op_id = item.get("op_id")
+                op = state.get("ops", {}).get(op_id) if op_id else None
                 try:
-                    out = self.send(item["room"], item["text"], queue=False)
+                    # A queued op_id goes through send() and every gate there, past its own "queued" record.
+                    out = self.send(item["room"], item["text"], queue=False, op_id=op_id if op else None,
+                                    from_queue=bool(op))
+                    if op:
+                        self._settle_op(op_id, op, {k: v for k, v in out.items() if k != "op_id"})
                 except KakaoError as e:
                     out = {"error": e.code}
+                    if op and e.code not in ("rate_limited", "awaiting_reply", "safe_mode"):  # nothing was sent
+                        self._settle_op(op_id, op, {"sent": False, "error": e.code})
                     if e.code in ("rate_limited", "awaiting_reply", "safe_mode"):  # a wait, not a refusal: keep it
                         state = self.state()
                         state.setdefault("queue", []).insert(0, item)
@@ -1104,6 +1136,8 @@ class Bridge:
                         out = {"held": e.code}  # top-level "waiting" stays the count still queued
                 except Exception as e:  # noqa: BLE001 - one bad item must not hide the others
                     out = {"error": "internal", "message": f"{type(e).__name__}: {e}"}
+                    if op and self.state().get("ops", {}).get(op_id, {}).get("result", {}).get("sent") == "queued":
+                        self._settle_op(op_id, op, {"sent": False, "error": "internal"})  # failed before Enter
             result = {"id": item["id"], "room": item["room"], **out}
             results.append(result)
             if on_result:
@@ -1404,8 +1438,14 @@ class Bridge:
     def write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.config_path.with_name(f"{self.config_path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
-        os.replace(tmp, self.config_path)  # a reader never sees a half-written file
+        try:
+            tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+            os.replace(tmp, self.config_path)  # a reader never sees a half-written file
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)  # gone after a replace; after a failure, never left behind
+            except OSError:
+                pass
 
     def files(self, limit=20, kind=None):
         """List what KakaoTalk saved to its download folder, newest first. Off unless config sets files: true,

@@ -19,6 +19,7 @@ MEMBER_TITLE_RE = re.compile(r"대화상대 (\d+)명")
 BADGE_SELF, BADGE_OWNER, BADGE_STAFF = "badge me", "badge openchat king", "badge openchat staff"
 MEMBER_LIMIT, MEMBER_BUDGET_S = 3000, 60.0
 PRESS_WAITS_S = (0.7, 0.7, 1.5)  # KakaoTalk ignores a press for about 0.5 s after the list closed
+LATE_LOOK_S = 0.5  # one more look after giving up, for a list that opens later still
 CLOSE_WAIT_S = 1.0
 FOLDER_BAR, FOLDER_SUFFIX, FOLDER_UNREAD = "채팅방 폴더", " 폴더", ", 새로운 메시지 "
 SWITCH_WAIT_S, RESTORE_WAIT_S, SETTLE_S, SIGNATURE_ROWS = 2.0, 3.0, 0.1, 8
@@ -150,9 +151,12 @@ def _open_popover(mac, button):
             found = _popover(button)
             if found is not None:
                 return found
-    late = _quiet(_popover, button)  # a press that opened it just now is closed again, so nothing stays open
-    if late is not None:
-        _quiet(late.perform, "AXCancel")
+    for pause in (0, LATE_LOOK_S):  # a press that opened it just now, or a moment later, is closed again
+        mac.sleep(pause)
+        late = _quiet(_popover, button)
+        if late is not None:
+            _quiet(late.perform, "AXCancel")
+            break
     raise KakaoError("member_list_not_observed", "the member list did not open; nothing else was done")
 
 
