@@ -74,6 +74,20 @@ w, h, px = ocr.read_png(grey)
 assert px[0:4] == bytes([100, 100, 100, 255]) and px[4:8] == bytes([105, 105, 105, 255]), px
 assert px[8:12] == bytes([60, 60, 60, 255]) and px[12:16] == bytes([92, 92, 92, 255]), px
 assert ocr.read_png(FIXTURE.read_bytes())[:2] == (900, 300)
+# Size limits come before any allocation: an oversized header, and a zlib bomb whose header looks small.
+assert code(lambda: ocr.read_png(png(100000, 1, 2, []))) == "image_too_large"
+assert code(lambda: ocr.read_png(png(7000, 7000, 2, []))) == "image_too_large", "over the pixel budget"
+bomb = png(2, 2, 0, [b"\x00" * 50_000_000])  # 50 MB of zeros compresses to about 50 KB
+assert len(bomb) < 100_000 and code(lambda: ocr.read_png(bomb)) == "image_too_large"
+assert code(lambda: ocr.read_png(png(2, 2, 0, [b"\x00" * 7]))) == "image_too_large", "one byte too many"
+with tempfile.TemporaryDirectory() as tmp:
+    big = pathlib.Path(tmp) / "big.png"
+    big.write_bytes(png(20000, 10, 2, []))
+    assert code(lambda: ocr.recognize(big, engine=("x", lambda p, s: []))) == "image_too_large", "checked before the engine"
+    huge = pathlib.Path(tmp) / "huge.jpg"
+    with open(huge, "wb") as f:
+        f.truncate(ocr.MAX_BYTES + 1)
+    assert code(lambda: ocr.recognize(huge, engine=("x", lambda p, s: []))) == "image_too_large"
 for bad in (b"GIF89a", png(1, 1, 3, [b"\x00\x00"]), ocr.PNG_SIGNATURE + b"\x00" * 30):
     assert code(lambda: ocr.read_png(bad)) == "ocr_failed"
 

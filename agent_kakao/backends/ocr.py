@@ -10,6 +10,9 @@ import zlib
 from ..errors import KakaoError
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MAX_BYTES = 64 * 1024 * 1024  # a file larger than this is refused before it is read
+MAX_SIDE = 16384  # pixels per side
+MAX_PIXELS = 40_000_000  # width * height, checked before anything is decompressed or allocated
 ROW_TOLERANCE = 0.5  # lines whose tops differ by less than half a line height count as one row (left to right)
 
 
@@ -41,6 +44,13 @@ def image_size(path):
     return struct.unpack(">II", head[16:24])
 
 
+def check_size(width, height):
+    if not width or not height:
+        raise KakaoError("ocr_failed", "the image has no pixels")
+    if max(width, height) > MAX_SIDE or width * height > MAX_PIXELS:
+        raise KakaoError("image_too_large", f"{width}x{height} is over {MAX_SIDE} px a side or {MAX_PIXELS} pixels")
+
+
 def read_png(data):
     """(width, height, top-down BGRA bytes) of an 8-bit, non-interlaced PNG: what agent-kakao and macOS
     screencapture write. Anything else is ocr_failed rather than a guess."""
@@ -51,6 +61,8 @@ def read_png(data):
         length, tag = struct.unpack(">I4s", data[pos:pos + 8])
         body = data[pos + 8:pos + 8 + length]
         if tag == b"IHDR":
+            if len(body) != 13:
+                raise KakaoError("ocr_failed", "the PNG header is damaged")
             header = struct.unpack(">IIBBBBB", body)
         elif tag == b"IDAT":
             idat.append(body)
@@ -63,12 +75,17 @@ def read_png(data):
     channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
     if depth != 8 or channels is None or interlace:
         raise KakaoError("ocr_failed", "only 8-bit, non-interlaced grey, RGB or RGBA PNGs can be read")
-    try:
-        raw = zlib.decompress(b"".join(idat))
+    check_size(width, height)
+    stride = width * channels
+    expected = (stride + 1) * height
+    inflater = zlib.decompressobj()
+    try:  # never inflate more than the header allows: a small file can expand to gigabytes
+        raw = inflater.decompress(b"".join(idat), expected + 1)
     except zlib.error as e:
         raise KakaoError("ocr_failed", "the PNG data is damaged") from e
-    stride = width * channels
-    if len(raw) < (stride + 1) * height:
+    if len(raw) > expected or inflater.unconsumed_tail:
+        raise KakaoError("image_too_large", "the PNG data inflates beyond its declared size")
+    if len(raw) < expected:
         raise KakaoError("ocr_failed", "the PNG data is short")
     pixels, prev = bytearray(), bytearray(stride)
     for y in range(height):
@@ -130,5 +147,10 @@ def recognize(path, engine=None):
     path = pathlib.Path(path).expanduser().resolve()
     if not path.is_file():
         raise KakaoError("file_not_found", str(path))
+    if path.stat().st_size > MAX_BYTES:
+        raise KakaoError("image_too_large", f"the file is over {MAX_BYTES // (1024 * 1024)} MB")
+    size = image_size(path)
+    if size:
+        check_size(*size)
     name, fn = engine or engine_for()
-    return shape(fn(path, image_size(path)), name)
+    return shape(fn(path, size), name)
