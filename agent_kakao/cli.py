@@ -29,8 +29,8 @@ TRUSTED_OUTPUT = {"doctor", "send-result", "schedule", "queue", "cancel", "edit"
                   "skills", "selftest", "add", "remove", "allow-any", "reset", "init", "self-update", "flush", "run"}
 # MCP tool profiles (agent-kakao mcp --tools, or "mcp_tools" in config.json). "all", the default, is every MCP tool.
 PROFILES = {
-    "read": ("skills", "status", "rooms", "read", "history", "recent", "missed", "unread", "search", "digest", "todos",
-             "safe-mode"),
+    "read": ("skills", "status", "doctor", "rooms", "folders", "members", "read", "history", "full", "recent", "missed",
+             "unread", "search", "digest", "todos", "stats", "safe-mode"),
 }
 PROFILES["send"] = PROFILES["read"] + ("send", "send-result", "ask", "wait", "queue", "cancel")
 
@@ -538,7 +538,7 @@ def checked(args, arguments):
 def mcp_profile(bridge, flag=None):
     """The tool profile: --tools, else config.json "mcp_tools", else all (every MCP tool, as before profiles)."""
     profile = flag or bridge.config().get("mcp_tools") or "all"
-    if profile != "all" and profile not in PROFILES:
+    if not isinstance(profile, str) or (profile != "all" and profile not in PROFILES):
         raise KakaoError("invalid_args", f"mcp_tools must be read, send or all, not {profile!r}")
     return profile
 
@@ -681,7 +681,7 @@ def parser():
     sub.add_parser("open-windows", help="titles of chat windows open right now")
     p = sub.add_parser("mcp", help="serve the commands as MCP tools over stdio")
     p.add_argument("--tools", choices=["read", "send", "all"],
-                   help="tool profile: read (12 read-only tools), send (read plus send, ask, wait, queue), or all "
+                   help="tool profile: read (17 read-only tools), send (read plus send, ask, wait, queue), or all "
                         "(default, or config mcp_tools)")
     return ap
 

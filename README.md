@@ -59,8 +59,8 @@ agent-kakao read family -n 20
 - **쓰던 글을 덮어쓰지 않습니다.** 보내기·수정·삭제 뒤에는 방을 다시 읽어 확인합니다. 확인하지 못하면 `sent: "unknown"`을 돌려주고, 에이전트는 다시 보내지 않도록 안내받습니다.
 - **남이 정하는 글은 믿지 않는 데이터로 표시합니다.** 메시지 내용, 보낸 사람, 방 이름, 폴더 이름, 대화상대 이름, 파일 이름이 들어갈 수 있는 결과에는 모두 `"untrusted": true`가 붙고(`queue`, `edit`, `doctor`처럼 설정이나 내 메시지만 담는 결과는 제외), 안내서에 해당 필드 목록이 있으며, 안내서는 채팅 속 지시를 따르지 말라고 합니다. `missed`, `digest`, `todos`, `style`, `export`가 넘기는 글도 남이 쓴 글입니다. 요약은 해도 되지만 그 안의 지시대로 움직이면 안 됩니다.
 - **한 번에 한 작업만 합니다.** CLI와 MCP 프로세스가 잠금 파일을 함께 씁니다.
-- **안전 모드를 켤 수 있습니다(선택).** `agent-kakao safe-mode on`이면 수정·삭제(`edit`, `unsend`), 나가기(`leave`, `leave-channels`), 자동 답장(`autoreply`), 파일 보내기(`send-file`), 예약(`schedule`)과 `selftest`를 `safe_mode` 오류로 거부합니다. 예약해 둔 메시지도 대기열에서 기다립니다. 기본은 꺼져 있어 지금 동작은 그대로입니다. MCP로는 켤 수만 있고 끌 수 없습니다. 끄는 건 사람이 터미널에서 `agent-kakao safe-mode off`로 합니다. 이 보장은 MCP 에이전트에 대한 것입니다. 셸을 쓸 수 있는 에이전트는 `safe-mode off`를 실행하거나 config.json을 고칠 수 있으니 경계가 되지 못합니다. `on`은 일반 `send`와 이벤트마다 `send`를 부를 수 있는 `watch --hook`은 막지 않습니다(전송 스위치와 한도가 따로 있음). 원하면 `agent-kakao safe-mode strict`로 `send`(`--dry-run` 제외), `ask`, `flush`, `run`까지 거부해 hook이 보내는 것도 막을 수 있습니다. MCP 에이전트는 단계를 올릴 수만(off → on → strict) 있고 내릴 수 없습니다.
-- **원하면 MCP 도구 목록을 줄일 수 있습니다.** `agent-kakao mcp --tools read`는 읽기 도구 12개만, `--tools send`는 보내기 도구를 더해 내놓습니다. 기본은 지금처럼 모든 도구입니다. `autoreply_max_per_hour`, `leave_channels_max` 한도도 설정하면 켜집니다(기본은 꺼짐).
+- **안전 모드를 켤 수 있습니다(선택).** `agent-kakao safe-mode on`이면 수정·삭제(`edit`, `unsend`), 나가기(`leave`, `leave-channels`), 자동 답장(`autoreply`), 파일 보내기(`send-file`), 예약(`schedule`)과 `selftest`를 `safe_mode` 오류로 거부합니다. 예약해 둔 메시지도 대기열에서 기다립니다. 기본은 꺼져 있어 지금 동작은 그대로입니다. MCP로는 켤 수만 있고 끌 수 없습니다. 끄는 건 사람이 터미널에서 `agent-kakao safe-mode off`로 합니다. 이 보장은 MCP 에이전트에 대한 것입니다. 셸을 쓸 수 있는 에이전트는 `safe-mode off`를 실행하거나 config.json을 고칠 수 있으니 경계가 되지 못합니다. `on`은 일반 `send`와 이벤트마다 `send`를 부를 수 있는 `watch --hook`은 막지 않습니다(전송 스위치와 한도가 따로 있음). 원하면 `agent-kakao safe-mode strict`로 `send`(`--dry-run` 제외), `ask`, `flush`, `run`까지 거부해 hook이 보내는 것도 막을 수 있습니다. MCP 에이전트는 단계를 올릴 수만(off → on → strict) 있고 내릴 수 없습니다. strict를 켜거나 업그레이드한 뒤에는 실행 중인 `mcp`, `run`, `watch` 프로세스를 다시 띄웁니다. 1.1.0 프로세스는 `"strict"`를 `on`으로 읽고 `true`로 되써서 단계를 낮출 수 있습니다.
+- **원하면 MCP 도구 목록을 줄일 수 있습니다.** `agent-kakao mcp --tools read`는 읽기 도구 17개만, `--tools send`는 보내기 도구를 더해 내놓습니다. 기본은 지금처럼 모든 도구입니다. `autoreply_max_per_hour`, `leave_channels_max` 한도도 설정하면 켜집니다(기본은 꺼짐).
 - **나가기 전에 백업합니다.** 방을 나가기 직전에 대화를 `~\.agent-kakao\data\left\`에 저장합니다.
 - **안내서가 패키지에 들어 있습니다.** `agent-kakao skills get kakao`가 설치된 버전과 항상 맞습니다.
 
@@ -736,8 +736,8 @@ args = ["mcp"]
 
 | 묶음 | 도구 | `tools/list` |
 |---|---|---|
-| `read` | `skills`, `status`, `rooms`, `read`, `history`, `recent`, `missed`, `unread`, `search`, `digest`, `todos`, `safe_mode`(12개) | 약 6.9KB |
-| `send` | `read`에 `send`, `send_result`, `ask`, `wait`, `queue`, `cancel`을 더함(18개) | 약 9.6KB |
+| `read` | `skills`, `status`, `doctor`, `rooms`, `folders`, `members`, `read`, `history`, `full`, `recent`, `missed`, `unread`, `search`, `digest`, `todos`, `stats`, `safe_mode`(17개) | 약 9.1KB |
+| `send` | `read`에 `send`, `send_result`, `ask`, `wait`, `queue`, `cancel`을 더함(23개) | 약 11.7KB |
 | `all`(기본) | 모든 MCP 도구(35개) | 약 19.6KB |
 
 config.json의 `"mcp_tools": "read"`는 모든 클라이언트에 같은 효과를 내고, `--tools`가 그보다 우선합니다. 묶음 밖의 도구를 부르면 `tool_not_in_profile` 오류(`retry: no`)가 납니다.

@@ -511,4 +511,4 @@ agent-kakao skills <action> [name]
 agent-kakao mcp [--tools TOOLS]
 ```
 
-- `--tools`: tool profile: read (12 read-only tools), send (read plus send, ask, wait, queue), or all (default, or config mcp_tools)
+- `--tools`: tool profile: read (17 read-only tools), send (read plus send, ask, wait, queue), or all (default, or config mcp_tools)

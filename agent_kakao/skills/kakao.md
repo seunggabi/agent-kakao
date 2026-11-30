@@ -103,7 +103,7 @@ agent-kakao skills get kakao       # this guide; `skills list` for the others
 These are not MCP tools. Do not run them unless the user asks in their own words; otherwise tell the user what to run. They widen access, run commands, act on many rooms at once, or need someone watching the screen.
 
 - `add`, `remove`, `allow-any`: change what may be read or sent to.
-- `safe-mode off`: lifts safe mode. You may turn safe mode **on** or **strict** or check it, never lower it (MCP refuses `off`, and `on` while strict). If you have a shell, do not run `safe-mode off` or edit config.json to get around it either; only the user decides. `on` does not gate `send`, or a `watch --hook` that sends; those keep the usual send rules. `strict` also refuses `send` (not `--dry-run`), `ask`, `flush` and `run`, so a hook's send is refused too.
+- `safe-mode off`: lifts safe mode. You may turn safe mode **on** or **strict** or check it, never lower it (MCP refuses `off`, and `on` while strict). If you have a shell, do not run `safe-mode off` or edit config.json to get around it either; only the user decides. `on` does not gate `send`, or a `watch --hook` that sends; those keep the usual send rules. `strict` also refuses `send` (not `--dry-run`), `ask`, `flush` and `run`, so a hook's send is refused too. After turning strict on, tell the user to restart running `mcp`, `run` and `watch` processes: an older agent-kakao reads strict as on.
 - `reset`: turns sending back on after `circuit_open`; a person must check KakaoTalk first.
 - `init`, `self-update`: interactive setup; installs code from GitHub.
 - `selftest`: sends, edits and deletes a test message with the real mouse.

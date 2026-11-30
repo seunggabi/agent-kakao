@@ -150,8 +150,8 @@ class Bridge:
         lowers it."""
         level = safe_level(self.config())
         if (level >= 1 and action in SAFE_MODE_BLOCKS) or (level >= 2 and action in STRICT_BLOCKS):
-            raise KakaoError("safe_mode", f"{action} is refused in safe mode ({SAFE_LEVELS[level]}). A person can turn "
-                             "it off in a terminal with `agent-kakao safe-mode off`")
+            raise KakaoError("safe_mode", f"{action} is refused in safe mode{' (strict)' if level >= 2 else ''}. A "
+                             "person can turn it off in a terminal with `agent-kakao safe-mode off`")
 
     def var(self, room, key):
         for source in (room, self.config().get("defaults", {}), DEFAULTS):
@@ -284,14 +284,14 @@ class Bridge:
     def send(self, alias, text, queue=True, approved=False, dry_run=False, op_id=None):
         """Send one message. dry_run shows what would happen and sends nothing. op_id makes the send idempotent:
         the same id never sends twice, and send_result(op_id) reports its outcome."""
-        if not dry_run:
-            self._safe("send")  # strict only; also catches sends from flush, autoreply and a watch hook's CLI call
         if op_id and not dry_run:
             done = self.state().get("ops", {}).get(op_id)
-            if done:
+            if done:  # sends nothing, so it answers even in strict mode
                 if done["room"] != alias or done.get("asked") != text.strip():
                     raise KakaoError("op_id_conflict", "this op_id was used for another room or text")
                 return {"op_id": op_id, "duplicate_op": True, **done["result"]}
+        if not dry_run:
+            self._safe("send")  # strict only; also catches sends from flush, autoreply and a watch hook's CLI call
         try:
             result = self._send(alias, text, queue, approved, dry_run, op_id)
         except KakaoError:
@@ -951,7 +951,10 @@ class Bridge:
                     break
                 state = self.state()
                 now = datetime.datetime.now()
-                paused = self.config().get("safe_mode")  # scheduled items wait in the queue while safe mode is on
+                cfg = self.config()
+                if safe_level(cfg) >= 2:  # strict turned on mid-pass: leave every item in the queue, unsent
+                    break
+                paused = cfg.get("safe_mode")  # scheduled items wait in the queue while safe mode is on
                 due = sorted((q for q in state.get("queue", []) if q["room"] not in held
                               and (not q["at"] or not paused and datetime.datetime.fromisoformat(q["at"]) <= now)),
                              key=lambda q: q["at"] or "")
@@ -964,7 +967,7 @@ class Bridge:
                     out = self.send(item["room"], item["text"], queue=False)
                 except KakaoError as e:
                     out = {"error": e.code}
-                    if e.code in ("rate_limited", "awaiting_reply"):  # a wait, not a refusal: keep it for the next pass
+                    if e.code in ("rate_limited", "awaiting_reply", "safe_mode"):  # a wait, not a refusal: keep it
                         state = self.state()
                         state.setdefault("queue", []).insert(0, item)
                         self._save_state(state)
@@ -1009,6 +1012,14 @@ class Bridge:
         for r in rules:
             if not r.get("keywords") and not r.get("mention") and not r.get("all"):
                 raise KakaoError("invalid_args", "give keywords or mention (or all) for each room")
+            cap = self.var(self.room(r["room"]), "autoreply_max_per_hour")
+            if cap is not None and (type(cap) is not int or cap < 0):
+                raise KakaoError("invalid_args", f"autoreply_max_per_hour must be a whole number or null, not {cap!r}")
+
+        def capped(room):
+            cap = self.var(self.room(room), "autoreply_max_per_hour")
+            hour = [t for t in self.state()["rooms"].get(room, {}).get("autoreplies", []) if self.now() - t < 3600]
+            return cap is not None and len(hour) >= cap
 
         def handle(event):
             if event.get("gap"):
@@ -1029,9 +1040,7 @@ class Bridge:
             if self.config().get("safe_mode"):  # turned on while the loop runs: stop replying
                 replies.append({"room": event["room"], "skipped": "safe_mode"})
                 return
-            cap = self.var(self.room(event["room"]), "autoreply_max_per_hour")
-            hour = [t for t in self.state()["rooms"].get(event["room"], {}).get("autoreplies", []) if self.now() - t < 3600]
-            if cap is not None and len(hour) >= cap:  # before the hook: nothing is asked or sent past the cap
+            if capped(event["room"]):  # before the hook: nothing is asked or sent past the cap
                 replies.append({"room": event["room"], "skipped": "autoreply_cap"})
                 return
             reply = (ask_reply(event) or "").strip()
@@ -1047,6 +1056,8 @@ class Bridge:
                 return
             try:
                 with self.lock():
+                    if capped(event["room"]):  # again under the lock: another autoreply process may have replied
+                        raise KakaoError("autoreply_cap")
                     out = self.send(event["room"], reply, queue=False, approved=rule.get("approve", True))
                     state = self.state()
                     times = state["rooms"].setdefault(event["room"], {}).get("autoreplies", [])
@@ -1176,9 +1187,11 @@ class Bridge:
         if not cfg.get("send_enabled"):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
         cap = cfg.get("leave_channels_max")
+        if cap is not None and (type(cap) is not int or cap < 0):
+            raise KakaoError("invalid_args", f"leave_channels_max must be a whole number or null, not {cap!r}")
         if cap is not None and not preview:
             asked = len(only) if only else limit
-            if asked is not None and asked > cap:
+            if cap < 1 or (asked is not None and asked > cap):
                 raise KakaoError("leave_cap", f"{asked} rooms asked, but one run leaves at most {cap} "
                                  "(leave_channels_max in config.json). Run it again for the rest")
             if limit is None and not only:  # without --only, every row checked may be left

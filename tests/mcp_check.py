@@ -186,7 +186,7 @@ def test_profiles_list_only_their_tools_and_shrink_the_list():
             sizes[profile] = len(json.dumps(replies[1]["result"], ensure_ascii=False).encode("utf-8"))
             want = BEFORE_PROFILES if profile == "all" else {f"kakao_{n.replace('-', '_')}" for n in cli.PROFILES[profile]}
             assert names(replies) == want, profile
-        assert len(cli.PROFILES["read"]) <= 12 and set(cli.PROFILES["read"]) < set(cli.PROFILES["send"])
+        assert len(cli.PROFILES["read"]) <= 17 and set(cli.PROFILES["read"]) < set(cli.PROFILES["send"])
         assert not {"send", "ask", "edit", "unsend", "send-file", "schedule", "room"} & set(cli.PROFILES["read"])
         assert sizes["read"] < sizes["send"] < sizes["all"] and sizes["read"] * 2 < sizes["all"], sizes
 
@@ -214,8 +214,17 @@ def test_profile_comes_from_the_flag_then_config():
         assert cli.mcp_profile(c.b, "read") == "read"
         c.config(mcp_tools="send")
         assert cli.mcp_profile(c.b) == "send" and cli.mcp_profile(c.b, "all") == "all"
+        for bad in ("bogus", ["read"], 1):
+            c.config(mcp_tools=bad)
+            assert code(lambda: cli.mcp_profile(c.b)) == "invalid_args", bad
+        c.config(mcp_tools=["read"])
+        real, cli.Bridge = cli.Bridge, lambda data, config: c.b
+        try:
+            exit_code, text = capture(lambda: cli.main(["mcp"]))
+            assert exit_code == 2 and json.loads(text)["error"]["code"] == "invalid_args", "a list value fails loudly"
+        finally:
+            cli.Bridge = real
         c.config(mcp_tools="bogus")
-        assert code(lambda: cli.mcp_profile(c.b)) == "invalid_args"
         real, cli.Bridge = cli.Bridge, lambda data, config: c.b
         try:
             exit_code, text = capture(lambda: cli.main(["mcp"]))

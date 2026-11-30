@@ -165,4 +165,78 @@ def test_leave_channels_cap_refuses_more_rooms_per_run():
         assert exit_code == 1 and out["error"]["code"] == "leave_cap" and out["error"]["retry"] == "no"
 
 
+def test_strict_mid_pass_holds_the_queue_instead_of_dropping_it():
+    with room({"a": ROOM}) as c:
+        c.win.is_locked = True
+        for text in ("하나", "둘"):
+            c.b.send("a", text)
+        c.win.is_locked = False
+        real = c.b.send
+
+        def send(*a, **kw):  # a person turns strict on while the pass runs, right after the first item went out
+            out = real(*a, **kw)
+            c.b.safe_mode("strict", cli=True)
+            return out
+        c.b.send = send
+        out = c.b.flush()
+        assert [r["text"] for r in c.state()["queue"]] == ["둘"] and c.win.sent == ["하나"], (out, c.state()["queue"])
+        # And if the refusal comes from send itself (strict read between the check and the send), the item goes back.
+        c.b.send = lambda *a, **kw: (_ for _ in ()).throw(cli.KakaoError("safe_mode"))
+        c.b.safe_mode("off", cli=True)
+        c.b.flush()
+        assert [r["text"] for r in c.state()["queue"]] == ["둘"], "a safe_mode refusal re-queues, never drops"
+
+
+def test_strict_still_reports_an_op_id_that_already_went_out():
+    with room({"a": ROOM}) as c:
+        first = c.b.send("a", "보냄", op_id="op")
+        c.b.safe_mode("strict", cli=True)
+        again = c.b.send("a", "보냄", op_id="op")
+        assert again["duplicate_op"] and again["verified"] == first["verified"] and c.win.sent == ["보냄"]
+        assert code(lambda: c.b.send("a", "새 글", op_id="op2")) == "safe_mode"
+
+
+def test_the_on_message_is_unchanged_and_strict_says_so():
+    with room({}, safe_mode=True) as c:
+        try:
+            c.b._safe("edit")
+        except cli.KakaoError as e:
+            assert str(e).endswith("edit is refused in safe mode. A person can turn it off in a terminal with "
+                                   "`agent-kakao safe-mode off`"), str(e)
+        c.b.safe_mode("strict")
+        try:
+            c.b._safe("send")
+        except cli.KakaoError as e:
+            assert "refused in safe mode (strict)." in str(e)
+
+
+def test_caps_reject_bad_config_and_zero():
+    with room({"a": ROOM}, experimental=True, leave_channels_max=0) as c:
+        assert code(lambda: c.b.leave_channels()) == "leave_cap"
+        assert code(lambda: c.b.leave_channels(limit=1)) == "leave_cap"
+        assert code(lambda: c.b.leave_channels(only=["채널"])) == "leave_cap" and c.win.calls == []
+        c.config(leave_channels_max="5")
+        assert code(lambda: c.b.leave_channels()) == "invalid_args"
+        c.config(defaults={"autoreply_max_per_hour": "5"})
+        assert code(lambda: c.b.autoreply([{"room": "a", "all": True}], lambda e: "답", duration=1)) == "invalid_args"
+
+
+def test_autoreply_cap_is_checked_again_under_the_lock():
+    """Another autoreply process replied while this one asked its hook: the send is skipped, not one over."""
+    with room({"a": ROOM}) as c:
+        c.config(defaults={"min_interval_s": 0, "max_per_minute": 100, "autoreply_max_per_hour": 1})
+
+        def hook(event):
+            state = c.state()
+            state["rooms"].setdefault("a", {})["autoreplies"] = [c.clock.t]
+            c.b._save_state(state)
+            return "답"
+
+        def watch(rooms, keywords, interval, duration, handle):
+            handle({"room": "a", "message": {"sender": "상대", "text": "질문"}})
+        c.b.watch = watch
+        replies = c.b.autoreply([{"room": "a", "all": True, "approve": False}], hook, duration=1)["replies"]
+        assert replies[0]["error"] == "autoreply_cap" and c.win.sent == [], replies
+
+
 run_all(globals(), "strict")
