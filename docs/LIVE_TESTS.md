@@ -153,7 +153,7 @@ suite checks that it is exactly one such row in 전체.
    sends it as a **second bubble with nothing else in it**, so the tester can copy it as is:
 
    ```
-   [agent-kakao 테스트 2/5] 아래 말풍선을 그대로 복사해서 이 방에 보내 주세요 (45초 안에)
+   [agent-kakao 테스트 2/6] 아래 말풍선을 그대로 복사해서 이 방에 보내 주세요 (45초 안에)
    ping 123456
    ```
 

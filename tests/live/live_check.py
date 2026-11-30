@@ -1503,7 +1503,8 @@ def step_tester_media(s):
         raise Skip("tester did not reply with a photo")
     shot = s.ok("photo", TESTER, "--ocr")
     assert pathlib.Path(shot["path"]).is_file() and ("ocr" in shot or "ocr_error" in shot)
-    tell_tester(s, "file")
+    if not sent_since_instruction(r"^파일: "):  # a file sent together with the photo needs no 6/6
+        tell_tester(s, "file")
     if not s.wait_for(lambda: sent_since_instruction(r"^파일: "), s.args.tester_timeout, 10):
         raise Skip("tester did not send a file")
     if not s.files_dir:
