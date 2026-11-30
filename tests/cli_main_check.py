@@ -321,9 +321,12 @@ def test_flush_and_run_once_print_each_result():
 
 def test_self_update_reports_versions_and_pip_failure():
     # A pip install outside Homebrew, whatever interpreter runs this check (cli_check covers the other two cases).
-    with room({}) as c, stubbed(sys, "prefix", "/opt/venv"), stubbed(importlib.util, "find_spec", lambda name: object()):
-        with stubbed(subprocess, "run", FakeRun(stdout=b"9.9.9\n")):
+    with room({}) as c, stubbed(sys, "prefix", "/opt/venv"), stubbed(importlib.util, "find_spec", lambda name: object()), \
+            stubbed(cli, "latest_release_tag", lambda: "v9.9.9"):
+        run = FakeRun(stdout=b"9.9.9\n")
+        with stubbed(subprocess, "run", run):
             assert main(c, "self-update")[1]["data"] == {"before": __version__, "after": "9.9.9"}
+        assert run.calls[0][0][-1] == "https://github.com/seunggabi/agent-kakao/archive/refs/tags/v9.9.9.tar.gz", run.calls
         with stubbed(subprocess, "run", FakeRun(returncode=1)):
             rc, env, _ = main(c, "self-update")
         assert rc == 1 and env["error"]["code"] == "update_failed" and "pip says no" in env["error"]["message"]

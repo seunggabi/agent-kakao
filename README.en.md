@@ -21,7 +21,7 @@ agent-kakao read family -n 20
 
 ```json
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "ok": true,
   "command": "read",
   "data": {
@@ -97,14 +97,15 @@ Move it to a folder on `PATH`. It is not code-signed, so SmartScreen may warn on
 The one-line PowerShell installer also works. With Python 3.11 or later it installs with pipx or pip, fixes `PATH` and runs `doctor`. Without Python it offers to download `agent-kakao.exe` instead and installs it to `%LOCALAPPDATA%\Programs\agent-kakao` only if its SHA-256 matches the one on the release. Set `$env:AGENT_KAKAO_EXE = "1"` first to take the exe even when Python is there, or without being asked; where it cannot ask, it downloads nothing. Running it again over an exe install updates the exe.
 
 ```powershell
-irm https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.2.0/install.ps1 | iex
 ```
 
-Or with pip or pipx by hand:
+Or with pip or pipx by hand. These install a release tag, never main:
 
 ```bash
-pip install git+https://github.com/seunggabi/agent-kakao        # or: pipx install git+https://...
-uvx --from git+https://github.com/seunggabi/agent-kakao agent-kakao mcp   # run the MCP server without installing
+pip install "agent-kakao @ https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz"
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz   # or with pipx
+uvx --from https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz agent-kakao mcp   # run the MCP server without installing
 ```
 
 Then:
@@ -112,7 +113,7 @@ Then:
 ```bash
 agent-kakao init          # interactive first-run setup (the same steps as "Set up" below)
 agent-kakao doctor        # health checks you can paste in an issue (no room titles or paths)
-agent-kakao self-update   # upgrade later
+agent-kakao self-update   # upgrade later, to the latest release
 ```
 
 If `agent-kakao` is not found after a pip install, the Python Scripts folder is not on `PATH`. The one-line installer fixes this.
@@ -129,7 +130,7 @@ brew upgrade agent-kakao   # upgrade later (instead of self-update)
 Or download [install.sh](install.sh), read it, then run it. It installs with Homebrew when present, otherwise with pipx, otherwise with `pip install --user`, and runs `doctor`. Or install by hand with the `pip` or `pipx` commands above.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.2.0/install.sh
 sh install.sh
 ```
 

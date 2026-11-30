@@ -169,6 +169,26 @@ def init(bridge):
                      '{"mcpServers": {"agent-kakao": {"command": "agent-kakao", "args": ["mcp"]}}}']}
 
 
+RELEASES_API = "https://api.github.com/repos/seunggabi/agent-kakao/releases/latest"
+
+
+def latest_release_tag():
+    """The tag of the latest stable GitHub release (never main, never a pre-release), checked as vX.Y.Z."""
+    import re
+    import urllib.request
+    req = urllib.request.Request(RELEASES_API, headers={"Accept": "application/vnd.github+json",
+                                                         "User-Agent": "agent-kakao-self-update"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            tag = json.loads(resp.read().decode("utf-8")).get("tag_name", "")
+    except (OSError, ValueError, AttributeError) as e:
+        raise KakaoError("update_failed", f"could not look up the latest release at {RELEASES_API}: {e}; "
+                                          "see https://github.com/seunggabi/agent-kakao/releases") from None
+    if not isinstance(tag, str) or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        raise KakaoError("update_failed", f"the latest release has an unexpected tag {tag!r}")
+    return tag
+
+
 def self_update():
     import importlib.util
     import os
@@ -182,8 +202,9 @@ def self_update():
         raise KakaoError("managed_by_homebrew", "installed with Homebrew: run brew upgrade agent-kakao")
     if importlib.util.find_spec("pip") is None:
         raise KakaoError("update_failed", f"pip is not available for {sys.executable}; reinstall with pipx or pip")
-    out = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "git+https://github.com/seunggabi/agent-kakao"],
-                         capture_output=True, timeout=300)
+    tag = latest_release_tag()
+    source = f"https://github.com/seunggabi/agent-kakao/archive/refs/tags/{tag}.tar.gz"
+    out = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", source], capture_output=True, timeout=300)
     if out.returncode:
         raise KakaoError("update_failed", out.stderr.decode("utf-8", "replace")[-500:])
     new = subprocess.run([sys.executable, "-c", "import agent_kakao; print(agent_kakao.__version__)"], capture_output=True)
@@ -747,7 +768,7 @@ def parser():
     p = sub.add_parser("run", help="keep sending queued and scheduled messages; --once for Task Scheduler")
     p.add_argument("--interval", type=int, default=30)
     p.add_argument("--once", action="store_true")
-    sub.add_parser("self-update", help="upgrade agent-kakao from GitHub with pip (Homebrew installs: brew upgrade agent-kakao)")
+    sub.add_parser("self-update", help="upgrade agent-kakao to the latest GitHub release with pip (Homebrew installs: brew upgrade agent-kakao)")
     sub.add_parser("reset", help="allow sending again after unconfirmed sends stopped it (check KakaoTalk first)")
     p = sub.add_parser("remove", help="remove a room from the allowlist")
     p.add_argument("alias")

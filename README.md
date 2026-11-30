@@ -22,7 +22,7 @@ agent-kakao read family -n 20
 
 ```json
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "ok": true,
   "command": "read",
   "data": {
@@ -96,23 +96,23 @@ Get-Content agent-kakao.exe.sha256
 PowerShell 한 줄 설치도 됩니다. Python 3.11 이상이 있으면 pipx가 있을 때는 pipx로, 없으면 pip로 설치하고, Python `Scripts` 폴더를 사용자 PATH에 넣은 뒤 `doctor`를 실행합니다. Python이 없으면 대신 `agent-kakao.exe`를 받을지 묻고, 받은 파일의 SHA-256이 릴리스에 올린 값과 같을 때만 `%LOCALAPPDATA%\Programs\agent-kakao`에 설치합니다. Python이 있어도 exe를 쓰려면, 또는 묻지 않고 받으려면 먼저 `$env:AGENT_KAKAO_EXE = "1"`을 실행합니다. 물어볼 수 없는 환경에서는 받지 않습니다. exe로 설치한 뒤 다시 실행하면 새 exe로 업데이트합니다.
 
 ```powershell
-irm https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.2.0/install.ps1 | iex
 ```
 
-pip나 pipx로 직접 설치해도 됩니다.
+pip나 pipx로 직접 설치해도 됩니다. 아래 명령은 모두 릴리스 태그(main이 아닌)를 설치합니다.
 
 ```powershell
-pip install git+https://github.com/seunggabi/agent-kakao
+pip install "agent-kakao @ https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz"
 ```
 
 ```powershell
-pipx install git+https://github.com/seunggabi/agent-kakao
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz
 ```
 
 설치 없이 MCP 서버만 띄울 때는 uvx를 씁니다.
 
 ```powershell
-uvx --from git+https://github.com/seunggabi/agent-kakao agent-kakao mcp
+uvx --from https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.2.0.tar.gz agent-kakao mcp
 ```
 
 설치한 뒤 첫 설정을 합니다. 약관 위험에 동의하는지, 나와의 채팅 제목, 전송 허용 여부, 받은 파일 목록 허용 여부를 차례로 묻습니다.
@@ -144,7 +144,7 @@ brew install seunggabi/tap/agent-kakao
 [install.sh](install.sh)를 내려받아 내용을 읽어 본 뒤 실행해도 됩니다. Homebrew가 있으면 Homebrew로, 없으면 pipx로, pipx도 없으면 `pip install --user`로 설치하고 `doctor`를 실행합니다. 위의 `pip`나 `pipx` 명령으로 직접 설치해도 됩니다.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.2.0/install.sh
 sh install.sh
 ```
 
@@ -156,7 +156,7 @@ agent-kakao doctor        # 권한을 주기 전에는 accessibility 점검이 �
 
 `pip install --user`로 설치하면 `~/Library/Python/3.x/bin`이 PATH에 없을 수 있습니다. pipx는 이 문제가 없습니다.
 
-업데이트는 `self-update`로 합니다. GitHub에서 pip로 다시 설치하고, 결과에 이전 버전과 새 버전이 나옵니다. Homebrew로 설치했다면 `self-update` 대신 `brew upgrade agent-kakao`로 업데이트합니다.
+업데이트는 `self-update`로 합니다. GitHub의 최신 정식 릴리스(태그)를 pip로 설치하고, 결과에 이전 버전과 새 버전이 나옵니다. Homebrew로 설치했다면 `self-update` 대신 `brew upgrade agent-kakao`로 업데이트합니다.
 
 ```powershell
 agent-kakao self-update

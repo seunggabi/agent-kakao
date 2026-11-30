@@ -244,3 +244,18 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git commit -m "chore: bump agent-kakao to $TAG"
           git push
+
+  # Publishes the site for a stable tag. A release created with GITHUB_TOKEN (github-release above) does not fire
+  # pages.yml's release trigger, so this dispatches it on main with the tag; pages.yml checks out and deploys that tag.
+  pages:
+    needs: [build, github-release]
+    if: needs.build.outputs.stable == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh workflow run pages.yml --ref main -f tag="$TAG"

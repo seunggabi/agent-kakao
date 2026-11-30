@@ -1,15 +1,19 @@
 name: pages
 
-# Publishes site/ as-is (plain HTML and CSS, no build step) to GitHub Pages.
+# Publishes site/ as-is (plain HTML and CSS, no build step) to GitHub Pages, from a stable release tag only: the site
+# describes what users get, so it never deploys from main. release.yml dispatches this on main with the tag after each
+# stable tag (a release created with GITHUB_TOKEN does not fire the release trigger); a release published by hand
+# fires it directly. To redeploy by hand: Actions, pages, Run workflow on main with tag vX.Y.Z.
 # Pages must be enabled in the repository settings with "GitHub Actions" as the source.
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "site/**"
-      - ".github/workflows/pages.yml"
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Stable release tag to publish, e.g. v1.2.0"
+        required: true
 
 permissions:
   contents: read
@@ -20,10 +24,18 @@ concurrency:
 
 jobs:
   build:
+    # Never a pre-release: an rc tag must not become the site.
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
+      - name: only a stable vX.Y.Z tag
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not a stable vX.Y.Z tag"; exit 1; }
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
       - name: check that every local link in the site resolves
         run: |

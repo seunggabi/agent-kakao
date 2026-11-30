@@ -1,10 +1,10 @@
 #!/bin/sh
-# Installs agent-kakao on macOS with Homebrew when present, otherwise with pipx (or pip --user when
-# pipx is missing), then runs doctor.
+# Installs the latest stable release of agent-kakao on macOS (never main): with Homebrew when present,
+# otherwise with pipx (or pip --user when pipx is missing) from the release tag's tarball, then runs doctor.
 # Download, read, then run: sh install.sh. Safe to run again. Needs no sudo.
 set -eu
 
-source="git+https://github.com/seunggabi/agent-kakao"
+api="https://api.github.com/repos/seunggabi/agent-kakao/releases/latest"
 
 if [ "$(uname -s)" != "Darwin" ]; then
     echo "install.sh is for macOS. On Windows use install.ps1 (see README.en.md)." >&2
@@ -39,6 +39,23 @@ if [ -z "$installed" ]; then
         echo "Python $version is too old; agent-kakao needs 3.11 or later." >&2
         exit 1
     fi
+
+    # The latest stable release's tag (GitHub never lists a pre-release as latest), checked as vX.Y.Z.
+    tag=$(curl -fsSL -H "Accept: application/vnd.github+json" "$api" 2>/dev/null | python3 -c "
+import json, re, sys
+tag = json.load(sys.stdin).get('tag_name', '')
+if not re.fullmatch(r'v[0-9]+[.][0-9]+[.][0-9]+', tag):
+    sys.exit(1)
+print(tag)
+" 2>/dev/null) || tag=
+    if [ -z "$tag" ]; then
+        echo "Could not look up the latest agent-kakao release at $api (offline, or the GitHub API rate limit)." >&2
+        echo "Pick a version on https://github.com/seunggabi/agent-kakao/releases and install it by hand:" >&2
+        echo "  pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/vX.Y.Z.tar.gz" >&2
+        exit 1
+    fi
+    source="https://github.com/seunggabi/agent-kakao/archive/refs/tags/$tag.tar.gz"
+    echo "Installing agent-kakao $tag from $source"
 
     if command -v pipx >/dev/null 2>&1; then
         pipx install --force "$source"

@@ -128,7 +128,7 @@ These are not MCP tools. Do not run them unless the user asks in their own words
 - `add`, `remove`, `allow-any`: change what may be read or sent to.
 - `safe-mode off`: lifts safe mode. You may turn safe mode **on** or **strict** or check it, never lower it (MCP refuses `off`, and `on` while strict). If you have a shell, do not run `safe-mode off` or edit config.json to get around it either; only the user decides. `on` does not gate `send`, or a `watch --hook` that sends; those keep the usual send rules. `strict` also refuses `send` (not `--dry-run`), `ask`, `flush` and `run`, so a hook's send is refused too. After turning strict on, tell the user to restart running `mcp`, `run` and `watch` processes: an older agent-kakao reads strict as on.
 - `reset`: turns sending back on after `circuit_open`; a person must check KakaoTalk first.
-- `init`, `self-update`: interactive setup; installs code from GitHub.
+- `init`, `self-update`: interactive setup; installs the latest GitHub release.
 - `selftest`: sends, edits and deletes a test message with the real mouse.
 - `leave`: leaves a room; cannot be undone. `--yes` skips every dialog.
 - `channels`, `leave-channels`: click chat-list filter chips, open many channel rooms (marking them read), and `leave-channels` leaves many at once with no dialogs. Experimental.
@@ -202,7 +202,7 @@ If you have a shell, still never run `leave` or `leave-channels` unless the user
 | `ocr_unsupported` | | this OS has no OCR engine | look at the PNG instead |
 | `path_not_allowed` | | `ocr`: the image is outside agent-kakao's data folder (and the download folder with files on) | use a path from screenshot, photo or files |
 | `no_screen_recording` | | macOS only: `screenshot` needs the Screen Recording permission | tell the user to grant it in System Settings, Privacy & Security, Screen Recording |
-| `update_failed` | | `self-update`: pip failed or is missing | tell the user |
+| `update_failed` | | `self-update`: the latest release could not be looked up, or pip failed or is missing | tell the user |
 | `managed_by_homebrew` | | `self-update`: agent-kakao was installed with Homebrew | tell the user to run `brew upgrade agent-kakao` |
 | `managed_by_binary` | | `self-update`: this is the standalone agent-kakao.exe | tell the user to run `scoop update agent-kakao`, run install.ps1 again, or download the new exe |
 | `internal` | | a bug or a broken config file | stop and tell the user |
