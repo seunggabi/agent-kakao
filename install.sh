@@ -1,5 +1,6 @@
 #!/bin/sh
-# Installs agent-kakao on macOS with pipx (or pip --user when pipx is missing), then runs doctor.
+# Installs agent-kakao on macOS with Homebrew when present, otherwise with pipx (or pip --user when
+# pipx is missing), then runs doctor.
 # Download, read, then run: sh install.sh. Safe to run again. Needs no sudo.
 set -eu
 
@@ -10,29 +11,40 @@ if [ "$(uname -s)" != "Darwin" ]; then
     exit 1
 fi
 
-if ! command -v python3 >/dev/null 2>&1; then
-    echo "Python 3.11 or later is needed: brew install python@3.12" >&2
-    exit 1
-fi
-version=$(python3 -c "import sys; print('%d.%d' % sys.version_info[:2])")
-if ! python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"; then
-    echo "Python $version is too old; agent-kakao needs 3.11 or later." >&2
-    exit 1
+installed=
+if command -v brew >/dev/null 2>&1; then
+    if brew install seunggabi/tap/agent-kakao; then
+        installed=brew
+    else
+        echo "brew install failed; falling back to pipx or pip." >&2
+    fi
 fi
 
-if command -v pipx >/dev/null 2>&1; then
-    pipx install --force "$source"
-else
-    python3 -m pip install --user --upgrade "$source"
-    scripts=$(python3 -c "import sysconfig; print(sysconfig.get_path('scripts', 'posix_user'))")
-    case ":$PATH:" in
-        *":$scripts:"*) ;;
-        *)
-            echo "Add $scripts to your PATH to use agent-kakao in new terminals, for example:"
-            echo "  echo 'export PATH=\"$scripts:\$PATH\"' >> ~/.zshrc"
-            PATH="$scripts:$PATH"
-            ;;
-    esac
+if [ -z "$installed" ]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "Python 3.11 or later is needed: brew install python@3.12" >&2
+        exit 1
+    fi
+    version=$(python3 -c "import sys; print('%d.%d' % sys.version_info[:2])")
+    if ! python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"; then
+        echo "Python $version is too old; agent-kakao needs 3.11 or later." >&2
+        exit 1
+    fi
+
+    if command -v pipx >/dev/null 2>&1; then
+        pipx install --force "$source"
+    else
+        python3 -m pip install --user --upgrade "$source"
+        scripts=$(python3 -c "import sysconfig; print(sysconfig.get_path('scripts', 'posix_user'))")
+        case ":$PATH:" in
+            *":$scripts:"*) ;;
+            *)
+                echo "Add $scripts to your PATH to use agent-kakao in new terminals, for example:"
+                echo "  echo 'export PATH=\"$scripts:\$PATH\"' >> ~/.zshrc"
+                PATH="$scripts:$PATH"
+                ;;
+        esac
+    fi
 fi
 
 echo
