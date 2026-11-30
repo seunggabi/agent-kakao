@@ -174,8 +174,9 @@ What differs, and why:
     `send_files` sends no JPEG. The run's OCR token image is the suite's own pure-Python glyph PNG (on macOS it is
     rendered in a real font with `cupsfilter` and `sips`). The Korean test image is `tests/fixtures/ocr_ko.png` on both.
 - **Stopping a watch.** On macOS the suite sends SIGINT. Windows has no SIGINT for another process, so `watch` and
-  `autoreply` run in their own process group and get Ctrl+Break, which the CLI handles like Ctrl+C. The final
-  envelope must still say `"stopped": "signal"`.
+  `autoreply` run in their own process group and get Ctrl+Break, which the CLI handles like Ctrl+C. Windows delivers
+  it once the current poll's sleep ends (up to `--interval`, 5 s here). The final envelope must still say
+  `"stopped": "signal"`. The self-check stops a real child process this way, and CI runs that check on Windows.
 - **Your own messages in `watch`.** Windows names your own messages with your display name, learned from the first
   verified send (the `send_op` step). Run the self-chat steps in order, or `watch_self` may count its own message.
 - **Hooks** run through `cmd.exe`, so the suite quotes their arguments for `cmd.exe`.
