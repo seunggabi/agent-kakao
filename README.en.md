@@ -717,7 +717,7 @@ None of them touches KakaoTalk. CI runs all of them, and the other scripts in `.
 
 ### Live tests (manual)
 
-`tests/live/live_check.py` runs an installed `agent-kakao` and its MCP server against the real KakaoTalk for macOS. It sends real messages, to your own chat and, if you have one, to the 1:1 room of a tester who agreed to help, so it is never run in CI and refuses to start without `AGENT_KAKAO_LIVE=1`. `--self-check` runs its static checks only and touches nothing. How to run it, its options and what it leaves behind: [docs/LIVE_TESTS.md](docs/LIVE_TESTS.md).
+`tests/live/live_check.py` runs an installed `agent-kakao` and its MCP server against the real KakaoTalk for macOS or Windows. It sends real messages, to your own chat and, if you have one, to the 1:1 room of a tester who agreed to help, so it is never run in CI and refuses to start without `AGENT_KAKAO_LIVE=1`. `--self-check` runs its static checks only and touches nothing. How to run it, its options and what it leaves behind: [docs/LIVE_TESTS.md](docs/LIVE_TESTS.md).
 
 ## Credits
 

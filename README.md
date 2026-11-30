@@ -1017,7 +1017,7 @@ macOS 지원은 [#5](https://github.com/seunggabi/agent-kakao/issues/5)에서 �
 
 ### 실기기 시험 (수동)
 
-`tests/live/live_check.py`는 설치한 `agent-kakao`와 MCP 서버를 실제 맥 카카오톡에 돌립니다. 나와의 채팅과, 돕기로 한 시험 상대(tester)가 있으면 그 1:1 방에 실제로 메시지를 보내므로 CI에서는 절대 돌리지 않고, `AGENT_KAKAO_LIVE=1` 없이는 시작하지 않습니다. `--self-check`는 정적 검사만 하고 아무것도 건드리지 않습니다. 실행 방법, 옵션, 끝나고 남는 것은 [docs/LIVE_TESTS.md](docs/LIVE_TESTS.md)에 있습니다.
+`tests/live/live_check.py`는 설치한 `agent-kakao`와 MCP 서버를 실제 맥 또는 윈도우 카카오톡에 돌립니다. 나와의 채팅과, 돕기로 한 시험 상대(tester)가 있으면 그 1:1 방에 실제로 메시지를 보내므로 CI에서는 절대 돌리지 않고, `AGENT_KAKAO_LIVE=1` 없이는 시작하지 않습니다. `--self-check`는 정적 검사만 하고 아무것도 건드리지 않습니다. 실행 방법, 옵션, 끝나고 남는 것은 [docs/LIVE_TESTS.md](docs/LIVE_TESTS.md)에 있습니다.
 
 ## 스타 추이
 
