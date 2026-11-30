@@ -693,8 +693,8 @@ class Win32:
             dialog = None
             for _ in range(50):
                 time.sleep(0.1)
-                if self._process_windows(hwnd, "#32770"):
-                    continue  # still the picker, or its own error box
+                if set(self._process_windows(hwnd, "#32770")) - pickers_before:
+                    continue  # still the picker, or its own error box; one left open elsewhere does not count
                 new = [h for h in self._process_windows(hwnd, CHAT_CLASS) if h not in before and self._owner(h) == hwnd]
                 if new:
                     dialog = new[0]
@@ -731,9 +731,12 @@ class Win32:
     def _list_menu(self, main, row_y):
         """Right-click a chat-list row and return (layout, groups in screen coordinates) or raise."""
         ui, scr = self._screen()
-        lst = self._rect(self._visible_child(main, LIST_CLASS, ROOM_LIST_ID))
         if not self._bring(main):
             raise KakaoError("focus_failed", "the KakaoTalk window lost the foreground; no click was made")
+        handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)  # after _bring: a restored window shows it again
+        if not handle:  # an empty rect would put the right-click at the screen's top-left corner
+            raise KakaoError("chat_tab_unavailable", "the chat list is not showing; no click was made")
+        lst = self._rect(handle)
         x, y = lst.left + 120, lst.top + row_y
         area = (x - 10, y - 420, x + 320, y + 420)
         picked = None
@@ -921,6 +924,8 @@ class Win32:
         if len(found) < 2:
             raise KakaoError("chips_not_found", "the chat list filter chips are not visible")
         index = pick(len(found))
+        if not 0 <= index < len(found):  # a chip remembered from a longer row; IndexError would escape the cleanup
+            raise KakaoError("chips_not_found", "that filter chip is not visible")
         left, right, _ = found[index]
         if any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 8, left + 20)):
             return left, right  # already selected; clicking again would turn it off
@@ -1042,8 +1047,7 @@ class Win32:
         finally:
             if chip_set:
                 try:
-                    self._reset_all_chip(main)  # back to 전체
-                    reset = True
+                    reset = self._reset_all_chip(main)  # back to 전체
                 except KakaoError:
                     reset = False
             scr.move(*cursor)
@@ -1193,14 +1197,15 @@ class Win32:
         return next((i for i, c in enumerate(chips) if c[2]), None)
 
     def _restore_chip(self, main, index):
-        """Back to the filter the person had: 전체, or the chip at index once the row is at its start."""
-        if not self._reset_all_chip(main):
-            return False
-        if index:
-            try:
-                self._select_chip(main, lambda n: index)
-            except KakaoError:
+        """Back to the filter the person had: 전체, or the chip at index once the row is at its start. Never raises: it
+        runs in finally blocks after rooms may already be left, and an error there would hide that result."""
+        try:
+            if not self._reset_all_chip(main):
                 return False
+            if index:
+                self._select_chip(main, lambda n: index)
+        except KakaoError:
+            return False
         return True
 
     def _row_y_from_bottom(self, main, k):
@@ -1330,42 +1335,46 @@ class Win32:
         main, edit = self._search_first("")
         cursor = scr.cursor()
         had = self._selected_chip(main)
-        results, kept = [], []
+        results, kept, stopped = [], [], None
         try:
             self._select_channel_chip(main)
             self._prove_channel_filter(main)
             time.sleep(0.5)
             row = 0
-            for _ in range(limit):
-                opened = self._open_row(main, row)
-                if not opened:
-                    break
-                title, hwnd = opened
-                target = not (title in keep or (wanted is not None and title not in wanted))
-                saved = self._save(title, self._capture(hwnd)) if target else None
-                self.close_window(hwnd, wait=3)
-                if not target:
-                    kept.append(title)
-                    row += 1
-                    continue
-                self._bring(main)
-                layout, groups = self._list_menu(main, ROW_FIRST_Y + row * ROW_HEIGHT)
-                if layout["kind"] != "channel":
-                    scr.press(0x1B)
-                    results.append({"room": title, "left": False, "error": "menu_unexpected"})
-                    break
-                before = set(self._process_windows(main, CHAT_CLASS))
-                self._click_item(groups, layout["leave"])
-                ok = self._confirm_in_window(main, before)
-                results.append({"room": title, "left": ok, "backup": saved})
-                if not ok:
-                    break
-                time.sleep(0.4)  # the list moves up; read the same row again
+            try:
+                for _ in range(limit):
+                    opened = self._open_row(main, row)
+                    if not opened:
+                        break
+                    title, hwnd = opened
+                    target = not (title in keep or (wanted is not None and title not in wanted))
+                    saved = self._save(title, self._capture(hwnd)) if target else None
+                    self.close_window(hwnd, wait=3)
+                    if not target:
+                        kept.append(title)
+                        row += 1
+                        continue
+                    self._bring(main)
+                    layout, groups = self._list_menu(main, ROW_FIRST_Y + row * ROW_HEIGHT)
+                    if layout["kind"] != "channel":
+                        scr.press(0x1B)
+                        results.append({"room": title, "left": False, "error": "menu_unexpected"})
+                        break
+                    before = set(self._process_windows(main, CHAT_CLASS))
+                    self._click_item(groups, layout["leave"])
+                    ok = self._confirm_in_window(main, before)
+                    results.append({"room": title, "left": ok, "backup": saved})
+                    if not ok:
+                        break
+                    time.sleep(0.4)  # the list moves up; read the same row again
+            except KakaoError as e:
+                stopped = f"error:{e.code}"  # rooms already left stay in the result
         finally:
             restored = self._restore_chip(main, had) if self.u.IsWindowVisible(main) else False
             scr.move(*cursor)
         return {"left": [r["room"] for r in results if r["left"]], "failed": [r for r in results if not r["left"]],
-                "backups": [r["backup"] for r in results if r.get("backup")], "kept": kept, "filter_restored": restored}
+                "backups": [r["backup"] for r in results if r.get("backup")], "kept": kept, "stopped": stopped,
+                "filter_restored": restored}
 
     backup = None  # set by Bridge: backup(title, raw_text) -> saved path, called right before a room is left
     full_backup = False  # scroll to the top first, so the whole conversation is saved

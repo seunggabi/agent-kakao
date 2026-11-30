@@ -1,6 +1,7 @@
 """Run: python tests/stream_check.py. The watch feed (NDJSON, webhook, cursor) with a fake window and a local receiver,
 so KakaoTalk is never touched."""
 import contextlib
+import errno
 import hashlib
 import hmac
 import http.server
@@ -327,6 +328,91 @@ with tempfile.TemporaryDirectory() as tmp:
     os.close(read_end)
     os.close(write_end)
     assert r["stopped"] == "stdout_closed", r
+
+    # Windows reports a closed pipe as EINVAL: a stop only when a second flush fails too. Any other OSError is real.
+    class Invalid(Gone):
+        flushes = 0
+
+        def write(self, text):
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+        def flush(self):
+            Invalid.flushes += 1
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+    class Once(Gone):
+        def write(self, text):
+            Once.write = io.StringIO.write
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+    class Full(Gone):
+        def write(self, text):
+            raise OSError(errno.ENOSPC, "No space left on device")
+    for kind, expect in ((Invalid, "stdout_closed"), (Once, errno.EINVAL), (Full, errno.ENOSPC)):
+        read_end, write_end = os.pipe()
+        win.lines += [f"[갑] [09:06] {kind.__name__}"]
+        try:
+            with captured():
+                sys.stdout = kind(write_end)
+                r = cli.run_watch(b, {"rooms": "a", "duration": 6, "ndjson": True, "since_last": True})
+        except OSError as e:
+            r = e.errno
+        finally:
+            os.close(read_end)
+            os.close(write_end)
+        assert (r["stopped"] if isinstance(r, dict) else r) == expect, (kind, r)
+    assert Invalid.flushes >= 1, "EINVAL was confirmed by a second flush"
+    # With real buffering a small failed line stays in the buffer, so the second flush retries it (also with
+    # write_through, as under python -u); once the pipe works again, an EINVAL from elsewhere is not a closed stdout.
+    # A line larger than the buffer is dropped when it fails; the real pipe below covers that.
+    class Pipe(io.RawIOBase):
+        closed_pipe = True
+
+        def writable(self):
+            return True
+
+        def write(self, data):
+            if Pipe.closed_pipe:
+                raise OSError(errno.EINVAL, "Invalid argument")
+            return len(data)
+    for size, through in ((10, False), (10, True)):
+        Pipe.closed_pipe = True
+        with captured():
+            sys.stdout = real = io.TextIOWrapper(io.BufferedWriter(Pipe()), write_through=through)
+            try:
+                print("x" * size, flush=True)
+            except OSError as e:
+                assert cli.stdout_closed(e), (size, through)
+            else:
+                raise AssertionError("the write should have failed")
+            Pipe.closed_pipe = False
+            assert not cli.stdout_closed(OSError(errno.EINVAL, "elsewhere"))
+            real.close()
+    # A real pipe whose reader went away (`watch --ndjson | head -1`): Windows reports EINVAL, POSIX a broken pipe.
+    # The line is larger than the buffer, so nothing is left in it for a second flush to retry.
+    for size in (10, 20000):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        with captured():
+            sys.stdout = real = io.TextIOWrapper(open(write_end, "wb", closefd=True), encoding="utf-8")
+            try:
+                print("x" * size, flush=True)
+            except OSError as e:
+                assert cli.stdout_closed(e), (size, e)
+            else:
+                raise AssertionError("a write to a pipe with no reader should fail")
+            try:
+                real.close()
+            except OSError:
+                pass  # the close flushes what is left into the same closed pipe
+    read_end, write_end = os.pipe()  # a live pipe: an EINVAL from elsewhere is not a closed stdout
+    with captured():
+        sys.stdout = real = io.TextIOWrapper(open(write_end, "wb", closefd=True), encoding="utf-8")
+        assert not cli.stdout_closed(OSError(errno.EINVAL, "elsewhere"))
+        real.close()
+    os.close(read_end)
+    assert cli.stdout_closed(BrokenPipeError()) and cli.stdout_closed(OSError(errno.EPIPE, "x"))
+    assert not cli.stdout_closed(OSError(errno.EACCES, "x")) and not cli.stdout_closed(OSError("no errno"))
 
     # Refused before anything is read.
     out = cli.envelope("watch", lambda: cli.run_watch(b, {"rooms": "a", "webhook": "http://example.com/h"}))
