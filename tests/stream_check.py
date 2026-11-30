@@ -153,12 +153,13 @@ def texts(result):
 with tempfile.TemporaryDirectory() as tmp:
     b, win = bridge(tmp)
     win.lines = ["[갑] [09:00] 하나", "[갑] [09:01] 둘"]
-    assert texts(b.watch(["a"], (), duration=6)) == [], "the first look is the baseline"
-    win.lines += ["[갑] [09:02] 셋", "[을] [09:03] 넷"]  # arrive while nothing watches
-    assert texts(b.watch(["a"], (), duration=6)) == [], "without --since-last a restart starts from now"
+    assert texts(b.watch(["a"], (), duration=6, since_last=True)) == [], "the first look is the baseline"
+    win.lines += ["[갑] [09:02] 셋", "[을] [09:03] 넷"]  # arrive while the feed is down
+    assert texts(b.watch(["a"], (), duration=6)) == [], "without --since-last a watch starts from now"
     win.lines += ["[갑] [09:04] 다섯"]
     r = b.watch(["a"], (), duration=6, since_last=True)
-    assert texts(r) == ["다섯"] and all(e["untrusted"] for e in r["events"]), r
+    assert texts(r) == ["셋", "넷", "다섯"] and all(e["untrusted"] for e in r["events"]), \
+        "a plain watch in between does not move the feed's cursor"
     assert texts(b.watch(["a"], (), duration=6, since_last=True)) == [], "a restart never replays"
     win.lines += ["[갑] [09:05] 여섯 회의", "[갑] [09:06] 일곱"]
     r = b.watch(["a"], ["회의"], duration=6, since_last=True)
@@ -228,6 +229,25 @@ with tempfile.TemporaryDirectory() as tmp:
     out = cli.envelope("watch", lambda: cli.run_watch(b, {"rooms": "a", "webhook": "http://example.com/h"}))
     assert out["ok"] is False and out["error"]["code"] == "webhook_refused"
     assert cli.envelope("watch", lambda: cli.run_watch(b, {"webhook_secret": "x"}))["error"]["code"] == "invalid_args"
+
+# A real process: SIGTERM (Ctrl+Break on Windows) ends it cleanly, with nothing but events on stdout.
+with tempfile.TemporaryDirectory() as tmp:
+    import os
+    import signal
+    import subprocess
+    (pathlib.Path(tmp) / "config.json").write_text(json.dumps({"send_enabled": False, "rooms": {}}), "utf-8")
+    windows = sys.platform == "win32"
+    proc = subprocess.Popen([sys.executable, "-m", "agent_kakao.cli", "watch", "--rooms", "nope", "--ndjson"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env={**os.environ, "AGENT_KAKAO_HOME": tmp, "PYTHONUTF8": "1"},
+                            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if windows else 0)
+    first = json.loads(proc.stderr.readline())  # the room error: the loop is running
+    assert first == {"type": "error", "room": "nope", "code": "room_not_allowed"}, first
+    proc.send_signal(signal.CTRL_BREAK_EVENT if windows else signal.SIGTERM)
+    out, err = proc.communicate(timeout=30)
+    assert proc.returncode == 0 and out == b"", (proc.returncode, out, err)
+    end = json.loads(err.decode("utf-8").strip().splitlines()[-1])
+    assert end["ok"] is True and end["data"]["stopped"] == "signal", end
 
 # MCP: since_last is a kakao_watch argument; the webhook, ndjson and hook stay CLI only.
 flags = {f for f, _, _ in cli.COMMANDS["watch"][2]}

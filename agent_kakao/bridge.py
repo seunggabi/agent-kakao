@@ -657,7 +657,8 @@ class Bridge:
         """Poll rooms and report new messages from others, optionally only those with a keyword.
 
         The first look at each room is the baseline, so messages already there never fire. With since_last, the
-        baseline is where the last watch of that room stopped (a cursor in the data folder), so a restart reports
+        baseline is where the last since_last watch of that room stopped (a cursor in the data folder; other watches
+        never move it), so a restart reports
         what came in meanwhile, once. Each poll goes through the clipboard, so the interval stays at 5 seconds or
         more. Returns the events; on_event sees each one as it happens (the CLI prints it and runs the hook), and
         on_error each room that could not be read.
@@ -678,6 +679,8 @@ class Bridge:
                 on_event(event)
 
         def remember(alias, current):
+            if not since_last:  # only a --since-last feed moves its cursor, so other watches never skip its messages
+                return
             try:
                 stream.save_cursor(cursor_path, {alias: current})
             except OSError:

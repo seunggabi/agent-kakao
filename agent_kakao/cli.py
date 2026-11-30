@@ -257,8 +257,8 @@ COMMANDS = {
                ("--keywords", {"type": "string"}, "comma-separated words; default: the config's keywords, else every message"),
                ("--interval", {"type": "integer"}, "seconds between polls (default 15, at least 5)"),
                ("--duration", {"type": "integer"}, "seconds to watch (CLI default: until stopped; MCP default 60)"),
-               ("--since-last", {"type": "boolean"}, "start where the last watch of each room stopped, so a restart "
-                                                     "reports what came in meanwhile once (default: only from now on)")],
+               ("--since-last", {"type": "boolean"}, "start where the last --since-last watch of each room stopped, so "
+                                                     "a restart reports what came in meanwhile once (default: from now on)")],
               lambda b, a: b.watch([r.strip() for r in a["rooms"].split(",")] if a.get("rooms") else None,
                                    [k.strip() for k in a["keywords"].split(",")] if a.get("keywords")
                                    else b.config().get("keywords", []),
@@ -377,6 +377,8 @@ def run_watch(bridge, a):
             a["_webhook"] = webhook.close()
     if webhook:
         result["webhook"] = a["_webhook"]
+    if ndjson and "events" in result:  # the events already went to stdout; the stderr envelope only counts them
+        result["events"] = len(result["events"])
     return result
 
 

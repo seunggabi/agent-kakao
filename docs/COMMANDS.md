@@ -318,7 +318,7 @@ agent-kakao watch [--rooms ROOMS] [--keywords KEYWORDS] [--interval INTERVAL] [-
 - `--keywords`: comma-separated words; default: the config's keywords, else every message
 - `--interval`: seconds between polls (default 15, at least 5)
 - `--duration`: seconds to watch (CLI default: until stopped; MCP default 60)
-- `--since-last`: start where the last watch of each room stopped, so a restart reports what came in meanwhile once (default: only from now on)
+- `--since-last`: start where the last --since-last watch of each room stopped, so a restart reports what came in meanwhile once (default: from now on)
 - `--hook`: command to run per event; it gets the event JSON on stdin
 - `--ndjson`: stdout gets only events, one flat JSON object per line; diagnostics and the final envelope go to stderr
 - `--webhook`: POST each event as JSON to this URL (https, or http to localhost/127.0.0.1 only)
