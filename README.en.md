@@ -69,17 +69,38 @@ Every flag, and which commands are MCP tools, is in [docs/COMMANDS.md](docs/COMM
 
 ## Install
 
-Windows 10 or 11 with KakaoTalk for Windows, or macOS with KakaoTalk for Mac from the Mac App Store (tested with 26.10.0). KakaoTalk must be logged in. Python 3.11 or later. Standard library only.
+Windows 10 or 11 with KakaoTalk for Windows, or macOS with KakaoTalk for Mac from the Mac App Store (tested with 26.10.0). KakaoTalk must be logged in. Python 3.11 or later. Standard library only. On Windows, the single-file `agent-kakao.exe` needs no Python at all.
 
 ### Windows
 
-One line in PowerShell. It installs with pipx or pip, fixes `PATH` and runs `doctor`:
+Starting with the next release (1.2.0), every release has a standalone 64-bit `agent-kakao.exe` with its own Python, and its SHA-256 in `agent-kakao.exe.sha256`, on [Releases](https://github.com/seunggabi/agent-kakao/releases). 1.1.0 does not have it yet; until then use pip or pipx below.
+
+With [Scoop](https://scoop.sh) (update with `scoop update agent-kakao`):
+
+```powershell
+scoop bucket add seunggabi https://github.com/seunggabi/scoop-bucket
+scoop install agent-kakao
+```
+
+Or download the exe and check its checksum before running it. If the two values differ, delete the file:
+
+```powershell
+$base = "https://github.com/seunggabi/agent-kakao/releases/latest/download"
+Invoke-WebRequest "$base/agent-kakao.exe" -OutFile agent-kakao.exe
+Invoke-WebRequest "$base/agent-kakao.exe.sha256" -OutFile agent-kakao.exe.sha256
+(Get-FileHash agent-kakao.exe -Algorithm SHA256).Hash.ToLower()   # must equal the first value below
+Get-Content agent-kakao.exe.sha256
+```
+
+Move it to a folder on `PATH`. It is not code-signed, so SmartScreen may warn on first run ("More info", "Run anyway"). In the exe, `self-update` returns `managed_by_binary`; update with Scoop, by running the one-line installer again, or by downloading the new exe.
+
+The one-line PowerShell installer also works. With Python 3.11 or later it installs with pipx or pip, fixes `PATH` and runs `doctor`. Without Python it offers to download `agent-kakao.exe` instead and installs it to `%LOCALAPPDATA%\Programs\agent-kakao` only if its SHA-256 matches the one on the release. Set `$env:AGENT_KAKAO_EXE = "1"` first to take the exe even when Python is there, or without being asked; where it cannot ask, it downloads nothing. Running it again over an exe install updates the exe.
 
 ```powershell
 irm https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.ps1 | iex
 ```
 
-Or by hand:
+Or with pip or pipx by hand:
 
 ```bash
 pip install git+https://github.com/seunggabi/agent-kakao        # or: pipx install git+https://...

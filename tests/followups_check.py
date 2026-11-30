@@ -208,32 +208,43 @@ def test_a_failed_cursor_write_leaves_no_temp_file():
 
 # --- release workflow ---
 
-def bump_script():
+def step_scripts(name):
+    """The run: | scripts of every release.yml step with this name, in order."""
     text = (pathlib.Path(__file__).parent.parent / ".github" / "workflows" / "release.yml").read_text("utf-8")
-    block = text.split("- name: decide whether to bump", 1)[1].split("run: |\n", 1)[1]
-    lines = []
-    for line in block.splitlines():
-        if line.strip() and not line.startswith(" " * 10):
-            break
-        lines.append(line[10:])
-    return "\n".join(lines)
+    scripts = []
+    for part in text.split(f"- name: {name}\n")[1:]:
+        lines = []
+        for line in part.split("run: |\n", 1)[1].splitlines():
+            if line.strip() and not line.startswith(" " * 10):
+                break
+            lines.append(line[10:])
+        scripts.append("\n".join(lines))
+    return scripts
 
 
-def test_pre_release_tags_never_bump_the_tap():
+def test_pre_release_tags_never_bump_package_managers():
     if sys.platform == "win32" or not shutil.which("bash"):
         return  # the workflow runs it on Linux
-    script = bump_script()
-    with tempfile.TemporaryDirectory() as tmp:
-        def go(tag):
-            out = pathlib.Path(tmp) / f"out-{tag}"
-            env = {**os.environ, "TAG": tag, "HOMEBREW_TAP_TOKEN": "x", "GITHUB_OUTPUT": str(out)}
-            subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
-            return re.search(r"go=(\w+)", out.read_text())[1] == "true"
-        for tag in ("v1.1.0", "v1.2.0", "v2.0.0.post1", "v1.10.3"):
-            assert go(tag), tag
-        for tag in ("v1.1.0rc1", "v1.1.0a1", "v1.1.0b2", "v1.1.0.dev3", "v1.1.0-rc1", "v1.1.0-dev", "v1.1.0.rc1",
-                    "v1.1.0-beta"):
-            assert not go(tag), tag
+    def run(script, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out"
+            subprocess.run(["bash", "-c", script], env={**os.environ, **env, "GITHUB_OUTPUT": str(out)}, check=True,
+                           capture_output=True)
+            return dict(line.split("=", 1) for line in out.read_text().splitlines())
+    # One rule, in the build job: only a plain vX.Y.Z tag is stable.
+    [kind] = step_scripts("stable or pre-release")
+    for tag in ("v1.1.0", "v1.2.0", "v1.10.3", "v10.0.12"):
+        assert run(kind, GITHUB_REF_NAME=tag) == {"version": tag[1:], "stable": "true"}, tag
+    for tag in ("v1.1.0rc1", "v1.1.0a1", "v1.1.0b2", "v1.1.0.dev3", "v1.1.0-rc1", "v1.1.0-dev", "v1.1.0.rc1",
+                "v1.1.0-beta", "v2.0.0.post1", "v1.2"):
+        assert run(kind, GITHUB_REF_NAME=tag)["stable"] == "false", tag
+    # Homebrew and Scoop both follow it, and skip without their token.
+    decide = step_scripts("decide whether to bump")
+    assert len(decide) == 2, "the Homebrew and Scoop jobs"
+    for script, token in zip(decide, ("HOMEBREW_TAP_TOKEN", "SCOOP_BUCKET_TOKEN")):
+        assert run(script, TAG="v1.2.0", STABLE="true", **{token: "x"})["go"] == "true", token
+        assert run(script, TAG="v1.2.0rc1", STABLE="false", **{token: "x"})["go"] == "false", token
+        assert run(script, TAG="v1.2.0", STABLE="true", **{token: ""})["go"] == "false", token
 
 
 run_all(globals(), "followups")

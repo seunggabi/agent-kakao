@@ -68,17 +68,38 @@ agent-kakao read family -n 20
 
 ## 설치
 
-준비물은 로그인한 카카오톡과 Python 3.11 이상입니다. 윈도우 10·11에서는 PC 카카오톡, macOS에서는 Mac App Store의 카카오톡(26.10.0으로 시험)을 씁니다. 표준 라이브러리만 씁니다.
+준비물은 로그인한 카카오톡과 Python 3.11 이상입니다. 윈도우 10·11에서는 PC 카카오톡, macOS에서는 Mac App Store의 카카오톡(26.10.0으로 시험)을 씁니다. 표준 라이브러리만 씁니다. 윈도우에서 단일 실행 파일(`agent-kakao.exe`)을 쓰면 Python이 없어도 됩니다.
 
 ### 윈도우
 
-PowerShell 한 줄로 설치합니다. pipx가 있으면 pipx로, 없으면 pip로 설치하고, Python `Scripts` 폴더를 사용자 PATH에 넣은 뒤 `doctor`를 실행합니다.
+다음 릴리스(1.2.0)부터 릴리스마다 Python이 필요 없는 단일 실행 파일 `agent-kakao.exe`(64비트)와 그 SHA-256(`agent-kakao.exe.sha256`)이 [Releases](https://github.com/seunggabi/agent-kakao/releases)에 올라갑니다. 1.1.0에는 아직 없으니 그 전까지는 아래 pip·pipx 방법을 씁니다.
+
+[Scoop](https://scoop.sh)으로 설치합니다. 업데이트는 `scoop update agent-kakao`로 합니다.
+
+```powershell
+scoop bucket add seunggabi https://github.com/seunggabi/scoop-bucket
+scoop install agent-kakao
+```
+
+exe를 직접 받아도 됩니다. 실행하기 전에 체크섬을 확인합니다. 두 값이 다르면 실행하지 말고 지웁니다.
+
+```powershell
+$base = "https://github.com/seunggabi/agent-kakao/releases/latest/download"
+Invoke-WebRequest "$base/agent-kakao.exe" -OutFile agent-kakao.exe
+Invoke-WebRequest "$base/agent-kakao.exe.sha256" -OutFile agent-kakao.exe.sha256
+(Get-FileHash agent-kakao.exe -Algorithm SHA256).Hash.ToLower()   # 아래 줄의 첫 값과 같아야 합니다
+Get-Content agent-kakao.exe.sha256
+```
+
+받은 파일은 PATH에 있는 폴더로 옮깁니다. 코드 서명이 없어 처음 실행할 때 SmartScreen 경고가 뜰 수 있습니다(추가 정보, 실행). exe에서는 `self-update`가 `managed_by_binary`를 돌려줍니다. Scoop, 한 줄 설치 다시 실행, 새 exe 받기 중 하나로 업데이트합니다.
+
+PowerShell 한 줄 설치도 됩니다. Python 3.11 이상이 있으면 pipx가 있을 때는 pipx로, 없으면 pip로 설치하고, Python `Scripts` 폴더를 사용자 PATH에 넣은 뒤 `doctor`를 실행합니다. Python이 없으면 대신 `agent-kakao.exe`를 받을지 묻고, 받은 파일의 SHA-256이 릴리스에 올린 값과 같을 때만 `%LOCALAPPDATA%\Programs\agent-kakao`에 설치합니다. Python이 있어도 exe를 쓰려면, 또는 묻지 않고 받으려면 먼저 `$env:AGENT_KAKAO_EXE = "1"`을 실행합니다. 물어볼 수 없는 환경에서는 받지 않습니다. exe로 설치한 뒤 다시 실행하면 새 exe로 업데이트합니다.
 
 ```powershell
 irm https://raw.githubusercontent.com/seunggabi/agent-kakao/main/install.ps1 | iex
 ```
 
-직접 설치해도 됩니다.
+pip나 pipx로 직접 설치해도 됩니다.
 
 ```powershell
 pip install git+https://github.com/seunggabi/agent-kakao

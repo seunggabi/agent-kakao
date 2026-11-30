@@ -173,6 +173,10 @@ def self_update():
     import importlib.util
     import os
     import subprocess
+    if getattr(sys, "frozen", False):  # the standalone agent-kakao.exe bundles its own Python and has no pip
+        raise KakaoError("managed_by_binary", "standalone agent-kakao.exe: run scoop update agent-kakao, run install.ps1 "
+                                              "again, or download the new exe from "
+                                              "https://github.com/seunggabi/agent-kakao/releases/latest")
     parts = os.path.realpath(sys.prefix).split(os.sep)
     if ("Cellar", "agent-kakao") in zip(parts, parts[1:]):  # the formula's virtualenv: pip would overwrite the Homebrew-managed keg
         raise KakaoError("managed_by_homebrew", "installed with Homebrew: run brew upgrade agent-kakao")

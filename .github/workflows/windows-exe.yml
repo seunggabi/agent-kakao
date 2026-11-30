@@ -1,0 +1,63 @@
+name: windows-exe
+
+# Builds the standalone agent-kakao.exe (no Python needed on the user's PC), smoke-tests it and writes its SHA-256.
+# Called by tests.yml on every pull request, so packaging cannot break silently, and by release.yml on a tag,
+# which uploads the same artifact to the GitHub Release.
+#
+# PyInstaller --onefile, not Nuitka: agent-kakao is pure standard library, so there is nothing to gain from compiling
+# to C, and PyInstaller needs no C compiler on the runner and builds in about a minute. The cost is a larger file
+# (it carries the interpreter) and a slower first start while it unpacks to %TEMP%.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: the version --version must print (defaults to pyproject.toml)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.14"
+      - name: build tools, pinned with hashes (packaging/requirements-exe.txt)
+        run: python -m pip install --require-hashes --only-binary ":all:" -r packaging/requirements-exe.txt
+      - name: build agent-kakao.exe
+        # --collect-data bundles agent_kakao/skills/*.md (read with importlib.resources); --collect-submodules
+        # bundles the backends, which are imported on first use and so are invisible to the import scan.
+        run: >-
+          python -m PyInstaller --onefile --console --noupx --clean --noconfirm
+          --name agent-kakao --paths .
+          --collect-submodules agent_kakao --collect-data agent_kakao.skills
+          packaging/agent_kakao_exe.py
+      - name: smoke test and SHA-256
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python packaging/check_exe.py dist/agent-kakao.exe ${VERSION:+"$VERSION"} | tee smoke.txt
+          { echo '### agent-kakao.exe'; echo '```'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: install.ps1 parses in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors; exit 1 }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: agent-kakao-windows
+          path: |
+            dist/agent-kakao.exe
+            dist/agent-kakao.exe.sha256
+          if-no-files-found: error
