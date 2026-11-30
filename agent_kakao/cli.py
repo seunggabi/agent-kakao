@@ -69,10 +69,32 @@ def status(bridge):
     return out
 
 
-def doctor(bridge):
-    """Checks for a bug report or a first run. Room titles, names and paths are left out, so it is safe to paste."""
-    import platform
+def signer(exe):
+    """(Authenticode status, signer subject) of a file, through PowerShell. The path goes in an environment variable
+    (arguments after -Command are appended to the script text, not passed as $args) and the script goes base64-encoded,
+    so no quoting of the command line can change it."""
+    import base64
+    import os
     import subprocess
+    script = ("$s = Get-AuthenticodeSignature -LiteralPath $env:AGENT_KAKAO_EXE; "
+              "[Console]::Out.Write([string]$s.Status + '|' + [string]$s.SignerCertificate.Subject)")
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    # Started from PowerShell 7, the inherited PSModulePath points Windows PowerShell 5.1 at modules it cannot load
+    # (Get-AuthenticodeSignature then fails); without it, powershell.exe uses its own default.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                             capture_output=True, timeout=30, env={**env, "AGENT_KAKAO_EXE": str(exe)})
+    except (OSError, subprocess.TimeoutExpired):
+        return "", ""
+    status, _, subject = out.stdout.decode("utf-8", "replace").strip().partition("|")
+    return status, subject
+
+
+def doctor(bridge, korean=None):
+    """Checks for a bug report or a first run. Room titles, names and paths are left out, so it is safe to paste.
+    korean replaces the Korean OCR probe (backends.ocr.korean)."""
+    import platform
     checks = []
 
     def check(name, ok, detail=""):
@@ -93,10 +115,7 @@ def doctor(bridge):
         if exe:
             version = bridge.win.kakao_version() or "?"
             check("kakaotalk_version_tested", version.startswith(TESTED_KAKAO), version)
-            # Only the signer is reported, never the path.
-            script = "$s = Get-AuthenticodeSignature -LiteralPath $args[0]; \"$($s.Status)|$($s.SignerCertificate.Subject)\""
-            out = subprocess.run(["powershell", "-NoProfile", "-Command", script, exe], capture_output=True, timeout=30)
-            status, _, subject = out.stdout.decode("utf-8", "replace").strip().partition("|")
+            status, subject = signer(exe)  # only the signer is reported, never the path
             check("kakaotalk_signed_by_kakao", status == "Valid" and "O=Kakao Corp." in subject, status or "unknown")
         try:
             import winreg
@@ -108,11 +127,17 @@ def doctor(bridge):
               if history else "")
     for name, ok, detail in backends.health(TESTED_KAKAO):
         check(name, ok, detail)
+    if korean is None:
+        from .backends.ocr import korean
+    found = korean()
+    if found:  # unknown is reported, not failed
+        check("korean_ocr", found[0] is not False, found[1])
     state = bridge.state()
     check("no_unconfirmed_sends", not state.get("unconfirmed"), f"{state.get('unconfirmed', 0)} in a row; run reset after checking")
     logs = list(bridge.data.glob("*.jsonl")) if bridge.data.exists() else []
     check("logs", True, f"{len(logs)} rooms logged, {sum(p.stat().st_size for p in logs) // 1024} KB")
-    return {"ok": all(c["ok"] for c in checks), "version": __version__, "checks": checks}
+    optional = {"korean_ocr"}  # reported; OCR is an extra, so it does not fail doctor
+    return {"ok": all(c["ok"] for c in checks if c["check"] not in optional), "version": __version__, "checks": checks}
 
 
 def init(bridge):
@@ -170,7 +195,7 @@ FOLDER = ("--folder", {"type": "string"}, "a chat-list folder by name, e.g. ì•ˆì
 COMMANDS = {
     "doctor": ("health checks safe to paste in a bug report (no room titles or paths)",
                "Run health checks: Windows, Python, config switches, KakaoTalk running, tested version, KakaoTalk.exe "
-               "signed by Kakao Corp., clipboard history, unconfirmed sends. Leaves out room titles and paths.",
+               "signed by Kakao Corp., clipboard history, Korean OCR, unconfirmed sends. Leaves out room titles and paths.",
                [], lambda b, a: doctor(b)),
     "selftest": ("send, read, edit and delete one test message in your own chat to check this KakaoTalk version",
                  None,  # CLI only: it sends, and uses the real mouse
@@ -419,9 +444,47 @@ def on_watch_event(event, hook, ndjson=False, webhook=None):
             print(json.dumps({"event": "hook_error", "error": str(e)}), file=sys.stderr if ndjson else sys.stdout, flush=True)
 
 
+def stdout_closed(e):
+    """Whether e means the reader of stdout went away: a broken pipe, or EINVAL (how Windows reports a closed pipe)
+    when a second flush fails too. Any other OSError is a real failure."""
+    import errno
+    if isinstance(e, BrokenPipeError) or e.errno == errno.EPIPE:
+        return True
+    if e.errno != errno.EINVAL:
+        return False
+    try:
+        sys.stdout.flush()
+    except OSError:
+        return True
+    # A line larger than the buffer goes straight to the pipe and is dropped when it fails, so the flush can have
+    # nothing left to retry. Ask the pipe itself.
+    return sys.platform == "win32" and _pipe_gone()
+
+
+def _pipe_gone():
+    """True when stdout is a pipe whose reader closed it. PeekNamedPipe answers ERROR_BROKEN_PIPE; a write end without
+    read access is refused, so a zero-byte WriteFile goes to the pipe instead (msvcrt's _write skips empty writes)."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes as w
+    try:
+        handle = msvcrt.get_osfhandle(sys.stdout.fileno())
+    except (OSError, ValueError, AttributeError):
+        return False
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.PeekNamedPipe.argtypes = [w.HANDLE, w.LPVOID, w.DWORD, w.LPVOID, w.LPVOID, w.LPVOID]
+    k.WriteFile.argtypes = [w.HANDLE, w.LPCVOID, w.DWORD, ctypes.POINTER(w.DWORD), w.LPVOID]
+    gone = (109, 232)  # ERROR_BROKEN_PIPE, ERROR_NO_DATA (the pipe is being closed)
+    if k.PeekNamedPipe(handle, None, 0, None, None, None):
+        return False
+    if ctypes.get_last_error() in gone:
+        return True
+    written = w.DWORD()
+    return not k.WriteFile(handle, b"", 0, ctypes.byref(written), None) and ctypes.get_last_error() in gone
+
+
 def run_watch(bridge, a):
     """The CLI watch: events on stdout as they come, an optional webhook, and a clean stop on Ctrl+C or SIGTERM."""
-    import errno
     import os
     import signal
     from . import stream
@@ -454,7 +517,7 @@ def run_watch(bridge, a):
     except KeyboardInterrupt:
         result = {"untrusted": True, "stopped": "signal"}
     except OSError as e:
-        if not isinstance(e, BrokenPipeError) and e.errno not in (errno.EPIPE, errno.EINVAL):
+        if not stdout_closed(e):
             raise
         # The reader went away (watch ... | head -1). Point stdout at devnull so the final flush stays quiet.
         devnull = os.open(os.devnull, os.O_WRONLY)
