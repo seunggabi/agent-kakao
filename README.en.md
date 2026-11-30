@@ -194,7 +194,7 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `read_any` | `false` | read any chat by its exact title, not only allowlisted ones |
 | `send_any` | `false` | send to any chat by its exact title (refused while `send_enabled` is `false`) |
 | `files` | `true` | allow `files` and `ocr` on the download folder; it holds files from every room, so set `false` to keep agents out |
-| `download_dir` | Windows `Documents\카카오톡 받은 파일`, macOS `~/Downloads` | where KakaoTalk saves files. On macOS that folder also holds what other apps downloaded |
+| `download_dir` | Windows `Documents\카카오톡 받은 파일`, macOS `~/Downloads` | where KakaoTalk saves files. On macOS that folder also holds what other apps downloaded, so without `download_dir` only its top level is listed; the Windows folder and a folder you set keep their subfolders |
 | `safe_mode` | `false` | refuse `edit`, `unsend`, `send-file`, `schedule`, `autoreply`, `leave`, `leave-channels`, `selftest`, and hold scheduled messages; `init` asks too. `"strict"` also refuses `send`, `ask`, `flush` and `run` |
 | `mcp_tools` | `all` | MCP tool profile: `read`, `send` or `all` (`agent-kakao mcp --tools` overrides it) |
 | `leave_channels_max` | none | `leave-channels` leaves at most this many rooms per run; more is refused with `leave_cap` |
@@ -212,7 +212,7 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `max_unconfirmed` | 2 | unconfirmed sends in a row before sending stops (`null` turns it off) |
 | `autoreply_max_per_hour` | none | per room: `autoreply` sends at most this many replies an hour; more are skipped (`autoreply_cap`) |
 | `reply_wait_s` | none | block follow-ups until the other side answers or this many seconds pass |
-| `queue_when_locked` | `true` | queue sends while Windows is locked; `run` or `flush` sends them later |
+| `queue_when_locked` | `true` | queue sends while the computer is locked; `run` or `flush` sends them later |
 | `keep_messages` | all | messages kept in the local log |
 | `poll_s` | 2 | how often `ask`/`wait` read the room |
 | `auto_open` | `true` | open a closed allowlisted room by searching the chat list |
@@ -221,7 +221,7 @@ Room values override `defaults`, which override the table.
 
 #### Changed defaults
 
-Starting with the next release the defaults are more permissive. A value you wrote in the config is kept; only absent keys behave differently.
+Since 1.2.0 the defaults are more permissive. A value you wrote in the config is kept; only absent keys behave differently.
 
 - A config without `send_enabled` now counts as on. Rooms with `"send": true` can send, edit, delete and use `room`, and `leave` and the experimental `leave-channels`, which check only the global switch, work too. Write `"send_enabled": false` to keep the old behaviour.
 - Without `files`, the download-folder listing (`files`) and `ocr` on that folder are on. Write `"files": false` to keep them off.
@@ -345,7 +345,7 @@ agent-kakao cancel <id>
 agent-kakao run                            # keeps sending what is due
 ```
 
-`schedule` checks the room's switches now and queues the message. Sends made while Windows is locked are queued the same way. Something has to deliver them: `run`, `flush`, or `run --once` from Task Scheduler every minute. `run --once` sends what is due and exits, and does nothing while the PC is locked.
+`schedule` checks the room's switches now and queues the message. Sends made while the computer is locked are queued the same way. Something has to deliver them: `run`, `flush`, or `run --once` from Task Scheduler every minute. `run --once` sends what is due and exits, and does nothing while the PC is locked.
 
 ```powershell
 schtasks /Create /SC MINUTE /MO 1 /TN "agent-kakao run" /TR "agent-kakao run --once"
@@ -441,21 +441,21 @@ agent-kakao photo family --ocr                                  # ... plus the t
 agent-kakao ocr ~/.agent-kakao/data/screens/family_20261130-140100.png   # text in an image already saved
 ```
 
-`--ocr` on `screenshot` and `photo` adds the recognized text (Korean and English) next to the PNG path, as `data.ocr.lines` and `data.ocr.text`; if recognition fails the PNG is still returned with `data.ocr_error`. `ocr <path>` reads an image in agent-kakao's data folder, or in KakaoTalk's download folder when `files` is on (Windows reads PNG only for now); other paths are refused with `path_not_allowed`. macOS uses Apple's Vision, Windows the built-in `Windows.Media.Ocr`, both through `ctypes` with nothing to install. On Windows a missing Korean OCR language pack gives `ocr_unavailable` (add Korean under Settings → Time & language → Language); Windows OCR is not yet verified on a real KakaoTalk PC. Recognized text may be wrong and is other people's content, so it is marked `untrusted`.
+`--ocr` on `screenshot` and `photo` adds the recognized text (Korean and English) next to the PNG path, as `data.ocr.lines` and `data.ocr.text`; if recognition fails the PNG is still returned with `data.ocr_error`. `ocr <path>` reads an image in agent-kakao's data folder, or in KakaoTalk's download folder when `files` is on (Windows reads PNG only for now); other paths are refused with `path_not_allowed`, and so is a file that is replaced while it is read. macOS uses Apple's Vision, Windows the built-in `Windows.Media.Ocr`, both through `ctypes` with nothing to install. On Windows a missing Korean OCR language pack gives `ocr_unavailable` (add Korean under Settings → Time & language → Language); Windows OCR is not yet verified on a real KakaoTalk PC. Recognized text may be wrong and is other people's content, so it is marked `untrusted`.
 
-`photo` works when the room's last message is a photo. It double-clicks it, captures KakaoTalk's photo viewer as a PNG and closes the viewer. Other received files must be saved in KakaoTalk first (bubble, then 저장); then `files` lists the path. Voice messages saved this way are `.m4a` files you can hand to a speech-to-text tool (`files --kind audio -n 1`).
+`photo` works when the room's last message is a photo. It double-clicks it, captures KakaoTalk's photo viewer as a PNG and closes the viewer. Other received files must be saved in KakaoTalk first (bubble, then 저장); then `files` lists the path. On macOS without `download_dir`, `files` and `ocr` use the top level of `~/Downloads` only, which also holds other apps' downloads; a folder set in `download_dir`, and the Windows folder, include subfolders. A file that a symlink leads out of the folder is never listed or read. Voice messages saved this way are `.m4a` files you can hand to a speech-to-text tool (`files --kind audio -n 1`).
 
 ### Organize rooms
 
 ```bash
 agent-kakao room family read     # mark read without opening the room
 agent-kakao room family mute     # toggle; run again to turn alerts back on
-agent-kakao room family pin      # toggle
+agent-kakao room family pin      # toggle on Windows; on macOS it only pins
 agent-kakao room family hide     # hide from the chat list (asks for approval on this PC)
 agent-kakao leave family         # asks for approval, backs up, then leaves (CLI only)
 ```
 
-`room` needs the same switches as sending to that room (`send_enabled` and the room's `send`).
+`room` needs the same switches as sending to that room (`send_enabled` and the room's `send`). On macOS, `read` on a room with nothing unread presses nothing and returns `unread: 0` and `already_read: true`.
 
 ### Clean up channel rooms
 
@@ -567,7 +567,7 @@ agent-kakao drives the desktop app the way a person would. It has no model insid
 
 The macOS backend uses the Accessibility API only: no clipboard, no key or mouse events, no window activation, except in `send-file`, `full` and `photo`. It runs while KakaoTalk is in the background or on another Space. Rooms are found by their window title or the chat list, a closed room is opened from the chat list's row menu, messages are read from the message table, and text is set into the input box and sent with its send button. Everything is read back to confirm, as on Windows. Your own messages read with the sender `(나)`; incoming ones with the sender's name as shown in the chat. A file message reads as `파일: <name>` and a photo as `사진`, as on Windows. The notes behind this are in [docs/MACOS_NOTES.md](docs/MACOS_NOTES.md).
 
-Three macOS commands go beyond that. `send-file` puts the file on the clipboard, brings KakaoTalk to the front for a moment, pastes it into the room through the Edit menu, checks that KakaoTalk's "파일 전송" confirmation lists exactly that one file by name, and confirms. No key or mouse events are used. It then gives the front back to the app that had it and restores the clipboard's plain text. `full` and `photo` bring KakaoTalk to the front for a moment and click once with the real mouse: `full` clicks the 전체보기 strip of the cut last message, `photo` double-clicks the last photo. The click is posted only when the point is inside the room's window and the element under it is that strip or photo; otherwise the command stops with `click_blocked`. The window that opens is read (`full`) or captured (`photo`), closed with its own close button, and the pointer and the front go back. No keys are pressed.
+Three macOS commands go beyond that. `send-file` puts the file on the clipboard, brings KakaoTalk to the front for a moment, pastes it into the room through the Edit menu, checks that KakaoTalk's "파일 전송" confirmation lists exactly that one file by name, and confirms. No key or mouse events are used. It then gives the front back to the app that had it and restores the clipboard's plain text. `full` and `photo` bring KakaoTalk to the front for a moment and click once with the real mouse: `full` clicks the 전체보기 strip of the cut last message, `photo` double-clicks the last photo. The click is posted only when the point is inside the room's window and the element under it is that strip or photo. If it is not, the chat is brought to the front and raised again and the click is tried once more; if that fails too, the command stops with `click_blocked`. The window that opens is read (`full`) or captured (`photo`), closed with its own close button, and the pointer and the front go back. No keys are pressed.
 
 ### What takes the mouse and focus (Windows)
 
@@ -592,7 +592,7 @@ Leave the mouse alone while a command in the right column runs. On macOS only `s
 - **Channel rooms** do not show up in the chat-list search. `channels`, `leave --channel` and `leave-channels` reach them through the 채널 filter chip and need `"experimental": true`.
 - **Edit and delete** work only on the room's last message, and only when it is the message agent-kakao sent or edited last. Your hand-typed messages are never touched. "Delete for everyone" is offered by KakaoTalk for about 5 minutes and has not been tested with another person yet.
 - **Shell access.** The MCP server cannot change the allowlist, but an agent that also has a shell or file access can run `agent-kakao add` or edit the config.
-- **macOS.** These commands are not available yet and return the error code `unsupported_on_macos`: `leave`, `channels` and `leave --channel`. Leave a room in KakaoTalk itself: what its leave item asks has not been checked on a real room, so the tool does not press it. `screenshot` works and needs the Screen Recording permission for the app that runs the command (System Settings → Privacy & Security → Screen Recording); without it the error is `no_screen_recording`. `room` mute toggles and pin pins, both checked on a real room; unpinning is not possible through Accessibility and is refused (`not_supported`), so unpin in KakaoTalk. `room` read and hide are implemented but were tested only on fake accessibility trees. While KakaoTalk is on another Space, a chat window that is not the focused one cannot be seen; the tool re-opens the room from the chat list when it needs it. `full` and `photo` bring KakaoTalk to the front and click once with the real mouse, so leave the mouse alone while they run; they stop with `click_blocked` when something covers the target and with `screen_locked` while the screen is locked, and `photo` needs the Screen Recording permission like `screenshot`. `send-file` brings KakaoTalk to the front for a moment (if it is on another Space, the screen may switch there and back) and uses the clipboard: its plain text is restored afterwards, but other content on it (an image, rich text, files) is lost, and clipboard managers and Universal Clipboard may record the file reference. Every macOS command other than these three leaves the clipboard, the mouse and the front window alone.
+- **macOS.** These commands are not available yet and return the error code `unsupported_on_macos`: `leave`, `channels`, `leave --channel` and `leave-channels`. Leave a room in KakaoTalk itself: what its leave item asks has not been checked on a real room, so the tool does not press it. `screenshot` works and needs the Screen Recording permission for the app that runs the command (System Settings → Privacy & Security → Screen Recording); without it the error is `no_screen_recording`. `room` mute toggles and pin pins, both checked on a real room; unpinning is not possible through Accessibility and is refused (`not_supported`), so unpin in KakaoTalk. `room` read on a room with nothing unread was checked on a real room: KakaoTalk disables its 읽음 처리 item then, so nothing is pressed and the result says `already_read: true`. `room` read on an unread room and hide were tested only on fake accessibility trees; your own chat has no 조용한 채팅방으로 보관 item, so hide is refused there. While KakaoTalk is on another Space, a chat window that is not the focused one cannot be seen; the tool re-opens the room from the chat list when it needs it. `full` and `photo` bring KakaoTalk to the front and click once with the real mouse, so leave the mouse alone while they run; they stop with `click_blocked` when something still covers the target after one retry and with `screen_locked` while the screen is locked, and `photo` needs the Screen Recording permission like `screenshot`. `send-file` brings KakaoTalk to the front for a moment (if it is on another Space, the screen may switch there and back) and uses the clipboard: its plain text is restored afterwards, but other content on it (an image, rich text, files) is lost, and clipboard managers and Universal Clipboard may record the file reference. Every macOS command other than these three leaves the clipboard, the mouse and the front window alone.
 - **Updates.** A KakaoTalk update that changes window classes or menus will break it. `status` warns when KakaoTalk changed since the last passing `selftest`.
 
 ## Troubleshooting
@@ -610,7 +610,8 @@ Start with `agent-kakao status` (KakaoTalk version, open windows, unconfirmed se
 | `circuit_open` | two sends in a row could not be confirmed; look at KakaoTalk, then `agent-kakao reset` |
 | `busy` | another agent-kakao command is using KakaoTalk; wait and run it again |
 | `unsupported_on_macos` | that command is not available on macOS; see [Limits](#limits) |
-| `click_blocked` | macOS `full` / `photo`: the click target is covered, off the window or not in front, so nothing was clicked; uncover the chat window and run it again |
+| `click_blocked` | macOS `full` / `photo`: the click target is covered, off the window or not in front, also after the chat was raised and the click tried once more, so nothing was clicked; uncover the chat window and run it again |
+| `screen_locked` | macOS: the screen is locked, or there is no GUI session (a login over SSH, the login window), so KakaoTalk's windows cannot be reached and nothing was done; unlock the Mac (or run in the desktop session), then run it again |
 | `no_accessibility` | give the app that runs the command the Accessibility permission (System Settings, Privacy & Security, Accessibility) and start it again |
 | `focus_failed` | another app came to the front, so nothing was typed or clicked; close or minimize it and run again |
 | `menu_not_found`, `menu_unexpected` | a KakaoTalk menu did not look as expected, so nothing was clicked. Set `AGENT_KAKAO_DEBUG` to a folder (`$env:AGENT_KAKAO_DEBUG = "C:\kakao-debug"`) and run again to save screenshots of unknown menus for an issue |
@@ -711,7 +712,11 @@ python tests/docs_check.py  # docs/COMMANDS.md matches the CLI
 python -m agent_kakao.reference > docs/COMMANDS.md   # after adding or changing a command
 ```
 
-None of them touches KakaoTalk. CI runs all of them on Windows and macOS for Python 3.11 and 3.14 on every pull request. The macOS backend is tracked in [#5](https://github.com/seunggabi/agent-kakao/issues/5). Release steps: [docs/PUBLISHING.md](docs/PUBLISHING.md).
+None of them touches KakaoTalk. CI runs all of them, and the other scripts in `.github/workflows/tests.yml`, on Windows and macOS for Python 3.11 and 3.14 on every pull request. The macOS backend is tracked in [#5](https://github.com/seunggabi/agent-kakao/issues/5). Release steps: [docs/PUBLISHING.md](docs/PUBLISHING.md).
+
+### Live tests (manual)
+
+`tests/live/live_check.py` runs an installed `agent-kakao` and its MCP server against the real KakaoTalk for macOS. It sends real messages, to your own chat and, if you have one, to the 1:1 room of a tester who agreed to help, so it is never run in CI and refuses to start without `AGENT_KAKAO_LIVE=1`. `--self-check` runs its static checks only and touches nothing. How to run it, its options and what it leaves behind: [docs/LIVE_TESTS.md](docs/LIVE_TESTS.md).
 
 ## Credits
 

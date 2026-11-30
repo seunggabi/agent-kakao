@@ -18,7 +18,8 @@ installs `releases/latest`, and the site deploys from the release tag.
 3. Open a pull request to main and wait for every CI job to be green, then merge it.
 4. Optional, for a change that touches the macOS or Windows UI: mark the merge commit as a release candidate,
    `git tag vX.Y.Z-rc1 && git push origin vX.Y.Z-rc1`, check it out on a real Mac with KakaoTalk signed in, and run
-   `AGENT_KAKAO_LIVE=1 python tests/live/live_check.py`. `releases/latest`, Homebrew, Scoop and the site do not
+   `AGENT_KAKAO_LIVE=1 python tests/live/live_check.py --cli <that checkout's installed agent-kakao>`
+   ([LIVE_TESTS.md](LIVE_TESTS.md)). `releases/latest`, Homebrew, Scoop and the site do not
    move for an rc tag. The tag also starts `release.yml`, whose first step stops it because the version fields say
    `X.Y.Z`, not `X.Y.Z-rc1`, so nothing is published from it (to publish an rc to PyPI and Releases instead, the
    version fields and install URLs would have to say the rc version).
