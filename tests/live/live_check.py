@@ -176,6 +176,21 @@ def korean_png(folder, fixture=True):
     return png.read_bytes()
 
 
+LOCKED_MESSAGE = "the screen is locked: unlock it and keep it unlocked during the run"
+
+
+def screen_is_locked(ioreg_text=None):
+    """The Mac's lock state from `ioreg -n Root -d1` (touches no app): the key CGSSessionScreenIsLocked is there,
+    = Yes, only while the screen is locked."""
+    if ioreg_text is None:
+        try:
+            ioreg_text = subprocess.run(["ioreg", "-n", "Root", "-d1"], capture_output=True, timeout=20).stdout.decode(
+                "utf-8", "replace")
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return re.search(r'"CGSSessionScreenIsLocked"\s*=\s*Yes', ioreg_text) is not None
+
+
 def norm(text):
     return re.sub(r"\s+", "", text or "")
 
@@ -1581,6 +1596,8 @@ def self_check():
     seen = "녕하세요 반갑습니[\n오늘 _ 회의는\n3시입니[\nHeLLo OCR test 2026"
     assert fixture_hits(seen)[:2] == FIXTURE_LINES[:2], "fuzzy OCR match"
     assert fixture_hits("nothing here") == []
+    assert screen_is_locked('  "CGSSessionScreenIsLocked"=Yes\n') and not screen_is_locked('"IOConsoleLocked"=No')
+    assert not screen_is_locked('"CGSSessionScreenIsLocked"=No')
     if sys.platform == "darwin" and shutil.which("cupsfilter") and shutil.which("sips"):
         with tempfile.TemporaryDirectory() as tmp:
             assert korean_png(pathlib.Path(tmp), fixture=False)[:8] == b"\x89PNG\r\n\x1a\n", "rendered Korean PNG"
@@ -1660,7 +1677,17 @@ def preflight(s):
                              cwd=s.home).stdout.decode().strip()
     print(f"agent-kakao {version} at {s.cli_path}", file=sys.stderr)
     s.write_config({"send_enabled": True, "rooms": {}})
-    rows = s.ok("rooms", "--folder", "전체")["rooms"]  # switches the folder and back; opens nothing
+    if screen_is_locked():
+        raise SystemExit(LOCKED_MESSAGE)
+    listing = s.run("rooms", "--folder", "전체")  # switches the folder and back; opens nothing
+    if not listing.get("ok"):
+        code = (listing.get("error") or {}).get("code")
+        raise SystemExit({"screen_locked": LOCKED_MESSAGE,
+                          "kakao_not_running": "KakaoTalk is not running: start it and log in",
+                          "chat_tab_unavailable": "KakaoTalk's main window (the chat list) cannot be reached: open "
+                                                  "KakaoTalk, log in and leave its main window open",
+                          }.get(code, f"the chat list could not be read ({code})"))
+    rows = listing["data"]["rooms"]
     own = [r for r in rows if r.get("kind") == "self"]
     if not s.self_title:
         if len(own) != 1:
@@ -1791,6 +1818,11 @@ def run_steps(s, args):
             continue
         if st["kind"] == "tester" and not s.tester_ok:
             s.results.append({"step": st["name"], "status": "skip", "reason": "tester room not validated", "seconds": 0})
+            continue
+        if screen_is_locked():
+            aborted = LOCKED_MESSAGE
+            s.results.append({"step": st["name"], "status": "skip", "reason": "screen locked", "seconds": 0})
+            print(f"STOP: {aborted}", file=sys.stderr, flush=True)
             continue
         t0 = time.monotonic()
         entry = {"step": st["name"], "kind": st["kind"]}

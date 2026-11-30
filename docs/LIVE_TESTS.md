@@ -79,6 +79,12 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
 
 ## Expected results worth knowing
 
+- **Keep the screen unlocked for the whole run.** A locked screen hides KakaoTalk's windows and menus. The suite
+  checks the lock state (`ioreg`, `CGSSessionScreenIsLocked`) before it starts and before every step. If the screen
+  is locked, it stops with `the screen is locked: unlock it and keep it unlocked during the run` instead of failing a
+  step. It also stops with a clear message when KakaoTalk is not running or its main window cannot be reached. The CLI
+  itself now answers `screen_locked` (retry `wait`) on the chat-list paths, instead of `chat_tab_unavailable`.
+
 - **Your own chat has no "delete for everyone".** `unsend --everyone` there fails with `unsend_unavailable`, so the
   self-chat steps unsend with 나에게서만 삭제 (delete for me only) and `--everyone` is tested in the tester room.
 - **Every step that changes a state puts it back in its own `finally`:** safe mode, the files switch, mute, queued
