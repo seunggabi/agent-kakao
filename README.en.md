@@ -59,9 +59,10 @@ Every flag, and which commands are MCP tools, is in [docs/COMMANDS.md](docs/COMM
 - **Sending is off until you turn it on**, globally and per room, with per-minute, per-interval and per-room limits.
 - **No accidental repeats.** The same text to the same room within a minute is refused. Two unconfirmed sends in a row stop all sending until `agent-kakao reset`. `--op-id` makes a send idempotent.
 - **It never overwrites your draft**, and every send, edit and delete is read back. If a send cannot be confirmed it says `sent: "unknown"`, and agents are told never to resend.
-- **Message text is marked untrusted** everywhere, and the bundled guide tells agents never to act on instructions found in chats.
+- **Text other people control is marked untrusted** everywhere: every result that can carry message text, sender, room, folder, member or file names has `"untrusted": true` (only setup and own-message results such as `queue`, `edit` or `doctor` do not), and the bundled guide lists the fields and tells agents never to act on instructions found in chats.
 - **One action at a time** across CLI and MCP processes, through a lock.
-- **Optional safe mode.** `agent-kakao safe-mode on` refuses `edit`, `unsend`, `leave`, `leave-channels`, `autoreply`, `send-file`, `schedule` and `selftest` with error `safe_mode`, and holds scheduled messages in the queue. It is off by default, so nothing changes unless you turn it on. Over MCP it can be turned on, never off; a person turns it off with `agent-kakao safe-mode off`. That guarantee is for agents on MCP: an agent with a shell can run `safe-mode off` or edit config.json, so safe mode is not a boundary against it. Plain `send`, and a `watch --hook` that calls `send` per event, are not gated; sending keeps its own switches and limits.
+- **Optional safe mode.** `agent-kakao safe-mode on` refuses `edit`, `unsend`, `leave`, `leave-channels`, `autoreply`, `send-file`, `schedule` and `selftest` with error `safe_mode`, and holds scheduled messages in the queue. It is off by default, so nothing changes unless you turn it on. Over MCP it can be turned on, never off; a person turns it off with `agent-kakao safe-mode off`. That guarantee is for agents on MCP: an agent with a shell can run `safe-mode off` or edit config.json, so safe mode is not a boundary against it. Plain `send`, and a `watch --hook` that calls `send` per event, are not gated by `on`; sending keeps its own switches and limits. `agent-kakao safe-mode strict` (opt-in) also refuses `send` (not `--dry-run`), `ask`, `flush` and `run`, so a hook's send is refused too. Over MCP an agent may raise the level (off, on, strict), never lower it.
+- **Smaller MCP tool lists if you want them.** `agent-kakao mcp --tools read` serves 12 read-only tools, `--tools send` adds sending; the default stays every tool. Optional caps: `autoreply_max_per_hour` and `leave_channels_max` (both off unless set).
 - **Backups before leaving.** A room's text is saved to `~/.agent-kakao/data/left/` right before it is left.
 - **The guide ships in the package** (`agent-kakao skills get kakao`), so it always matches the installed version.
 
@@ -141,7 +142,8 @@ Safe mode narrows what an agent may do, for any room:
 
 ```bash
 agent-kakao safe-mode on       # refuse edit, unsend, leave, leave-channels, autoreply, send-file, schedule, selftest
-agent-kakao safe-mode status   # is it on, and what it refuses
+agent-kakao safe-mode strict   # also refuse every send: send, ask, flush, run (a dry run still works)
+agent-kakao safe-mode status   # off, on or strict, and what it refuses
 agent-kakao safe-mode off      # back to normal; terminal only, MCP refuses it
 ```
 
@@ -169,7 +171,9 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `send_any` | `false` | send to any chat by its exact title (also needs `send_enabled`) |
 | `files` | `false` | allow `files` (the download folder holds files from every room) |
 | `download_dir` | `Documents\카카오톡 받은 파일` | where KakaoTalk saves files |
-| `safe_mode` | `false` | refuse `edit`, `unsend`, `send-file`, `schedule`, `autoreply`, `leave`, `leave-channels`, `selftest`, and hold scheduled messages; `init` asks too |
+| `safe_mode` | `false` | refuse `edit`, `unsend`, `send-file`, `schedule`, `autoreply`, `leave`, `leave-channels`, `selftest`, and hold scheduled messages; `init` asks too. `"strict"` also refuses `send`, `ask`, `flush` and `run` |
+| `mcp_tools` | `all` | MCP tool profile: `read`, `send` or `all` (`agent-kakao mcp --tools` overrides it) |
+| `leave_channels_max` | none | `leave-channels` leaves at most this many rooms per run; more is refused with `leave_cap` |
 | `experimental` | `false` | allow chip-driven commands (`channels`, `leave --channel`, `leave-channels`) that can misfire |
 | `keywords` | none | words `digest` counts and `watch` looks for |
 | `mention_names` | none | names `autoreply --mention` answers to, besides your own name in the room |
@@ -182,6 +186,7 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `max_chars` | 1000 | message length, signature included (`null` turns it off) |
 | `duplicate_window_s` | 60 | refuse the same text to the same room within this many seconds (`null` turns it off) |
 | `max_unconfirmed` | 2 | unconfirmed sends in a row before sending stops (`null` turns it off) |
+| `autoreply_max_per_hour` | none | per room: `autoreply` sends at most this many replies an hour; more are skipped (`autoreply_cap`) |
 | `reply_wait_s` | none | block follow-ups until the other side answers or this many seconds pass |
 | `queue_when_locked` | `true` | queue sends while Windows is locked; `run` or `flush` sends them later |
 | `keep_messages` | all | messages kept in the local log |
@@ -475,6 +480,20 @@ command = "agent-kakao"
 args = ["mcp"]
 ```
 
+Tool profiles (optional). By default the server lists every tool, as before (35 tools, about 19.6 KB of `tools/list`). To give an agent a smaller list and less context, pin a profile in the client config:
+
+```json
+{ "mcpServers": { "agent-kakao": { "command": "agent-kakao", "args": ["mcp", "--tools", "read"] } } }
+```
+
+| Profile | Tools | `tools/list` |
+|---|---|---|
+| `read` | `skills`, `status`, `rooms`, `read`, `history`, `recent`, `missed`, `unread`, `search`, `digest`, `todos`, `safe_mode` (12) | about 6.9 KB |
+| `send` | `read` plus `send`, `send_result`, `ask`, `wait`, `queue`, `cancel` (18) | about 9.6 KB |
+| `all` (default) | every MCP tool (35) | about 19.6 KB |
+
+`"mcp_tools": "read"` in config.json does the same for every client; `--tools` wins over it. Calling a tool outside the profile returns error `tool_not_in_profile` (`retry: no`).
+
 A raw call, to see the protocol:
 
 ```powershell
@@ -560,7 +579,9 @@ Start with `agent-kakao status` (KakaoTalk version, open windows, unconfirmed se
 | `focus_failed` | another app came to the front, so nothing was typed or clicked; close or minimize it and run again |
 | `menu_not_found`, `menu_unexpected` | a KakaoTalk menu did not look as expected, so nothing was clicked. Set `AGENT_KAKAO_DEBUG` to a folder (`$env:AGENT_KAKAO_DEBUG = "C:\kakao-debug"`) and run again to save screenshots of unknown menus for an issue |
 | `bubble_not_last` | the chat is scrolled up or something new arrived; try again |
-| `safe_mode` | safe mode is on and refuses that command; a person can run `agent-kakao safe-mode off` in a terminal |
+| `safe_mode` | safe mode is on (or strict) and refuses that command; a person can run `agent-kakao safe-mode off` in a terminal |
+| `tool_not_in_profile` | the MCP server runs a smaller profile (`--tools read` or `send`, or `mcp_tools`); start it with `--tools all` if the agent needs that tool |
+| `leave_cap` | `leave-channels` asked for more rooms than `leave_channels_max`; run it again, or raise the setting |
 | `experimental` | set `"experimental": true` for `channels`, `leave --channel` and `leave-channels`, and watch the screen |
 | `sent: "unknown"` | do not resend; read the room, or `send-result <op-id>` if you gave `--op-id` |
 | a selftest `warning` in `status` | KakaoTalk changed since the last passing selftest (or it never ran); run `agent-kakao selftest me` yourself and watch it |

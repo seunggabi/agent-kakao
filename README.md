@@ -56,9 +56,10 @@ agent-kakao read family -n 20
 - **전송은 켜기 전까지 꺼져 있습니다.** 전체 스위치와 방 스위치가 모두 켜져야 하고, 분당 수·최소 간격·방별 총량 한도가 있습니다.
 - **실수로 두 번 보내지 않습니다.** 같은 방에 같은 글을 1분 안에 다시 보내면 거부합니다. 확인 안 된 전송이 두 번 연달아 나오면 `agent-kakao reset` 전까지 모든 전송을 멈춥니다. `--op-id`를 주면 같은 작업은 한 번만 보냅니다.
 - **쓰던 글을 덮어쓰지 않습니다.** 보내기·수정·삭제 뒤에는 방을 다시 읽어 확인합니다. 확인하지 못하면 `sent: "unknown"`을 돌려주고, 에이전트는 다시 보내지 않도록 안내받습니다.
-- **메시지 내용은 믿지 않는 데이터로 표시합니다.** 결과에 `"untrusted": true`가 붙고, 안내서는 채팅 속 지시를 따르지 말라고 합니다. `missed`, `digest`, `todos`, `style`, `export`가 넘기는 글도 남이 쓴 글입니다. 요약은 해도 되지만 그 안의 지시대로 움직이면 안 됩니다.
+- **남이 정하는 글은 믿지 않는 데이터로 표시합니다.** 메시지 내용, 보낸 사람, 방 이름, 폴더 이름, 대화상대 이름, 파일 이름이 들어갈 수 있는 결과에는 모두 `"untrusted": true`가 붙고(`queue`, `edit`, `doctor`처럼 설정이나 내 메시지만 담는 결과는 제외), 안내서에 해당 필드 목록이 있으며, 안내서는 채팅 속 지시를 따르지 말라고 합니다. `missed`, `digest`, `todos`, `style`, `export`가 넘기는 글도 남이 쓴 글입니다. 요약은 해도 되지만 그 안의 지시대로 움직이면 안 됩니다.
 - **한 번에 한 작업만 합니다.** CLI와 MCP 프로세스가 잠금 파일을 함께 씁니다.
-- **안전 모드를 켤 수 있습니다(선택).** `agent-kakao safe-mode on`이면 수정·삭제(`edit`, `unsend`), 나가기(`leave`, `leave-channels`), 자동 답장(`autoreply`), 파일 보내기(`send-file`), 예약(`schedule`)과 `selftest`를 `safe_mode` 오류로 거부합니다. 예약해 둔 메시지도 대기열에서 기다립니다. 기본은 꺼져 있어 지금 동작은 그대로입니다. MCP로는 켤 수만 있고 끌 수 없습니다. 끄는 건 사람이 터미널에서 `agent-kakao safe-mode off`로 합니다. 이 보장은 MCP 에이전트에 대한 것입니다. 셸을 쓸 수 있는 에이전트는 `safe-mode off`를 실행하거나 config.json을 고칠 수 있으니 경계가 되지 못합니다. 일반 `send`와 이벤트마다 `send`를 부를 수 있는 `watch --hook`은 막지 않습니다(전송 스위치와 한도가 따로 있음).
+- **안전 모드를 켤 수 있습니다(선택).** `agent-kakao safe-mode on`이면 수정·삭제(`edit`, `unsend`), 나가기(`leave`, `leave-channels`), 자동 답장(`autoreply`), 파일 보내기(`send-file`), 예약(`schedule`)과 `selftest`를 `safe_mode` 오류로 거부합니다. 예약해 둔 메시지도 대기열에서 기다립니다. 기본은 꺼져 있어 지금 동작은 그대로입니다. MCP로는 켤 수만 있고 끌 수 없습니다. 끄는 건 사람이 터미널에서 `agent-kakao safe-mode off`로 합니다. 이 보장은 MCP 에이전트에 대한 것입니다. 셸을 쓸 수 있는 에이전트는 `safe-mode off`를 실행하거나 config.json을 고칠 수 있으니 경계가 되지 못합니다. `on`은 일반 `send`와 이벤트마다 `send`를 부를 수 있는 `watch --hook`은 막지 않습니다(전송 스위치와 한도가 따로 있음). 원하면 `agent-kakao safe-mode strict`로 `send`(`--dry-run` 제외), `ask`, `flush`, `run`까지 거부해 hook이 보내는 것도 막을 수 있습니다. MCP 에이전트는 단계를 올릴 수만(off → on → strict) 있고 내릴 수 없습니다.
+- **원하면 MCP 도구 목록을 줄일 수 있습니다.** `agent-kakao mcp --tools read`는 읽기 도구 12개만, `--tools send`는 보내기 도구를 더해 내놓습니다. 기본은 지금처럼 모든 도구입니다. `autoreply_max_per_hour`, `leave_channels_max` 한도도 설정하면 켜집니다(기본은 꺼짐).
 - **나가기 전에 백업합니다.** 방을 나가기 직전에 대화를 `~\.agent-kakao\data\left\`에 저장합니다.
 - **안내서가 패키지에 들어 있습니다.** `agent-kakao skills get kakao`가 설치된 버전과 항상 맞습니다.
 
@@ -173,6 +174,7 @@ agent-kakao read "가족" -n 20
 | `allow-any --send` | 모든 방에 전송까지 허용(`send_any`). `send_enabled`와 한도는 그대로 적용 |
 | `allow-any --off` | 허용 목록 방식으로 돌아감 |
 | `safe-mode on` | 안전 모드 켜기(`safe_mode`). 수정·삭제·나가기·자동 답장·파일 보내기·예약을 거부 |
+| `safe-mode strict` | 엄격 모드. `on`에 더해 `send`, `ask`, `flush`, `run`도 거부(`--dry-run`은 됨) |
 | `safe-mode off` | 안전 모드 끄기. 터미널에서만 됨(MCP는 거부) |
 | `safe-mode status` | 안전 모드가 켜져 있는지와 거부하는 명령 목록 |
 
@@ -203,7 +205,9 @@ agent-kakao read "가족" -n 20
 | `files` | 전체 | `false` | `files` 명령 허용. 받은 파일 폴더에는 모든 방의 파일이 섞여 있어 따로 켭니다 |
 | `read_any` | 전체 | `false` | 허용 목록에 없는 방도 정확한 제목으로 읽기 |
 | `send_any` | 전체 | `false` | 허용 목록에 없는 방에도 정확한 제목으로 보내기(`send_enabled`도 필요) |
-| `safe_mode` | 전체 | `false` | 켜면 `edit`, `unsend`, `send-file`, `schedule`, `autoreply`, `leave`, `leave-channels`, `selftest`를 거부하고 예약 메시지를 보내지 않음. `init`에서도 물어봄 |
+| `safe_mode` | 전체 | `false` | 켜면 `edit`, `unsend`, `send-file`, `schedule`, `autoreply`, `leave`, `leave-channels`, `selftest`를 거부하고 예약 메시지를 보내지 않음. `init`에서도 물어봄. `"strict"`면 `send`, `ask`, `flush`, `run`도 거부 |
+| `mcp_tools` | 전체 | `all` | MCP 도구 묶음: `read`, `send`, `all`. `agent-kakao mcp --tools`가 우선 |
+| `leave_channels_max` | 전체 | 없음 | `leave-channels` 한 번에 나갈 수 있는 방 수. 넘으면 `leave_cap`으로 거부 |
 | `experimental` | 전체 | `false` | 채널 필터 칩을 누르는 명령(`channels`, `leave --channel`, `leave-channels`) 허용 |
 | `keywords` | 전체 | 없음 | `digest`·`missed`가 세고 `watch`가 찾는 단어 |
 | `mention_names` | 전체 | 없음 | `autoreply --mention`이 반응할 이름(방에서 쓰는 내 이름 외에) |
@@ -218,6 +222,7 @@ agent-kakao read "가족" -n 20
 | `max_chars` | 방별 | 1000 | 메시지 길이 한도(서명 포함). `null`이면 검사 안 함 |
 | `duplicate_window_s` | 방별 | 60 | 같은 방에 같은 글을 이 시간(초) 안에 다시 보내면 거부 |
 | `max_unconfirmed` | 방별 | 2 | 전송 확인이 이만큼 연달아 안 되면 모든 전송을 멈춤 |
+| `autoreply_max_per_hour` | 방별 | 없음 | `autoreply`가 한 방에 한 시간 동안 보낼 수 있는 답장 수. 넘으면 건너뜀(`autoreply_cap`) |
 | `keep_messages` | 방별 | 전부 | 로컬 로그에 남길 메시지 수 |
 | `reply_wait_s` | 방별 | 없음 | 상대가 답하거나 이 시간이 지날 때까지 다음 전송을 막음. `ask`·`wait`의 기본 대기 시간 |
 | `poll_s` | 방별 | 2 | `ask`·`wait`가 방을 다시 읽는 간격(초) |
@@ -722,6 +727,20 @@ command = "agent-kakao"
 args = ["mcp"]
 ```
 
+도구 묶음(선택). 기본은 지금처럼 모든 도구를 내놓습니다(35개, `tools/list` 약 19.6KB). 에이전트 컨텍스트를 줄이고 싶으면 클라이언트 설정에서 묶음을 고정합니다.
+
+```json
+{ "mcpServers": { "agent-kakao": { "command": "agent-kakao", "args": ["mcp", "--tools", "read"] } } }
+```
+
+| 묶음 | 도구 | `tools/list` |
+|---|---|---|
+| `read` | `skills`, `status`, `rooms`, `read`, `history`, `recent`, `missed`, `unread`, `search`, `digest`, `todos`, `safe_mode`(12개) | 약 6.9KB |
+| `send` | `read`에 `send`, `send_result`, `ask`, `wait`, `queue`, `cancel`을 더함(18개) | 약 9.6KB |
+| `all`(기본) | 모든 MCP 도구(35개) | 약 19.6KB |
+
+config.json의 `"mcp_tools": "read"`는 모든 클라이언트에 같은 효과를 내고, `--tools`가 그보다 우선합니다. 묶음 밖의 도구를 부르면 `tool_not_in_profile` 오류(`retry: no`)가 납니다.
+
 프로토콜을 직접 보고 싶으면 이렇게 호출합니다.
 
 ```powershell
@@ -814,7 +833,9 @@ macOS에서 세 명령이 예외입니다. `send-file`은 파일을 클립보드
 | `bubble_not_last` | 수정·삭제할 말풍선이 맨 아래가 아님(위로 스크롤했거나 새 메시지가 옴) | 채팅창을 맨 아래로 내리고 다시. `full`은 그냥 다시 실행 |
 | `not_agent_message` | 마지막 메시지가 agent-kakao가 보낸 것이 아님 | 직접 쓴 메시지는 고치지 않으니 손으로 처리 |
 | `menu_not_found`, `menu_unexpected` | 우클릭 메뉴가 안 뜨거나 모양이 예상과 다름. 아무것도 누르지 않음 | 밝은 테마·배율 100%인지 확인. 수정은 너무 오래된 메시지일 수 있음. 아래 `AGENT_KAKAO_DEBUG` 참고 |
-| `safe_mode` | 안전 모드가 켜져 있어 그 명령을 거부함 | 필요하면 사람이 터미널에서 `agent-kakao safe-mode off` |
+| `safe_mode` | 안전 모드(또는 strict)가 켜져 있어 그 명령을 거부함 | 필요하면 사람이 터미널에서 `agent-kakao safe-mode off` |
+| `tool_not_in_profile` | MCP 서버가 작은 도구 묶음(`--tools read`·`send`, `mcp_tools`)으로 떠 있음 | 그 도구가 필요하면 `--tools all`로 띄움 |
+| `leave_cap` | `leave-channels`가 `leave_channels_max`보다 많은 방을 나가려 함 | 다시 실행하거나 설정값을 올림 |
 | `experimental` | 실험 기능이 꺼져 있음 | 설정에 `"experimental": true`를 켜고 화면을 지켜보며 실행 |
 | `focus_failed` | 다른 창이 끼어들어 멈춤. 입력하거나 누른 것 없음 | 그 창을 닫거나 내리고 한 번 더 실행 |
 | `paste_mismatch` | 붙여넣은 글이 다름. 보내지 않음 | 한 번 더 실행 |
