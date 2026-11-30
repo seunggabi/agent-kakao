@@ -74,7 +74,9 @@ def run_ps(pwsh, api):
         harness.write_text(PS_HARNESS, "utf-8")
         env = dict(os.environ, FAKE_API=api)
         return subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", str(harness), tmp,
-                               str(ROOT / "install.ps1")], env=env, capture_output=True, text=True, timeout=120)
+                               str(ROOT / "install.ps1")], env=env, capture_output=True, timeout=120,
+                              # pwsh writes in the console code page (cp949 on Korean Windows): never crash on it
+                              text=True, encoding="utf-8", errors="replace")
 
 
 pwsh = shutil.which("pwsh")

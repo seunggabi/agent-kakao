@@ -373,7 +373,12 @@ if sys.platform == "win32":
     from agent_kakao.backends import winocr  # noqa: F811
     lang = "ko" if winocr.reads("ko") else "en-US" if winocr.reads("en-US") else None
     # IsLanguageSupported (doctor) agrees with TryCreateFromLanguage (recognize).
-    assert (lang == "ko") == (code(lambda: winocr.recognize(FIXTURE, (900, 300))) != "ocr_unavailable"), lang
+    try:  # a PC with the Korean pack reads the fixture; one without it says ocr_unavailable
+        winocr.recognize(FIXTURE, (900, 300))
+        got = None
+    except KakaoError as e:
+        got = e.code
+    assert (lang == "ko") == (got != "ocr_unavailable"), (lang, got)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         jpg = tmp / "f.jpg"
