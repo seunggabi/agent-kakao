@@ -444,7 +444,8 @@ got = parse(win.read_raw(h))
 assert [(x["sender"], x["time"], x["text"]) for x in got] == [
     ("(알 수 없음)", "오전 9:00", "안녕"), ("(나)", "오후 2:01", "첫 줄\n둘째 줄"), ("(나)", "오후 2:01", "같은 분")], got
 assert got[-1]["date"] == "2026년 11월 29일"
-assert win.last_meta == {"sender_source": [None, "self_position", "self_position"], "skipped": 0, "older_hidden": False}, \
+assert win.last_meta == {"sender_source": [None, "self_position", "self_position"], "skipped": 0, "older_hidden": False,
+                         "split": False}, \
     "coverage: one sender_source per message (no profile row: unknown), nothing skipped, no 지난 대화 보기 row"
 assert code(lambda: win.read_raw(found["다른 방"][0])) == "empty_transcript"
 
@@ -482,6 +483,13 @@ hh = hwin.chat_windows()["기록"][0]
 assert [x["text"] for x in parse(hwin.read_all(hh))] == ["옛날", "최근"] and len(pressed) == 2, pressed
 assert hwin.last_load == {"stop_reason": "no_new_rows"} and hwin.last_meta["older_hidden"] is True, \
     "a press that adds nothing is not proof of the start: the gap row is still there"
+assert hwin.last_meta["split"] is False, "a gap above every message does not split the window"
+mid = Room("중간", [("앞", False, "오전 1:00")])
+mid.table.kids.append(gap_row({}))
+mid.add("뒤", own=False, clock="오전 2:00")
+mwin = backend(App(mid))
+mwin.read_raw(mwin.chat_windows()["중간"][0])
+assert mwin.last_meta["split"] is True and mwin.last_meta["older_hidden"] is True, "a gap between messages splits it"
 
 # --- draft guard ---
 room.input.a["AXValue"] = "쓰는 중"
@@ -634,7 +642,7 @@ assert owin.last_load == {"stop_reason": "server_refused"}
 short = backend(App(Room("짧은 방", [("하나", False, "오후 1:00")])))
 short.read_all(short.chat_windows()["짧은 방"][0])
 assert short.last_load == {"stop_reason": "end_of_list"} and short.last_meta["older_hidden"] is False, \
-    "no 지난 대화 보기 row at all: the whole history is loaded"
+    "no 지난 대화 보기 row at all: end_of_list (Bridge still never claims the whole history)"
 assert not [k for k in old.table.kids[0].kids[0].kids if k.a["AXRole"] == "AXPopover"], "popover closed"
 
 # A window that vanished.

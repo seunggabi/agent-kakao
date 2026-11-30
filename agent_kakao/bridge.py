@@ -240,10 +240,11 @@ class Bridge:
         rows it skipped, and whether older history shows as not loaded (None when the backend cannot tell)."""
         meta = getattr(self.win, "last_meta", None) if self._win is not None else None
         if not isinstance(meta, dict):
-            return {"sources": ["explicit"] * count, "skipped": 0, "older_hidden": None}
+            return {"sources": ["explicit"] * count, "skipped": 0, "older_hidden": None, "split": False}
         sources = meta.get("sender_source")
         return {"sources": sources if isinstance(sources, list) and len(sources) == count else [None] * count,
-                "skipped": meta.get("skipped", 0), "older_hidden": meta.get("older_hidden")}
+                "skipped": meta.get("skipped", 0), "older_hidden": meta.get("older_hidden"),
+                "split": meta.get("split") is not False}
 
     def _annotated_at(self, indexes):
         """Copies of the messages of self.current at these indexes, with sender_source and text_exact (copied text,
@@ -274,10 +275,13 @@ class Bridge:
             m["links"] = URL_RE.findall(m["text"])
         start = end - len(tail)
         meta = self.current_meta
-        whole = start == 0 and not offset and meta["older_hidden"] is False and not meta["skipped"]
-        reason = "limit" if start > 0 else "end_of_list" if whole else "loaded_window"
+        # No 지난 대화 보기 row is the only end signal, and it is not proven to mean the start of the room (kept
+        # unchecked in docs/MACOS_NOTES.md), so a read never claims the whole history.
+        ended = start == 0 and not offset and meta["older_hidden"] is False and not meta["skipped"]
+        reason = "limit" if start > 0 else "end_of_list" if ended else "loaded_window"
         return {"untrusted": True, "new_count": len(fresh), "messages": self._annotated_at(range(start, start + len(tail))),
-                "coverage": coverage(tail, start > 0, whole, reason, loaded=len(current), skipped=meta["skipped"]),
+                "coverage": coverage(tail, start > 0, False, reason, loaded=len(current), skipped=meta["skipped"],
+                                     older_hidden=meta["older_hidden"]),
                 "snapshot": snap, "offset": offset, "has_more": start > 0,
                 "next_offset": offset + len(tail) if start > 0 else None}
 
@@ -302,11 +306,11 @@ class Bridge:
         if not was_open:
             self.win.close_window(hwnd)
         trimmed = len(stored) < len(current)
-        whole = reason == "end_of_list" and not trimmed and not merged and not meta["skipped"]
+        # end_of_list (no 지난 대화 보기 row left) is not proven to be the room's first message: never complete.
         return {"messages": len(current), "senders": sorted({m["sender"] for m in current}),
                 "first": current[0]["date"] if current else None, "log": str(self._log(alias)),
-                "coverage": coverage(stored, trimmed, whole, "limit" if trimmed else reason, skipped=meta["skipped"],
-                                     merged_with_log=merged)}
+                "coverage": coverage(stored, trimmed, False, "limit" if trimmed else reason, skipped=meta["skipped"],
+                                     merged_with_log=merged, older_hidden=meta["older_hidden"])}
 
     def _gates(self, alias, room, key):
         """Every check a send passes before anything is typed. Shared by text and file sends.
@@ -610,11 +614,12 @@ class Bridge:
             picked = idx[-limit:]
             out[alias] = self._annotated_at(picked)
             undated = sum(1 for m in self.current if when(m) is None)
-            # A dated message older than `since` in the window means the window reaches back past the range, so
-            # nothing in the range can be missing from it.
+            # A dated message older than `since` in an unbroken window means the window reaches back past the
+            # range, so nothing in the range can be missing from it.
             reached = any((t := when(m)) is not None and t < since for m in self.current)
             dropped = len(picked) < len(idx)
-            whole = reached and not dropped and not undated and not self.current_meta["skipped"]
+            meta = self.current_meta
+            whole = reached and not dropped and not undated and not meta["skipped"] and not meta["split"]
             covered[alias] = coverage(out[alias], dropped, whole,
                                       "limit" if dropped else "since_reached" if reached else "loaded_window",
                                       undated=undated)
@@ -668,7 +673,7 @@ class Bridge:
         for a in targets:
             try:
                 self.sync(a)
-                windows[self._log(a).stem] = self.current
+                windows[self._log(a).stem] = (self.current, self.current_meta)
             except KakaoError as e:
                 errors[a] = e.code
         for name, messages in self._logs(alias):
@@ -688,8 +693,9 @@ class Bridge:
                 omitted = max(0, len(fresh) - cap)
                 # Complete only when the window just read holds the anchor and, after it, exactly what the log holds:
                 # then no message since the anchor can be missing between reads.
-                window, after = windows.get(name), messages[start + 1:]
-                anchored = start >= 0 and window is not None and any(
+                window, meta = windows.get(name, (None, None))
+                after = messages[start + 1:]
+                anchored = start >= 0 and window is not None and not meta["skipped"] and not meta["split"] and any(
                     window[k] == messages[start] and window[k + 1:] == after for k in range(len(window)))
                 rooms[name] = {"messages": fresh[-cap:], "count": len(fresh), "omitted": omitted,
                                "overview": overview(fresh, self.config().get("keywords", [])),

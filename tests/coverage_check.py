@@ -23,19 +23,20 @@ class MetaWin(FakeWin):
         raw = super().read_raw(hwnd)
         n = len(parse(raw))
         self.last_meta = {"sender_source": self.sources[:n] if self.sources else ["grouped"] * n,
-                          "skipped": self.skipped, "older_hidden": self.older_hidden}
+                          "skipped": self.skipped, "older_hidden": self.older_hidden, "split": self.split}
         return raw
 
     def read_all(self, hwnd):
         raw = super().read_all(hwnd)
         self.last_meta = {"sender_source": ["explicit"] * len(parse(raw)), "skipped": self.skipped,
-                          "older_hidden": False}
+                          "older_hidden": False, "split": False}
         self.last_load = {"stop_reason": self.stop_reason}
         return raw
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.sources, self.skipped, self.older_hidden, self.stop_reason = None, 0, True, "end_of_list"
+        self.split = False
 
 
 def test_read_keeps_its_fields_and_adds_coverage():
@@ -97,12 +98,14 @@ def test_macos_meta_gives_sources_and_completeness():
         assert [m["sender_source"] for m in out["messages"]] == ["explicit", "grouped", "self_position"]
         assert out["coverage"]["complete"] is False and out["coverage"]["stop_reason"] == "loaded_window", \
             "a 지난 대화 보기 row shows: older history is not loaded"
+        assert out["coverage"]["older_hidden"] is True
         c.win.older_hidden = False
         out = c.b.read("a")
-        assert out["coverage"]["complete"] is True and out["coverage"]["stop_reason"] == "end_of_list"
-        assert c.b.read("a", 2)["coverage"]["complete"] is False, "cut by -n: not complete"
+        assert out["coverage"]["stop_reason"] == "end_of_list" and out["coverage"]["older_hidden"] is False
+        assert out["coverage"]["complete"] is False, "no 지난 대화 보기 row is not proof of the room's start"
+        assert c.b.read("a", 2)["coverage"]["stop_reason"] == "limit"
         c.win.skipped = 1
-        assert c.b.read("a")["coverage"]["complete"] is False and c.b.read("a")["coverage"]["skipped"] == 1
+        assert c.b.read("a")["coverage"]["stop_reason"] == "loaded_window" and c.b.read("a")["coverage"]["skipped"] == 1
         c.win.skipped, c.win.sources = 0, ["explicit"]  # does not line up with the parsed messages
         assert [m["sender_source"] for m in c.b.read("a")["messages"]] == [None, None, None], "never misattributed"
 
@@ -113,7 +116,7 @@ def test_history_coverage_and_stop_reason():
         out = c.b.history("a")
         assert out["messages"] == 5 and out["first"] == "2026년 11월 29일" and out["log"].endswith(".jsonl")
         cov = out["coverage"]
-        assert cov["complete"] is True and cov["stop_reason"] == "end_of_list" and cov["rows"] == 5
+        assert cov["complete"] is False and cov["stop_reason"] == "end_of_list" and cov["rows"] == 5
         assert cov["truncated_before"] is None and cov["merged_with_log"] is False
         c.win.stop_reason = "timeout"
         assert c.b.history("a")["coverage"]["complete"] is False
@@ -155,6 +158,12 @@ def test_recent_coverage_per_room():
         c.win.lines = ["[상대] [오후 2:00] 날짜 없음"] + at(200, "옛날") + at(5, "방금")
         cov = c.b.recent(60, ["a"])["coverage"]["a"]
         assert cov["undated"] == 1 and cov["complete"] is False
+    with room({"a": ROOM}, win=MetaWin()) as c:
+        c.win.lines = at(200, "옛날") + at(5, "방금")
+        assert c.b.recent(60, ["a"])["coverage"]["a"]["complete"] is True, "a gap above everything does not matter"
+        c.win.split = True
+        assert c.b.recent(60, ["a"])["coverage"]["a"]["complete"] is False, \
+            "a 지난 대화 보기 row between messages: the range may have a hole"
 
 
 def test_search_coverage_is_never_complete():
@@ -187,6 +196,15 @@ def test_missed_coverage_anchored_in_the_window():
         c.win.lines = [DAY] + [f"[상대] [오후 3:{i:02d}] 뒤{i}" for i in range(3)]
         r = c.b.missed("a", peek=True)["rooms"]["a"]
         assert r["coverage"]["complete"] is False
+    with room({"a": ROOM}, win=MetaWin()) as c:
+        c.win.lines = lines(2)
+        c.b.missed("a")
+        c.win.lines = lines(4)
+        assert c.b.missed("a", peek=True)["rooms"]["a"]["coverage"]["complete"] is True
+        c.win.split = True
+        assert c.b.missed("a", peek=True)["rooms"]["a"]["coverage"]["complete"] is False, "a gap inside the window"
+        c.win.split, c.win.skipped = False, 1
+        assert c.b.missed("a", peek=True)["rooms"]["a"]["coverage"]["complete"] is False, "a skipped row"
 
 
 def test_missed_without_anchor_is_not_complete():

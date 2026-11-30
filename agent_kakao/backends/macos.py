@@ -717,13 +717,16 @@ class MacOS:
     @_ax_errors
     def read_raw(self, hwnd):
         """The loaded messages as copy text. Also sets last_meta for Bridge: each message's sender_source in order,
-        the rows skipped (no time to give them) and whether a 지난 대화 보기 row (older history not loaded) shows."""
+        the rows skipped (no time to give them), whether a 지난 대화 보기 row (history not loaded) shows, and whether
+        one sits between messages, so the loaded messages are not one unbroken run."""
         parts = self._chat(hwnd, act=False)
         rows = self._rows(hwnd.element, parts["table"])
         sources = []
         text, skipped = build_transcript(rows, sources)
-        self.last_meta = {"sender_source": sources, "skipped": skipped,
-                          "older_hidden": any(r["kind"] == "gap" for r in rows)}
+        kinds = [r["kind"] for r in rows if r["kind"] in ("gap", "message")]
+        inner = kinds[kinds.index("message"):] if "message" in kinds else []
+        self.last_meta = {"sender_source": sources, "skipped": skipped, "older_hidden": "gap" in kinds,
+                          "split": "gap" in inner[:len(inner) - inner[::-1].index("message")] if inner else False}
         if not text:
             raise KakaoError("empty_transcript", "the chat window shows no messages")
         return text

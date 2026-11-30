@@ -91,7 +91,10 @@ agent-kakao skills get kakao       # this guide; `skills list` for the others
 
 - `rows`: messages in the reply. `oldest` and `newest`: their `date` and `time`. `date` is null when the copy had no date line.
 - `truncated_before`: set when a limit (`-n`, `keep_messages`, the 100/2000 cap of `missed`, search's limit) dropped older messages. It holds the oldest message still in the reply.
-- `complete`: true only when the reply provably holds everything in its scope. For `read` and `history` that is the room's whole history: macOS shows no `지난 대화 보기` row, nothing was skipped or cut, and `history` stopped at `end_of_list`. For `recent` it is the whole time range, because the window reaches back past `--minutes`. For `missed` it is everything since the anchor, which is still in the window just read. On Windows, `read` and `history` are never complete, because the copy cannot show whether older history exists. `search` and `full` are never complete.
+- `complete`: true only when the reply provably holds everything in its scope:
+  - `recent`: the whole time range. The loaded window reaches back past `--minutes` with no break.
+  - `missed`: everything since the anchor (your last message or the last catch-up). The anchor and everything after it are in the window just read.
+  - `read`, `history`, `search` and `full`: never. Neither platform can prove that the room's first message is loaded. On macOS, `stop_reason: end_of_list` with `older_hidden: false` means no `지난 대화 보기` row is left. That is the best sign available, but it is still not proof.
 - `stop_reason`: `limit`, `end_of_list`, `loaded_window` (the window's loaded part ended; older history may exist), `no_new_rows`, `server_refused` (KakaoTalk keeps nothing older), `timeout`, `blocked`, `since_reached`, `anchor_reached`, `end_of_log`, `last_message` or `unknown`.
 
 Unless `complete` is true, never say "nothing else was said", "that's everything" or "they never mentioned X". Say what range you read (`oldest` to `newest`) and that older messages may exist. Offer `history` or a larger `-n`.
