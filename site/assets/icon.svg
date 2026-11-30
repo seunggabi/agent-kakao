@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="agent-kakao">
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#13161a" stroke="#3a4148" stroke-width="2"/>
+  <path d="M16 20l12 12-12 12" fill="none" stroke="#ffd43b" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M40 18v28" stroke="#5fd3a1" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M48 18v28" stroke="#5fd3a1" stroke-width="5.5" stroke-linecap="round" opacity=".45"/>
+</svg>

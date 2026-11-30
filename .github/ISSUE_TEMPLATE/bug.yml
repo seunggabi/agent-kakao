@@ -1,0 +1,63 @@
+name: Bug report / 버그 신고
+description: Something does not work as documented. 문서와 다르게 동작할 때.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste real chats, room titles, names or phone numbers. Replace them with made-up ones.
+        실제 대화, 방 이름, 이름, 전화번호는 넣지 마세요. 지어낸 값으로 바꿔 주세요.
+        Security problems: see SECURITY.md, not this form. 보안 문제는 SECURITY.md를 따라 주세요.
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: agent-kakao version / 버전
+      description: "`agent-kakao --version`"
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`agent-kakao doctor` output / 출력"
+      description: Paste the whole JSON. It leaves out room titles and paths. 전체 JSON을 붙여 주세요. 방 이름과 경로는 빠져 있습니다.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and result / 실행한 명령과 결과
+      description: The command you ran and the envelope it printed, with titles and text replaced. 실행한 명령과 출력된 JSON. 방 이름과 내용은 바꿔 주세요.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected / 기대한 동작
+    validations:
+      required: true
+  - type: dropdown
+    id: via
+    attributes:
+      label: Run from / 실행 방법
+      options:
+        - CLI
+        - MCP (Claude Code, Codex, Cursor, ...)
+        - both / 둘 다
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else / 그 밖에
+      description: Display scale, theme, KakaoTalk language, whether the PC was locked, screenshots with chats blurred. 배율, 테마, 카톡 언어, 잠금 여부, 대화를 가린 스크린샷 등.
