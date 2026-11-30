@@ -565,6 +565,8 @@ def test_review_58_an_exact_fingerprint_on_an_inexact_row_needs_the_same_copy_co
         win.lines.append("[나] [10:00] 확인")
         win.froms.append("previous")
         assert code(lambda: c.b.unsend("a")) == "not_agent_message" and len(win.lines) == 3
+        win.froms.pop()  # the time sources no longer line up with the read: none is trusted (None)
+        assert code(lambda: c.b.unsend("a")) == "not_agent_message" and len(win.lines) == 3, "fails closed too"
 
 
 # --- unread, selftest ---

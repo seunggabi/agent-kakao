@@ -143,9 +143,13 @@ def test_new_since_a_loose_match_never_swallows_a_new_repeat():
     cur = [x, M("M2", time="09:59"), M("A", time="10:00"), M("A", time="10:30")]
     fresh = new_since([x, m, a], cur, ["own", "own", "previous"], ["own", "own", "own", "own"])
     assert M("A", time="10:30") in fresh, fresh
-    assert new_since([a], cur[2:], ["previous"], ["own", "own"]) == [cur[-1]], "keep_messages=1"
+    assert new_since([a], cur[2:], ["previous"], ["own", "own"]) == cur[2:], "keep_messages=1: no loose run of one"
     assert not clock_fits("09:59", "previous", "10:30", "own", 15)
     assert clock_fits("09:59", "previous", "10:12", "own", 15)
+    # Unsent (a placeholder takes its place) and the same text sent again within 15 minutes: the resend is new.
+    gone = M("삭제된 메시지입니다.", time="10:00")
+    saved, cur = [x, M("A", time="10:00")], [x, gone, M("A", time="10:05")]
+    assert new_since(saved, cur, ["own", "previous"], ["own", "own", "own"]) == [gone, cur[-1]]
     two = [M("A", time="10:00"), M("A", time="10:01")]
     assert new_since([a], two, ["previous"], ["own", "own"]) == two, "two loose places: keep both rather than drop one"
 

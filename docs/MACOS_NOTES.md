@@ -188,7 +188,10 @@ Everything below works while KakaoTalk is in the background or on another Space,
   restore now waits for the click to land. A person's pointer can still hover a row, so `sync` matches a message
   to its logged copy when only an inexact time differs, and the exact reading wins in both (the log is corrected,
   or the read takes the logged time). Where each logged time came from is kept beside the log
-  (`<room>.time_from.json`, newest 50 lines).
+  (`<room>.time_from.json`, newest 50 lines). A loose match needs a run of two or more that fits in one place
+  only, and times at most 15 minutes apart (live, a hovered photo read 13 minutes early). Known edge: a message
+  deleted for me only (it leaves no placeholder) followed by the same text sent again within 15 minutes can be read
+  as the same message, so the resend is not logged as new.
 
 ### Long messages
 

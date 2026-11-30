@@ -654,7 +654,10 @@ class Bridge:
         copies_same = (room_state.get("last_sent_copies") is not None
                        and self._copies(message) == room_state["last_sent_copies"])
         if self._fingerprint(message) == mark:
-            return message_from not in ("next", "previous") or copies_same
+            if message_from in ("next", "previous"):
+                return copies_same
+            # None: this read's time sources did not line up (or the backend gives none); fail closed when we can tell
+            return copies_same if message_from is None and room_state.get("last_sent_copies") is not None else True
         mark_from = room_state.get("last_sent_from")
         gap = minutes_apart(message["time"], mark[1])
         return ([message["date"], message["text"]] == [mark[0], mark[2]]

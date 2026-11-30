@@ -156,8 +156,8 @@ def new_since_at(saved, current, saved_from=None, current_from=None):
     """(fresh, aligned): new_since's result, and whether the messages before fresh in current end with the saved
     tail (False when nothing matched or the anchor is an older run, after the tail was edited or deleted).
     An exact match is always tried first at each length, so a real repeat stays new. A loose match (an inexact time)
-    counts only where it is the one place the tail fits loosely; two places mean a repeat may be new, and then the
-    unique-run fallback decides."""
+    needs a run of two or more and counts only where it is the one place the tail fits loosely; two places mean a
+    repeat may be new, and then the unique-run fallback decides."""
     loose = None
     if saved_from is not None or current_from is not None:
         def at(src, i):
@@ -172,7 +172,7 @@ def new_since_at(saved, current, saved_from=None, current_from=None):
         for i in range(len(current) - size, -1, -1):
             if current[i:i + size] == tail:
                 return current[i + size:], True
-        if loose:
+        if loose and size >= 2:  # a loose match always has a neighbour that matches with it
             base = len(saved) - size
             spots = [i for i in range(len(current) - size, -1, -1)
                      if all(loose(base + k, i + k) for k in range(size))]
