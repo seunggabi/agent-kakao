@@ -1,0 +1,113 @@
+# Live tests on a real Mac
+
+`tests/live/live_check.py` is a manual regression suite that runs the installed `agent-kakao` against the real
+KakaoTalk for macOS. It is not part of CI and never will be: it sends real messages. A person runs it on their own Mac
+after a KakaoTalk or macOS update, or before a release.
+
+## What it does
+
+- It sends only to **your own chat** (나와의 채팅). It can also use the 1:1 room of one **tester**: a real person who has
+  agreed to help with the steps that need someone else (see [With a tester](#with-a-tester)).
+- It uses a scratch `AGENT_KAKAO_HOME`: a new temp folder, or `--home` (an empty folder, or one this suite made before).
+  Your real `~/.agent-kakao` is never read or written. The scratch home ends up holding chat logs and screenshots of
+  the rooms it touched. The path is printed at the start; delete the folder yourself when you are done.
+- It runs the CLI (`--cli PATH`, default `agent-kakao` on PATH) and its MCP server over stdio. It parses the JSON
+  envelopes and runs commands strictly one after another.
+- Before the first step, and after every step, it checks the composer with `send --dry-run`. If a draft is waiting or
+  an edit is in progress, the run stops and goes straight to cleanup.
+- Each step is timed and reported as pass, fail or skip, with a reason.
+- At the end it prints a coverage matrix. Every command and option of the CLI is listed, mapped either to the step that
+  runs it or to the reason it is skipped. `--self-check` fails when a new command or option has neither.
+- Cleanup always runs, even after a failure or Ctrl+C. It:
+  - stops the watch and autoreply processes;
+  - cancels queued items;
+  - turns safe mode off;
+  - unsends the suite's last own message in each room;
+  - restores mute;
+  - removes the tester from the scratch allowlist;
+  - checks that the composer is empty.
+
+  Whatever it could not undo is printed as `LEFT:`.
+
+Things it leaves behind on purpose:
+
+- **Files and photos in your own chat.** The `send_files` step sends a PNG, a JPEG, a PDF and a .txt, and
+  agent-kakao only unsends text. The step runs last among the self-chat steps.
+- **The tester's room keeps up to five instruction messages,** each starting with `[agent-kakao test] `, plus one
+  automatic reply. The edit/unsend test message is deleted for everyone.
+
+## Run it
+
+Install the code you want to test. A Homebrew release may lag behind main, and the suite refuses a CLI that lacks the
+current options:
+
+```bash
+python3 -m venv ~/.venvs/agent-kakao-main
+~/.venvs/agent-kakao-main/bin/pip install -e .
+```
+
+Then, with KakaoTalk running and logged in, the composer of your own chat empty, and the Accessibility permission
+granted:
+
+```bash
+AGENT_KAKAO_LIVE=1 python3 tests/live/live_check.py \
+  --cli ~/.venvs/agent-kakao-main/bin/agent-kakao \
+  --self-title "<exact title of your own chat window>" \
+  --json live-report.json
+```
+
+Without `--self-title` the suite looks for the one `나와의 채팅` row in the 전체 folder and stops if there is not
+exactly one.
+
+| Option | Meaning |
+|---|---|
+| `--no-send` | Read-side steps only. The runner itself refuses every command that sends or changes a chat. |
+| `--only a,b` / `--skip a,b` | Pick steps by name (`--list` prints them). |
+| `--home DIR` | Scratch home to use instead of a new temp folder. |
+| `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps. Default: `~/Documents/카카오톡 받은 파일` if it exists; otherwise those steps skip. |
+| `--json FILE` | Machine-readable report: steps, timings, reasons, leftovers and coverage. It holds no room titles and no message text except the suite's own test strings. |
+| `--tester TITLE` | Exact title of the tester's 1:1 room (or env `AGENT_KAKAO_TESTER`). |
+| `--tester-timeout S` | How long each tester step waits for the tester (default 120). A timeout is a skip, never a failure. |
+| `--yes` | Confirm the tester messages without the interactive prompt. |
+| `--self-check` | Static checks only: the step list, the argument parsing, the coverage plan, the runner's refusals and the generated test files. Starts no CLI and touches nothing. |
+
+Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message left in a chat, 2 without
+`AGENT_KAKAO_LIVE=1`.
+
+## Expected results worth knowing
+
+- **Watch in your own chat reports no events.** `watch` reports messages from others only: on macOS your own messages
+  always read as `(나)` and are skipped. In your own chat the suite therefore asserts three things:
+  - zero events;
+  - a cursor that moved past the new message;
+  - a clean SIGINT stop, and no replay when the watch is rerun.
+
+  The "one message gives exactly one event" check, and the live HMAC check of a webhook delivery (`sha256=` over
+  `"<timestamp>.<body>"`), run in the tester room.
+- **Pin cannot be undone on macOS.** The suite presses pin only when your own chat is already pinned, and expects
+  `not_supported`. Mute is toggled twice and must come back to where it was.
+- **Skipped on purpose:**
+  - `leave` and `leave-channels`: destructive;
+  - `channels`: marks channel rooms read;
+  - `room hide`: GUI approval, not reversible;
+  - `autoreply --all` and `--mention`;
+  - the lock-screen queue path.
+
+  `self-update` runs only on a Homebrew install, where it must refuse with `managed_by_homebrew`.
+
+## With a tester
+
+Some features need a second person: `ask`, `wait`, a watch event from someone else, `autoreply`, `missed` and `unread`
+for a real incoming message, a photo and a file received from them. Without `--tester`, every one of those steps is
+skipped with `no tester`.
+
+The tester must be a real person who **has agreed** to take part, in a plain 1:1 room: not a group, not your own chat,
+not an open chat. Before any message goes out, the suite checks that the room is exactly one such row in 전체.
+
+1. Ask the tester to send you one message before the run while the room is closed, so `unread` has something to find.
+2. Run with `--tester "<their room title>"`. The suite prints every message it will send and waits for `y` (or
+   `--yes`). Without a terminal and without `--yes`, the tester steps are skipped.
+3. Each message starts with `[agent-kakao test] ` and says what to send back, for example `Please reply: ok 123456`.
+   At most six go out per run, and the tester room is capped in the scratch config too (`max_sends`,
+   `autoreply_max_per_hour: 1`).
+4. If the tester does not answer within `--tester-timeout`, the step is skipped with `tester did not reply`.
