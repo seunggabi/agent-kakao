@@ -1,5 +1,12 @@
 # agent-kakao
 
+[![tests](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml/badge.svg)](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml)
+[![release](https://img.shields.io/github/v/release/seunggabi/agent-kakao)](https://github.com/seunggabi/agent-kakao/releases)
+[![license: MIT](https://img.shields.io/github/license/seunggabi/agent-kakao)](LICENSE)
+[![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
+
+**홈페이지: https://seunggabi.github.io/agent-kakao/** (설치, 안전장치, MCP 설정, 비슷한 도구 비교)
+
 AI 에이전트가 윈도우 PC나 맥(macOS)의 카카오톡으로 허용한 방을 읽고, 보내고, 정리하게 하는 CLI·MCP 서버입니다. Claude Code, Codex, Cursor 같은 에이전트나 셸에서 씁니다. 이 문서는 1.1.0 기준입니다.
 
 > **비공식 도구입니다.** 카카오가 만들거나 보증한 도구가 아닙니다. 카카오톡 자동화는 약관 위반으로 보여 계정이 제한될 수 있습니다. 본인 계정에서, 사람 속도로, 본인 책임하에 씁니다. 먼저 [책임 있는 사용](#책임-있는-사용)을 읽어 주세요.
@@ -875,6 +882,30 @@ agent-kakao는 PC 앞의 사람이 할 수 있는 일만 합니다. 공식 앱�
 ### 연락처
 
 카카오에서 바꾸기를 원하는 것이 있으면(프로젝트 이름 포함) https://github.com/seunggabi/agent-kakao/issues 에 이슈를 열거나 GitHub 프로필로 관리자에게 연락해 주세요. 빠르게 답하겠습니다.
+
+## 자주 묻는 질문
+
+**카카오톡 약관 위반 아닌가요?** 위험이 있습니다. 약관과 운영정책에는 자동화된 이용을 막는 넓은 조항이 있고, 카카오는 계정을 제한할 수 있습니다. agent-kakao는 사람이 PC 앞에서 할 수 있는 일만 사람 속도로 합니다. 본인 계정에서, 직접 보낼 만한 메시지에만 쓰세요. 자세한 내용은 [책임 있는 사용](#책임-있는-사용)에 있습니다.
+
+**왜 DB를 복호화하지 않나요?** 더 빠르긴 하지만, 이 프로젝트는 DB 복호화·메모리에서 키 읽기·LOCO 프로토콜·코드 주입을 계정 제재와 법적 문제로 이어질 위험이 가장 큰 방법으로 보고 쓰지 않습니다. 대신 `history`로 기록을 로컬 로그에 모으고 `search`, `stats`, `export`가 그 로그를 씁니다.
+
+**윈도우와 macOS에서 무엇이 필요한가요?** 로그인한 카카오톡과 Python 3.11 이상입니다. 윈도우는 10·11의 PC 카카오톡(기본 밝은 테마, 100% 배율), macOS는 Mac App Store 카카오톡과 명령을 실행하는 앱의 손쉬운 사용 권한이 필요합니다. 두 OS 모두 한국어 UI 기준입니다.
+
+**에이전트가 아무 데나 보내면요?** 추가하지 않은 방은 읽을 수도 보낼 수도 없고, 전송은 전체 스위치와 방 스위치를 모두 켜야 열립니다. MCP로는 허용 목록을 넓힐 수 없습니다. 방에 `approve`를 켜면 보낼 때마다 PC에 예·아니요 창이 뜹니다.
+
+**문제가 생기면?** `agent-kakao doctor` 결과를 붙여 [이슈](https://github.com/seunggabi/agent-kakao/issues/new/choose)를 열어 주세요. 보안 문제는 [SECURITY.md](SECURITY.md)를 따라 주세요. 기여 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)에 있습니다.
+
+## 비슷한 도구와 비교
+
+카카오톡을 에이전트와 잇는 오픈소스가 여럿 있고, 각자 다른 선택을 했습니다. 짧게 정리하면 다음과 같습니다. 전체 표는 [홈페이지의 비교](https://seunggabi.github.io/agent-kakao/#compare)에 있습니다.
+
+| | agent-kakao | [kakaotalk-ax](https://github.com/HyunSeob/kakaotalk-ax) | [kmsg](https://github.com/channprj/kmsg) | [kakaocli](https://github.com/silver-flight-group/kakaocli) |
+|---|---|---|---|---|
+| 읽는 방법 | 앱 UI | 앱 UI (AX, Win32·OCR) | 앱 UI (AX) | 로컬 DB 복호화 |
+| OS | Windows, macOS | macOS, Windows | macOS | macOS |
+| 배포 | Python 표준 라이브러리 | Rust 단일 바이너리 | Swift, Homebrew | Swift, Homebrew |
+
+2026년 11월 30일 각 README 기준입니다. 틀린 내용은 이슈로 알려 주세요.
 
 ## 개발
 
