@@ -205,8 +205,8 @@ def test_init_stops_unless_the_risk_is_accepted():
 
 def test_init_writes_own_chat_and_switches():
     with room({}, send_enabled=False) as c:
-        answers = iter(["y", "내 채팅", "y", ""])
-        with stubbed(builtins, "input", lambda prompt="": next(answers)):
+        answers = iter(["y", "내 채팅", "y"])  # then Enter (the default) for every later question
+        with stubbed(builtins, "input", lambda prompt="": next(answers, "")):
             rc, env, _ = main(c, "init")
         cfg = json.loads(c.b.config_path.read_text("utf-8"))
         assert rc == 0 and cfg["rooms"]["me"] == {"title": "내 채팅", "send": True}
