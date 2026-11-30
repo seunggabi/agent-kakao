@@ -158,13 +158,32 @@ jobs:
         working-directory: dist
         run: |
           sha256sum -c agent-kakao.exe.sha256
+          sha256=$(cut -d' ' -f1 agent-kakao.exe.sha256)
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             flags=(--verify-tag --generate-notes --title "$TAG")
-            [ "$STABLE" = true ] || flags+=(--prerelease)
+            [ "$STABLE" = true ] || flags+=(--prerelease --latest=false)
             gh release create "$TAG" "${flags[@]}" || gh release view "$TAG" > /dev/null  # or someone created it meanwhile
           fi
-          gh release upload "$TAG" agent-kakao.exe agent-kakao.exe.sha256 --clobber
-          echo "sha256=$(cut -d' ' -f1 agent-kakao.exe.sha256)" >> "$GITHUB_OUTPUT"
+          if [ "$STABLE" != true ]; then
+            # Also a release made by hand: releases/latest (Scoop's checkver, install.ps1) must never be a pre-release.
+            gh release edit "$TAG" --prerelease --latest=false
+          fi
+          # The build is not reproducible, so a re-run never replaces a published exe: users, Scoop and winget
+          # already hold its hash. To publish a new build on purpose, delete both assets from the release first.
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -qx agent-kakao.exe <<< "$assets"; then
+            gh release download "$TAG" --pattern agent-kakao.exe --dir published
+            published=$(sha256sum published/agent-kakao.exe | cut -d' ' -f1)
+            if [ "$published" != "$sha256" ]; then
+              echo "::error::$TAG already has an agent-kakao.exe ($published) that differs from this build ($sha256); not replacing it"
+              exit 1
+            fi
+            echo "::notice::$TAG already has this exact agent-kakao.exe"
+          else
+            gh release upload "$TAG" agent-kakao.exe
+          fi
+          grep -qx agent-kakao.exe.sha256 <<< "$assets" || gh release upload "$TAG" agent-kakao.exe.sha256
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
           echo "Uploaded agent-kakao.exe ($(stat -c %s agent-kakao.exe) bytes): $(cat agent-kakao.exe.sha256)" >> "$GITHUB_STEP_SUMMARY"
 
   # Writes bucket/agent-kakao.json in seunggabi/scoop-bucket from packaging/scoop/agent-kakao.json with the new

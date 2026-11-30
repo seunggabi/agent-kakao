@@ -66,17 +66,19 @@ Only a plain `vX.Y.Z` tag counts as stable. Any other tag the version check acce
 
 The workflow then writes `agent-kakao.exe.sha256` (sha256sum format). The run summary shows the size and the output.
 
-On a tag, the `github-release` job attaches `agent-kakao.exe` and `agent-kakao.exe.sha256` to the tag's release. It is the only job with `contents: write`. If there is no release for the tag yet, it creates one with generated notes (a pre-release for a pre-release tag). Uploading again replaces the files (`--clobber`). Nothing needs to be set up for this.
+On a tag, the `github-release` job attaches `agent-kakao.exe` and `agent-kakao.exe.sha256` to the tag's release. It is the only job with `contents: write`. If there is no release for the tag yet, it creates one with generated notes. For a pre-release tag it marks the release (even one made by hand) as a pre-release and not latest, so `releases/latest`, which Scoop's checkver and install.ps1 read, never points at it. The build is not reproducible, so the job never replaces a published exe: when the release already has `agent-kakao.exe`, a re-run checks that its hash equals the new build's and fails otherwise. To publish a new build on purpose, delete both assets from the release and re-run. Nothing needs to be set up for this.
 
 To build it by hand on Windows:
 
 ```powershell
-python -m pip install pyinstaller==6.22.3
+python -m pip install --require-hashes --only-binary ":all:" -r packaging/requirements-exe.txt
 python -m PyInstaller --onefile --console --noupx --clean --noconfirm --name agent-kakao --paths . --collect-submodules agent_kakao --collect-data agent_kakao.skills packaging/agent_kakao_exe.py
 python packaging/check_exe.py dist/agent-kakao.exe
 ```
 
-The exe is not code-signed. SmartScreen may warn on first run ("More info", "Run anyway"), and some antivirus products flag PyInstaller one-file executables. Users can compare the file against the published SHA-256 before running it. `self-update` in the exe returns `managed_by_binary`; users update with Scoop or by downloading the new exe.
+The exe is not code-signed. SmartScreen may warn on first run ("More info", "Run anyway"), and some antivirus products flag PyInstaller one-file executables. Users can compare the file against the published SHA-256 before running it. `self-update` in the exe returns `managed_by_binary`; users update with Scoop, by running install.ps1 again, or by downloading the new exe.
+
+The build tools (PyInstaller and its dependencies) are pinned with hashes in `packaging/requirements-exe.txt`, generated from `packaging/requirements-exe.in` with the `uv pip compile` command written at its top. Regenerate it to update PyInstaller.
 
 ## Scoop bucket
 

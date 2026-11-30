@@ -1,0 +1,4 @@
+# The tools that build agent-kakao.exe (not runtime dependencies; the package itself is stdlib-only).
+# Regenerate packaging/requirements-exe.txt with:
+#   uv pip compile packaging/requirements-exe.in --generate-hashes --python-platform windows --python-version 3.14 --no-annotate -o packaging/requirements-exe.txt
+pyinstaller==6.22.3
