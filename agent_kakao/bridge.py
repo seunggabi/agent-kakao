@@ -164,7 +164,7 @@ class Bridge:
 
     def config(self):
         if not self.config_path.exists():
-            return {"send_enabled": False, "rooms": {}}
+            return {"rooms": {}}
         return json.loads(self.config_path.read_text("utf-8"))
 
     def _safe(self, action):
@@ -423,8 +423,8 @@ class Bridge:
         cfg, room = self.config(), self.room(alias)
         asked = text.strip()
         text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-        if not cfg.get("send_enabled") or not self.var(room, "send"):
-            raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
+        if not cfg.get("send_enabled", True) or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "send_enabled is false in config.json, or the room has send: false")
         if not text:
             raise KakaoError("empty_text")
         if queue and not dry_run and self.var(room, "queue_when_locked") and self.win.locked():
@@ -515,7 +515,7 @@ class Bridge:
 
     def _last_own(self, alias, room):
         """The last message in the room, which must be ours, plus the send gates editing and deleting share."""
-        if not self.config().get("send_enabled") or not self.var(room, "send"):
+        if not self.config().get("send_enabled", True) or not self.var(room, "send"):
             raise KakaoError("send_disabled", "editing and deleting need the same switches as sending")
         self.sync(alias)
         me = self._me(alias)
@@ -978,16 +978,17 @@ class Bridge:
 
     def ocr(self, path):
         """Text recognized in an image agent-kakao saved (screens, photos) or, with files: true, one KakaoTalk saved
-        to its download folder. Other paths are refused, so an agent cannot read arbitrary files through it."""
+        to its download folder (unless files is false). Other paths are refused, so an agent cannot read arbitrary
+        files through it."""
         ocr_mod.available()
         path = pathlib.Path(path).expanduser().resolve()
         cfg = self.config()
         allowed = [self.data.resolve()]
-        if cfg.get("files"):
+        if cfg.get("files", True):
             allowed.append(pathlib.Path(cfg.get("download_dir") or documents_dir() / "카카오톡 받은 파일").resolve())
         if not any(path.is_relative_to(folder) for folder in allowed):
             raise KakaoError("path_not_allowed", "only images in agent-kakao's data folder, or KakaoTalk's download "
-                             "folder with files: true")
+                             "folder unless files is false")
         if kind_of(path) != "image":
             raise KakaoError("not_an_image", path.name)
         return {"path": str(path), **ocr_mod.recognize(path), "text_exact": False}
@@ -999,8 +1000,8 @@ class Bridge:
         if not path.is_file():
             raise KakaoError("file_not_found", str(path))
         cfg, room = self.config(), self.room(alias)
-        if not cfg.get("send_enabled") or not self.var(room, "send"):
-            raise KakaoError("send_disabled", "turn on send_enabled in config.json and send on the room")
+        if not cfg.get("send_enabled", True) or not self.var(room, "send"):
+            raise KakaoError("send_disabled", "send_enabled is false in config.json, or the room has send: false")
         key = f"file:{path}"
         state, now = self._gates(alias, room, key)
         if self.var(room, "approve") and not self.approve(room["title"], f"[file] {path.name}"):
@@ -1066,7 +1067,7 @@ class Bridge:
         if due < datetime.datetime.now() - datetime.timedelta(minutes=1):
             raise KakaoError("invalid_args", "that time has passed")
         room = self.room(alias)
-        if not self.config().get("send_enabled") or not self.var(room, "send"):
+        if not self.config().get("send_enabled", True) or not self.var(room, "send"):
             raise KakaoError("send_disabled", "this room cannot be sent to")
         if not text.strip():
             raise KakaoError("empty_text")
@@ -1246,7 +1247,7 @@ class Bridge:
         if action not in ("read", "mute", "pin", "hide"):
             raise KakaoError("invalid_args", "action is read, mute, pin or hide")
         room = self.room(alias)
-        if not self.config().get("send_enabled") or not self.var(room, "send"):
+        if not self.config().get("send_enabled", True) or not self.var(room, "send"):
             raise KakaoError("send_disabled", "changing a room needs the same switches as sending to it")
         confirm = None
         if action == "hide":
@@ -1314,7 +1315,7 @@ class Bridge:
         """Leave a channel (business) room by its exact title. Asks a person first unless yes (CLI only)."""
         self._safe("leave")
         self._experimental("leave --channel")
-        if not self.config().get("send_enabled"):
+        if not self.config().get("send_enabled", True):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
 
         self._arm_backup(full_backup)
@@ -1345,7 +1346,7 @@ class Bridge:
         self._safe("leave-channels")
         self._experimental("leave-channels")
         cfg = self.config()
-        if not cfg.get("send_enabled"):
+        if not cfg.get("send_enabled", True):
             raise KakaoError("send_disabled", "leaving needs send_enabled, like sending")
         cap = cfg.get("leave_channels_max")
         if cap is not None and (type(cap) is not int or cap < 0):
@@ -1368,7 +1369,7 @@ class Bridge:
         """Click leave for a room. Always asks a person first; KakaoTalk then asks them to confirm."""
         self._safe("leave")
         room = self.room(alias)
-        if not self.config().get("send_enabled") or not self.var(room, "send"):
+        if not self.config().get("send_enabled", True) or not self.var(room, "send"):
             raise KakaoError("send_disabled", "leaving needs the room's send switch, like sending")
 
         self._arm_backup(full_backup)
@@ -1448,11 +1449,12 @@ class Bridge:
                 pass
 
     def files(self, limit=20, kind=None):
-        """List what KakaoTalk saved to its download folder, newest first. Off unless config sets files: true,
-        because the folder holds files from every room, not only allowlisted ones."""
+        """List what KakaoTalk saved to its download folder, newest first. On unless config sets files: false; the
+        folder holds files from every room, not only allowlisted ones."""
         cfg = self.config()
-        if not cfg.get("files"):
-            raise KakaoError("files_disabled", "set \"files\": true in config.json to list the KakaoTalk download folder")
+        if not cfg.get("files", True):
+            raise KakaoError("files_disabled", "\"files\" is false in config.json; set it to true (or remove it) to list "
+                             "the KakaoTalk download folder")
         folder = pathlib.Path(cfg.get("download_dir") or documents_dir() / "카카오톡 받은 파일")
         if not folder.is_dir():
             raise KakaoError("download_dir_missing", f"{folder} does not exist; set download_dir in config.json")
@@ -1463,7 +1465,7 @@ class Bridge:
              "saved": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(f.stat().st_mtime))}
             for f in found[:limit]]}
 
-    def add_room(self, alias, title, send=False):
+    def add_room(self, alias, title, send=True):
         cfg = self.config()
         room = {"title": title, "send": send}
         cfg.setdefault("rooms", {})[alias] = room
@@ -1474,7 +1476,7 @@ class Bridge:
         cfg = self.config()
         cfg["read_any"], cfg["send_any"] = bool(read or send), bool(send)
         self.write_config(cfg)
-        return {"read_any": cfg["read_any"], "send_any": cfg["send_any"], "send_enabled": bool(cfg.get("send_enabled"))}
+        return {"read_any": cfg["read_any"], "send_any": cfg["send_any"], "send_enabled": bool(cfg.get("send_enabled", True))}
 
     def safe_mode(self, action="status", cli=False):
         """on, strict, off or status. Lowering the level is for a person at the CLI: an agent may raise it

@@ -48,6 +48,7 @@ jobs:
       - run: python -m coverage run -p --source=agent_kakao tests/followups_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/untrusted_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/strict_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/defaults_check.py
       - name: coverage report
         if: ${{ !cancelled() }}
         shell: bash

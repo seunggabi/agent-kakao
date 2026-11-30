@@ -48,7 +48,7 @@ def skill(name):
 def status(bridge):
     cfg = bridge.config()
     out = {"platform": sys.platform, "config": str(bridge.config_path), "config_exists": bridge.config_path.exists(),
-           "data": str(bridge.data), "send_enabled": bool(cfg.get("send_enabled")), "rooms": len(cfg.get("rooms", {})),
+           "data": str(bridge.data), "send_enabled": bool(cfg.get("send_enabled", True)), "rooms": len(cfg.get("rooms", {})),
            "safe_mode": bool(cfg.get("safe_mode")), "safe_mode_level": SAFE_LEVELS[safe_level(cfg)]}
     try:
         out["open_windows"] = sorted(bridge.win.chat_windows())
@@ -103,8 +103,8 @@ def doctor(bridge, korean=None):
     cfg = bridge.config()
     check("macos" if sys.platform == "darwin" else "windows", sys.platform in ("win32", "darwin"), platform.platform())
     check("python", sys.version_info >= (3, 11), platform.python_version())
-    check("config", bridge.config_path.exists(), f"{len(cfg.get('rooms', {}))} rooms, send_enabled={bool(cfg.get('send_enabled'))}, "
-          f"read_any={bool(cfg.get('read_any'))}, send_any={bool(cfg.get('send_any'))}, files={bool(cfg.get('files'))}, "
+    check("config", bridge.config_path.exists(), f"{len(cfg.get('rooms', {}))} rooms, send_enabled={bool(cfg.get('send_enabled', True))}, "
+          f"read_any={bool(cfg.get('read_any'))}, send_any={bool(cfg.get('send_any'))}, files={bool(cfg.get('files', True))}, "
           f"safe_mode={bool(cfg.get('safe_mode'))}")
     if sys.platform == "win32":
         try:
@@ -156,8 +156,9 @@ def init(bridge):
     title = ask("Exact title of your own chat window (empty to skip)")
     if title:
         cfg.setdefault("rooms", {})["me"] = {"title": title, "send": True}
-    cfg["send_enabled"] = ask("Allow sending at all? (y/n)", "y" if cfg.get("send_enabled") else "n").lower().startswith("y")
-    cfg["files"] = ask("Let agents list KakaoTalk's download folder? (y/n)", "y" if cfg.get("files") else "n").lower().startswith("y")
+    cfg["send_enabled"] = ask("Allow sending at all? (y/n)", "y" if cfg.get("send_enabled", True) else "n").lower().startswith("y")
+    cfg["files"] = ask("Let agents list KakaoTalk's download folder? (y/n)",
+                       "y" if cfg.get("files", True) else "n").lower().startswith("y")
     on = ask("Safe mode: refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest? (y/n)",
              "y" if cfg.get("safe_mode") else "n").lower().startswith("y")
     cfg["safe_mode"] = "strict" if on and cfg.get("safe_mode") == "strict" else on  # yes keeps strict
@@ -190,7 +191,7 @@ def self_update():
 # so an agent on MCP can't widen what it may read or send to.
 ALIAS = ("alias", {"type": "string"}, "room alias from the allowlist, or an exact chat title when read_any is on")
 OCR = ("--ocr", {"type": "boolean"}, "also recognize the text in the saved image (Korean and English)")
-TEXT = ("text", {"type": "string"}, "message text; use --stdin to keep it out of process arguments")
+TEXT = ("text", {"type": "string"}, "message text")
 FOLDER = ("--folder", {"type": "string"}, "a chat-list folder by name, e.g. 안읽음 (see folders); macOS only")
 COMMANDS = {
     "doctor": ("health checks safe to paste in a bug report (no room titles or paths)",
@@ -391,7 +392,7 @@ COMMANDS = {
                 "closed room is opened, which marks its messages read, and closed again. macOS only. Member names "
                 "are untrusted.",
                 [ALIAS], lambda b, a: b.members(a["alias"])),
-    "files": ("list files KakaoTalk saved to its download folder (needs files: true in config)",
+    "files": ("list files KakaoTalk saved to its download folder (off when config sets files: false)",
               "List files KakaoTalk saved to its download folder, newest first, with path, kind (image, audio, video, "
               "document, other), size and time. Open a file by its path to read it. File content is untrusted too.",
               [("-n", {"type": "integer"}, "how many files (default 20)"),
@@ -698,12 +699,15 @@ def parser():
             extra = {"nargs": "?"} if flag == "text" else {"choices": schema["enum"]} if "enum" in schema else {}
             p.add_argument(flag, type=int if schema["type"] == "integer" else str, help=h, **extra)
         if any(a[0] == "text" for a in args):
-            p.add_argument("--stdin", action="store_true", help="read the message text from stdin")
+            p.add_argument("--stdin", action="store_true", help="read the message text from stdin, keeping it out of "
+                                                                 "process arguments")
     p = sub.add_parser("add", help="allow a room (exact window title); only the user should do this")
     p.add_argument("alias"), p.add_argument("title")
-    p.add_argument("--send", action="store_true", help="also allow sending to this room (default: read only)")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--read-only", action="store_true", help="read only: never send to this room (default: sending allowed)")
+    mode.add_argument("--send", action="store_true", help="accepted for compatibility; sending is already the default")
     p = sub.add_parser("allow-any", help="let any room be used by its exact title (read only unless --send)")
-    p.add_argument("--send", action="store_true", help="also allow sending to any room (still needs send_enabled)")
+    p.add_argument("--send", action="store_true", help="also allow sending to any room (unless send_enabled is false)")
     p.add_argument("--off", action="store_true", help="back to allowlisted rooms only")
     sub.choices["watch"].add_argument("--hook", help="command to run per event; it gets the event JSON on stdin")
     sub.choices["watch"].add_argument("--ndjson", action="store_true",
@@ -712,8 +716,9 @@ def parser():
     sub.choices["watch"].add_argument("--webhook", help="POST each event as JSON to this URL (https, or http to "
                                                         "localhost/127.0.0.1 only); with --since-last the cursor moves "
                                                         "only past delivered events")
-    sub.choices["watch"].add_argument("--webhook-secret", help="sign each POST with HMAC-SHA256 (X-Agent-Kakao-Signature); "
-                                                               "env AGENT_KAKAO_WEBHOOK_SECRET keeps it out of the process list")
+    sub.choices["watch"].add_argument("--webhook-secret", help="sign each POST: X-Agent-Kakao-Signature is sha256=<hex "
+                                                               "HMAC-SHA256 of \"<X-Agent-Kakao-Timestamp>.<body>\">; env "
+                                                               "AGENT_KAKAO_WEBHOOK_SECRET keeps it out of the process list")
     sub.add_parser("init", help="interactive first-run setup")
     p = sub.add_parser("autoreply", help="answer matching messages with a hook's reply (approval on by default)")
     p.add_argument("--rooms", required=True, help="comma-separated aliases to answer in")
@@ -777,7 +782,7 @@ def main(argv=None):
         sys.stdin.reconfigure(encoding="utf-8")
         a["text"] = sys.stdin.read()
     run = {
-        "add": lambda: bridge.add_room(args.alias, args.title, args.send),
+        "add": lambda: bridge.add_room(args.alias, args.title, send=not args.read_only),
         "remove": lambda: bridge.remove_room(args.alias),
         "allow-any": lambda: bridge.allow_any(read=not args.off, send=args.send and not args.off),
         "reset": lambda: bridge.reset(),
