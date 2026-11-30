@@ -6,12 +6,12 @@
     "url": "https://github.com/seunggabi/agent-kakao",
     "source": "github"
   },
-  "version": "1.2.0",
+  "version": "1.2.1",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "agent-kakao",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "transport": {
         "type": "stdio"
       },
