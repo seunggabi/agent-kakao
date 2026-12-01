@@ -153,8 +153,8 @@ class Win32:
             locked = False
         if locked:
             return KakaoError("screen_locked", "the Windows session is locked (or the secure desktop is up), so "
-                              "KakaoTalk cannot come to the front: unlock it, then run it again; nothing was typed "
-                              "or clicked")
+                              f"KakaoTalk cannot come to the front: unlock it, then run it again; nothing was sent or "
+                              f"changed ({detail})")
         return KakaoError("focus_failed", detail)
 
     def chat_windows(self):
