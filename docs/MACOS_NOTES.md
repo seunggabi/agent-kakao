@@ -181,6 +181,18 @@ Everything below works while KakaoTalk is in the background or on another Space,
   is not the input: a text area whose centre lies inside the message list's viewport is never taken for it.
   Before this was handled, a window showing the preview was not recognised as a chat window at all, so the room
   could not be read or opened again (`room_not_found` after `채팅방 열기`).
+- **A hovered row hides its time** (26.10.0, #53). While the pointer is over a message, its time label is replaced
+  by quick-action buttons (reply, keep), and the row's AX tree has no time text at all. Such a row takes the time of
+  the message before it (`time_from: previous`) or after it (`next`). Seen live on the newest photo: `오전 7:29`
+  while hovered, `오전 7:30` once the pointer moved off. The tool's own photo click left the pointer there: the
+  pointer was warped back before the posted click was delivered, so the click moved it onto the photo again. The
+  restore now waits for the click to land. A person's pointer can still hover a row, so `sync` matches a message
+  to its logged copy when only an inexact time differs, and the exact reading wins in both (the log is corrected,
+  or the read takes the logged time). Where each logged time came from is kept beside the log
+  (`<room>.time_from.json`, newest 50 lines). A loose match needs a run of two or more that fits in one place
+  only, and times at most 15 minutes apart (live, a hovered photo read 13 minutes early). Known edge: a message
+  deleted for me only (it leaves no placeholder) followed by the same text sent again within 15 minutes can be read
+  as the same message, so the resend is not logged as new.
 
 ### Long messages
 

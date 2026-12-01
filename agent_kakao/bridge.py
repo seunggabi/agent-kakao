@@ -8,7 +8,8 @@ import stat
 import sys
 import time
 from .errors import KakaoError
-from .messages import URL_RE, new_since, overview, parse, same_text, search_messages, truncated, when
+from .messages import (URL_RE, clock_fits, minutes_apart, new_since, new_since_at, overview, parse, same_message,
+                       same_text, search_messages, truncated, when)
 from . import backends
 from .backends import approve_dialog
 from .backends import ocr as ocr_mod
@@ -53,6 +54,9 @@ def safe_level(cfg):
     value = cfg.get("safe_mode")
     return 2 if value == "strict" else int(bool(value))
 
+
+CLOCKS_TAIL = 50  # newest log lines whose time source is kept beside the log (#53)
+LOOSE_LAST_MIN = 2  # edit/unsend: how far a hovered row's inherited time may be from the sent message's (#53)
 UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
@@ -281,20 +285,83 @@ class Bridge:
         path = self._log(alias)
         return [json.loads(x) for x in path.read_text("utf-8").splitlines()] if path.exists() else []
 
+    def _clocks_path(self, alias):
+        log = self._log(alias)
+        return log.with_name(log.stem + ".time_from.json")
+
+    def _saved_from(self, alias, saved):
+        """Where each logged message's time came from (own, next, previous; None when not known), lined up with
+        saved, or None. Kept beside the log for its newest CLOCKS_TAIL lines, so the log holds only messages; a log
+        whose length or tail no longer matches (rewritten by history or an older version, edited by hand) has none."""
+        try:
+            got = json.loads(self._clocks_path(alias).read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+        if (not isinstance(got, dict) or got.get("count") != len(saved)
+                or got.get("tail_hash") != self._tail_hash(saved)):
+            return None
+        tail = got.get("tail")
+        if not isinstance(tail, list) or len(tail) > len(saved):
+            return None
+        return [None] * (len(saved) - len(tail)) + [t if t in ("own", "next", "previous") else None for t in tail]
+
+    @staticmethod
+    def _tail_hash(lines):
+        """A hash of the log's newest CLOCKS_TAIL lines, so a sidecar is used only with the log it was written for."""
+        tail = "".join(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n" for m in lines[-CLOCKS_TAIL:])
+        return hashlib.sha256(tail.encode("utf-8")).hexdigest()
+
+    def _write_log(self, alias, lines, froms, keep):
+        stored, froms = (lines[-keep:], froms[-keep:]) if keep else (lines, froms)
+        self.data.mkdir(parents=True, exist_ok=True)
+        self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in stored), "utf-8")
+        self._clocks_path(alias).write_text(json.dumps({"count": len(stored), "tail_hash": self._tail_hash(stored),
+                                                        "tail": froms[-CLOCKS_TAIL:]}), "utf-8")
+        return stored
+
     def sync(self, alias):
-        """Read the room and append unseen messages to its log. Return only the unseen ones."""
+        """Read the room and append unseen messages to its log. Return only the unseen ones.
+        A macOS row's time can be read wrong: a hovered row hides its time label and takes an earlier one (#53). So a
+        message matches its logged copy when only an inexact time differs, and an exact reading fixes the other one:
+        the log is corrected, or this read takes the logged time."""
         room = self.room(alias)  # the allowlist first, before the backend even starts
         current = parse(self.win.read_raw(self.hwnd(room)))
         self.current = current
         self.current_meta = self._meta(len(current))
+        clocks = self.current_meta["clocks"]
         saved = self.saved(alias)
-        fresh = new_since(saved, current)
-        if fresh:
-            keep = self.var(self.room(alias), "keep_messages")
-            lines = saved + fresh
-            self.data.mkdir(parents=True, exist_ok=True)
-            self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in (lines[-keep:] if keep else lines)), "utf-8")
+        saved_from = self._saved_from(alias, saved)
+        if clocks is None and saved_from is None:
+            fresh, changed = new_since(saved, current), False
+        else:
+            saved_from = saved_from or [None] * len(saved)
+            fresh, aligned = new_since_at(saved, current, saved_from, clocks)
+            # Only when the read ends with the log's tail do the two line up; after an edited tail they may not.
+            changed = aligned and self._settle_times(saved, saved_from, current, clocks, len(current) - len(fresh))
+        if fresh or changed:
+            new_from = clocks[len(current) - len(fresh):] if clocks is not None else [None] * len(fresh)
+            self._write_log(alias, saved + fresh, (saved_from or [None] * len(saved)) + new_from,
+                            self.var(self.room(alias), "keep_messages"))
         return fresh
+
+    @staticmethod
+    def _settle_times(saved, saved_from, current, clocks, end):
+        """Walk back over the messages this read shares with the log (current[:end] ends with the log's tail). Where
+        one reading of a time is exact (own) and the other was not, the exact one wins in both. True when the log
+        changed."""
+        changed, i, j = False, len(saved) - 1, end - 1
+        cf = clocks or [None] * len(current)
+        for _ in range(CLOCKS_TAIL):
+            if i < 0 or j < 0 or not same_message(saved[i], saved_from[i], current[j], cf[j]):
+                break
+            if saved[i] != current[j]:
+                if cf[j] == "own" and saved_from[i] in ("next", "previous"):
+                    saved[i] = {**saved[i], "time": current[j]["time"]}
+                    saved_from[i], changed = "own", True
+                elif saved_from[i] == "own" and cf[j] in ("next", "previous") and clocks is not None:
+                    current[j]["time"], clocks[j] = saved[i]["time"], "own"
+            i, j = i - 1, j - 1
+        return changed
 
     def _meta(self, count):
         """What the backend reported about the read it just made: each message's sender_source (Windows names every
@@ -303,7 +370,7 @@ class Bridge:
         meta = getattr(self.win, "last_meta", None) if self._win is not None else None
         if not isinstance(meta, dict):
             return {"sources": ["explicit"] * count, "skipped": 0, "older_hidden": None, "split": False,
-                    "time_from": None}
+                    "time_from": None, "clocks": None}
         sources = meta.get("sender_source")
         clocks = meta.get("time_from")
         # Rows between messages that could not be read are messages missing from the transcript: count them as
@@ -312,7 +379,11 @@ class Bridge:
                 "skipped": meta.get("skipped", 0) + meta.get("unreadable", 0), "older_hidden": meta.get("older_hidden"),
                 "split": meta.get("split") is not False,
                 # unknown (not lined up) means any time may have come from an earlier message
-                "time_from": clocks if isinstance(clocks, list) and len(clocks) == count else ["previous"] * count}
+                "time_from": clocks if isinstance(clocks, list) and len(clocks) == count else ["previous"] * count,
+                # Only a list that lines up says which times are exact; sync matches loosely only then. A list
+                # that does not line up (a row parse() reads differently from the backend) is not trusted at all:
+                # clocks is None and sync compares exactly, as before #53.
+                "clocks": clocks if isinstance(clocks, list) and len(clocks) == count else None}
 
     def _annotated_at(self, indexes):
         """Copies of the messages of self.current at these indexes, with sender_source and text_exact (copied text,
@@ -366,13 +437,14 @@ class Bridge:
         reason = load.get("stop_reason", "unknown") if isinstance(load, dict) else "unknown"
         saved = self.saved(alias)
         merged = len(current) < len(saved)
+        clocks = meta["clocks"]
+        froms = clocks or [None] * len(current)
         if merged:
             # The load stopped short or local history was cleared; keep the log and add only what is new.
-            current = saved + new_since(saved, current)
-        keep = self.var(room, "keep_messages")
-        stored = current[-keep:] if keep else current
-        self.data.mkdir(parents=True, exist_ok=True)
-        self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in stored), "utf-8")
+            saved_from = self._saved_from(alias, saved) or [None] * len(saved)
+            fresh = new_since(saved, current, saved_from, clocks)
+            current, froms = saved + fresh, saved_from + froms[len(froms) - len(fresh):]
+        stored = self._write_log(alias, current, froms, self.var(room, "keep_messages"))
         if not was_open:
             self.win.close_window(hwnd)
         trimmed = len(stored) < len(current)
@@ -523,6 +595,9 @@ class Bridge:
             if mine:
                 room_state["me"] = mine[-1]["sender"]
                 room_state["last_sent_msg"] = self._fingerprint(mine[-1])  # edit and unsend only touch this message
+                at = next((i for i, m in enumerate(self.current) if m is mine[-1]), None)
+                room_state["last_sent_from"] = self._time_from(at) if at is not None else None
+                room_state["last_sent_copies"] = self._copies(mine[-1])
                 state["unconfirmed"] = 0
                 self._save_state(state)
                 return {"sent": True, "verified": True}
@@ -576,7 +651,8 @@ class Bridge:
         # In your own chat, or after you type by hand, the last "own" message can be one you wrote yourself.
         # Only the message agent-kakao sent last may change.
         # ponytail: a hand-typed message with the same text in the same minute still passes. Store more if it matters.
-        if self._fingerprint(current[-1]) != self.state()["rooms"].get(alias, {}).get("last_sent_msg"):
+        room_state = self.state()["rooms"].get(alias, {})
+        if not self._is_last_sent(current[-1], self._time_from(len(current) - 1), room_state):
             raise KakaoError("not_agent_message", "the last message is not the one agent-kakao sent; it is left alone")
         return current[-1]
 
@@ -584,9 +660,47 @@ class Bridge:
     def _fingerprint(message):
         return [message["date"], message["time"], message["text"]]
 
-    def _remember_last(self, alias, message):
+    def _time_from(self, index):
+        """Where this read's message at index took its time from (own, next, previous), or None when not told."""
+        clocks = (getattr(self, "current_meta", None) or {}).get("clocks")
+        return clocks[index] if clocks and 0 <= index < len(clocks) else None
+
+    def _copies(self, message):
+        """How many messages of this read are message's sender, date and text: the sent one and identical ones."""
+        key = (message["sender"], message["date"], message["text"])
+        return sum(1 for m in (self.current or []) if (m["sender"], m["date"], m["text"]) == key)
+
+    def _is_last_sent(self, message, message_from, room_state):
+        """The message is the one agent-kakao sent last: same date, text and time. A time that differs passes only
+        when it is a hovered row's (#53), and fails closed otherwise: one of the two readings was inexact (previous or
+        next) and fits the other, they are at most LOOSE_LAST_MIN minutes apart, and the read holds exactly as many
+        copies of this text from this sender on this day as when it was sent, so an identical text sent again later
+        never passes for it. _last_own has already checked that the message is the last one and ours.
+        The same copy count is required when the fingerprint matches but this read's time is inexact: a later
+        identical message whose hovered row inherited our time would match it exactly."""
+        mark = room_state.get("last_sent_msg")
+        if not mark:
+            return False
+        copies_same = (room_state.get("last_sent_copies") is not None
+                       and self._copies(message) == room_state["last_sent_copies"])
+        if self._fingerprint(message) == mark:
+            if message_from in ("next", "previous"):
+                return copies_same
+            # None: this read's time sources did not line up (or the backend gives none); fail closed when we can tell
+            return copies_same if message_from is None and room_state.get("last_sent_copies") is not None else True
+        mark_from = room_state.get("last_sent_from")
+        gap = minutes_apart(message["time"], mark[1])
+        return ([message["date"], message["text"]] == [mark[0], mark[2]]
+                and (message_from in ("next", "previous") or mark_from in ("next", "previous"))
+                and gap is not None and gap <= LOOSE_LAST_MIN
+                and clock_fits(message["time"], message_from, mark[1], mark_from) and copies_same)
+
+    def _remember_last(self, alias, message, message_from=None):
         state = self.state()
-        state["rooms"].setdefault(alias, {})["last_sent_msg"] = self._fingerprint(message) if message else None
+        room_state = state["rooms"].setdefault(alias, {})
+        room_state["last_sent_msg"] = self._fingerprint(message) if message else None
+        room_state["last_sent_from"] = message_from if message else None
+        room_state["last_sent_copies"] = self._copies(message) if message else None
         self._save_state(state)
 
     def edit(self, alias, text):
@@ -616,7 +730,7 @@ class Bridge:
             now_text = self.current[-1]["text"] if self.current else None
             # A change past KakaoTalk's ~500-character cut is invisible in the copy, so it cannot be confirmed here.
             if now_text and same_text(now_text, text) and not (truncated(now_text) and now_text == last["text"]):
-                self._remember_last(alias, self.current[-1])
+                self._remember_last(alias, self.current[-1], self._time_from(len(self.current) - 1))
                 return {"edited": True, "verified": True, "before": last["text"]}
         state = self.state()
         state["unconfirmed"] = state.get("unconfirmed", 0) + 1
@@ -1496,9 +1610,16 @@ class Bridge:
 
     def selftest(self, alias):
         """Send, read, edit and delete one message in the given room (use your own chat) to check that this KakaoTalk
-        version still works with agent-kakao. Records the result; status warns when KakaoTalk changes."""
-        import datetime
+        version still works with agent-kakao. Records the result; status warns when KakaoTalk changes.
+        It holds the UI lock from start to end (nested when the CLI already holds it), so two selftests never
+        interleave. After a failed step it looks at the input box: a selftest message left in it, or edit mode on one,
+        is cleared where the backend can (cancel_edit); anything else is reported, never touched (#41)."""
         self._safe("selftest")  # it edits and unsends; refused before its test message goes out
+        with self.lock():
+            return self._selftest(alias)
+
+    def _selftest(self, alias):
+        import datetime
         room = self.room(alias)
         version = self.win.kakao_version()
         stamp = datetime.datetime.now().strftime("%H%M%S")
@@ -1510,8 +1631,10 @@ class Bridge:
                 out = fn()
                 ok = out.get("verified", True) is True if isinstance(out, dict) else bool(out)
             except KakaoError as e:
-                out, ok = {"error": e.code}, False
-            steps.append({"step": name, "ok": ok, **({k: v for k, v in out.items() if k in ("error", "sent", "verified")}
+                # The detail names the call that failed (each control_not_found says where); the code alone did not.
+                out, ok = {"error": e.code, "detail": str(e)}, False
+            keep = ("error", "detail", "sent", "verified")
+            steps.append({"step": name, "ok": ok, **({k: v for k, v in out.items() if k in keep}
                                                       if isinstance(out, dict) else {})})
             return ok
 
@@ -1525,11 +1648,41 @@ class Bridge:
             ok = step("edit", lambda: self.edit(alias, text + " ok"))
         if sent:  # clean up whenever the message is out, even after a failed step
             ok = step("unsend", lambda: self.unsend(alias)) and ok
+        composer = None if ok else self._selftest_composer(room, signature)
         state = self.state()
         state["selftest"] = {"version": version, "ok": ok, "at": datetime.datetime.now().isoformat(timespec="seconds")}
         self._save_state(state)
-        return {"ok": ok, "kakao_version": version, "room": room["title"], "steps": steps,
-                "note": "" if ok else "something failed; check the room for a leftover selftest message"}
+        out = {"ok": ok, "kakao_version": version, "room": room["title"], "steps": steps,
+               "note": "" if ok else "something failed; check the room for a leftover selftest message"}
+        if composer:
+            out["composer"] = composer
+        return out
+
+    def _selftest_composer(self, room, signature):
+        """After a failed selftest: whether the input box is empty and out of edit mode. A selftest message in it (this
+        run's or an earlier one's, edited or not) is what a selftest started, so it is cancelled where the backend can;
+        a person's draft or edit is reported and left alone. None when the box is fine."""
+        body = r"agent-kakao selftest \d{6}(?: ok)?" + (r"(?:\n" + re.escape(signature) + ")?" if signature else "")
+
+        def owned(value):
+            return isinstance(value, str) and re.fullmatch(body, value.strip()) is not None
+        try:
+            self.win.check_input(self.hwnd(room))
+            return None
+        except KakaoError as e:
+            found = e
+        cancel = getattr(self.win, "cancel_edit", None)
+        if found.code != "input_not_empty" or cancel is None:
+            return {"state": "not_checked" if found.code != "input_not_empty" else "not_empty", "error": found.code,
+                    "detail": str(found)}
+        try:
+            cancelled = cancel(self.hwnd(room), owned)
+            self.win.check_input(self.hwnd(room))
+            return {"state": "cleared", "was": str(found)} if cancelled else None
+        except KakaoError as e:
+            return {"state": "not_empty", "error": e.code, "detail": str(e),
+                    "note": "the input box holds something else, or edit mode is on; it was left as it is. Close edit "
+                            "mode or clear the box in KakaoTalk before the next send"}
 
     def write_config(self, cfg):
         self.config_path.parent.mkdir(parents=True, exist_ok=True)

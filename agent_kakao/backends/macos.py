@@ -1063,6 +1063,31 @@ class MacOS:
         except (KakaoError, AXFailure):
             pass
 
+    @_ax_errors
+    def cancel_edit(self, hwnd, owned):
+        """Leave edit mode and empty the input box, but only when the box holds text owned(text) says this tool put
+        there (selftest's own message, #41); a person's draft or edit is never touched. True when it was ours and
+        the box is now empty and out of edit mode."""
+        parts = self._chat(hwnd)
+        if not owned(self._value(parts["input"])):
+            return False
+        if parts["banner"]:
+            if len(parts["close"]) != 1:
+                return False
+            _quiet(parts["close"][0].perform, "AXPress")
+
+            def closed():
+                now = self._chat(hwnd)
+                return None if now["banner"] else now
+            parts = self._wait(closed)
+            if parts is None:
+                return False
+        value = self._value(parts["input"])
+        if value and owned(value):
+            _quiet(parts["input"].set, "AXValue", "")
+            value = self._value(parts["input"])
+        return not value
+
     def _edit_mode(self, hwnd, body):
         deadline = self.clock() + MODE_WAIT_S
         while True:

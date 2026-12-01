@@ -6,7 +6,8 @@ import fakes  # noqa: F401 - isolates HOME before agent_kakao is imported
 from fakes import run_all
 
 from agent_kakao import logs
-from agent_kakao.messages import new_since, overview, parse, same_text, search_messages, truncated, when
+from agent_kakao.messages import (clock_fits, new_since, overview, parse, same_message, same_text, search_messages,
+                                  truncated, when)
 
 
 def M(text, sender="갑", date="2026년 11월 27일", time="오후 2:00"):
@@ -101,6 +102,56 @@ def test_new_since_anchors_an_edited_tail_on_a_unique_run():
     saved = [M("x"), M("y"), M("edited")]
     cur = [M("q"), M("x"), M("y"), M("fixed"), M("new")]
     assert new_since(saved, cur) == [M("fixed"), M("new")]
+
+
+
+# --- #53: a time read inexactly (a hovered row) ---
+
+def test_clock_fits_uses_each_reading_as_exact_or_a_bound():
+    assert clock_fits("10:00", "own", "10:00", "own") and not clock_fits("10:00", "own", "10:01", "own")
+    assert clock_fits("오전 7:29", "previous", "오전 7:30", "own"), "previous: sent no earlier"
+    assert not clock_fits("오전 7:31", "previous", "오전 7:30", "own")
+    assert clock_fits("10:05", "next", "10:00", "own") and not clock_fits("09:55", "next", "10:00", "own")
+    assert clock_fits("오후 1:00", "previous", "13:30", None), "오후 and a 24-hour clock compare"
+    assert clock_fits("10:00", "previous", "10:05", "next") and not clock_fits("10:06", "previous", "10:05", "next")
+    assert not clock_fits("?", "previous", "10:00", "own")
+
+
+def test_same_message_loosens_only_an_inexact_time():
+    a, b = M("사진", time="10:00"), M("사진", time="10:05")
+    assert same_message(a, "previous", b, "own") and same_message(b, "own", a, "previous")
+    assert not same_message(a, "own", b, "own") and not same_message(a, None, b, None)
+    assert not same_message(a, "previous", M("글", time="10:05"), "own"), "the text must still match"
+
+
+def test_new_since_matches_a_hovered_tail_and_keeps_a_real_repeat():
+    saved = [M("글", time="09:00"), M("사진", time="10:00"), M("사진", time="10:00")]
+    cur = [M("글", time="09:00"), M("사진", time="10:00"), M("사진", time="10:05")]
+    assert new_since(saved, cur) == [cur[-1]], "without sources the old behaviour: the hovered photo looks new"
+    assert new_since(saved, cur, ["own", "own", "previous"], ["own", "own", "own"]) == []
+    more = cur[:2] + [M("사진", time="10:05"), M("사진", time="10:05")]
+    assert new_since(saved, more, ["own", "own", "previous"], ["own", "own", "next", "own"]) == [more[-1]]
+    same = [M("네", time="10:00")]
+    assert new_since(same, same + [M("네", time="10:02")], ["own"], ["own", "own"]) == [M("네", time="10:02")]
+
+
+
+def test_new_since_a_loose_match_never_swallows_a_new_repeat():
+    """Review of #58: the log ends with A read inexactly (previous); M is edited, and A is sent again much later.
+    A loose size-1 match on the newest A would drop it."""
+    x, m, a = M("x", time="09:00"), M("M", time="09:59"), M("A", time="09:59")
+    cur = [x, M("M2", time="09:59"), M("A", time="10:00"), M("A", time="10:30")]
+    fresh = new_since([x, m, a], cur, ["own", "own", "previous"], ["own", "own", "own", "own"])
+    assert M("A", time="10:30") in fresh, fresh
+    assert new_since([a], cur[2:], ["previous"], ["own", "own"]) == cur[2:], "keep_messages=1: no loose run of one"
+    assert not clock_fits("09:59", "previous", "10:30", "own", 15)
+    assert clock_fits("09:59", "previous", "10:12", "own", 15)
+    # Unsent (a placeholder takes its place) and the same text sent again within 15 minutes: the resend is new.
+    gone = M("삭제된 메시지입니다.", time="10:00")
+    saved, cur = [x, M("A", time="10:00")], [x, gone, M("A", time="10:05")]
+    assert new_since(saved, cur, ["own", "previous"], ["own", "own", "own"]) == [gone, cur[-1]]
+    two = [M("A", time="10:00"), M("A", time="10:01")]
+    assert new_since([a], two, ["previous"], ["own", "own"]) == two, "two loose places: keep both rather than drop one"
 
 
 # --- same_text, truncated ---

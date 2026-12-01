@@ -90,15 +90,96 @@ def same_text(shown, full):
     return shown == full or (truncated(shown) and full.startswith(shown[:-3].rstrip()))
 
 
-def new_since(saved, current):
-    """Return messages after the saved tail. A copy can start earlier or later than saved, and short messages repeat."""
+def _minutes(clock):
+    m = CLOCK_RE.fullmatch(clock.strip()) if isinstance(clock, str) else None
+    if not m:
+        return None
+    return (int(m[2]) % 12 + (12 if m[1] in ("오후", "PM") else 0) if m[1] else int(m[2])) * 60 + int(m[3])
+
+
+def minutes_apart(a, b):
+    """How many minutes lie between two clock readings of one day, or None when either is not a clock."""
+    x, y = _minutes(a), _minutes(b)
+    return None if x is None or y is None else abs(x - y)
+
+
+# sync: how far apart two readings of one message's time may be when one was inexact (#53). Live, a hovered photo
+# took a time 13 minutes before its own (7:04 for 7:17), so a few minutes would not cover it; uniqueness of the
+# loose match (new_since_at) is the main guard, this cap keeps an open bound from fitting a much later message.
+LOOSE_GAP_MIN = 15
+
+
+def clock_fits(a, a_from, b, b_from, max_gap=None):
+    """Whether two readings of one message's time can be the same moment, given where each came from (see the macOS
+    build_transcript): own is exact, next an upper bound (sent no later), previous a lower bound (sent no earlier).
+    None counts as exact. max_gap, when given, also caps how many minutes apart the two readings may be: a hovered
+    row inherits a neighbour's time, which is close, while an open bound alone would fit any later message."""
+    if a == b:
+        return True
+    lo_a = hi_a = _minutes(a)
+    lo_b = hi_b = _minutes(b)
+    if lo_a is None or lo_b is None:
+        return False
+    if max_gap is not None and abs(lo_a - lo_b) > max_gap:
+        return False
+    if a_from == "next":
+        lo_a = -1
+    elif a_from == "previous":
+        hi_a = 24 * 60
+    if b_from == "next":
+        lo_b = -1
+    elif b_from == "previous":
+        hi_b = 24 * 60
+    return lo_a <= hi_b and lo_b <= hi_a
+
+
+def same_message(a, a_from, b, b_from, max_gap=LOOSE_GAP_MIN):
+    """a and b are one message read twice: equal except for a time whose reading was not exact (a hovered row hides
+    its time label, #53), fits the other reading and is at most max_gap minutes from it."""
+    if a == b:
+        return True
+    if (a_from in (None, "own") and b_from in (None, "own")) or set(a) != set(b):
+        return False
+    return (all(a[k] == b[k] for k in a if k != "time")
+            and clock_fits(a.get("time"), a_from, b.get("time"), b_from, max_gap))
+
+
+def new_since(saved, current, saved_from=None, current_from=None):
+    """Return messages after the saved tail. A copy can start earlier or later than saved, and short messages repeat.
+    saved_from and current_from, when given, say where each message's time came from (own, next, previous, or None
+    for exact; lined up with the lists): a message whose time was not exact then also matches the same message read
+    with another time it fits. See new_since_at."""
+    return new_since_at(saved, current, saved_from, current_from)[0]
+
+
+def new_since_at(saved, current, saved_from=None, current_from=None):
+    """(fresh, aligned): new_since's result, and whether the messages before fresh in current end with the saved
+    tail (False when nothing matched or the anchor is an older run, after the tail was edited or deleted).
+    An exact match is always tried first at each length, so a real repeat stays new. A loose match (an inexact time)
+    needs a run of two or more and counts only where it is the one place the tail fits loosely; two places mean a
+    repeat may be new, and then the unique-run fallback decides."""
+    loose = None
+    if saved_from is not None or current_from is not None:
+        def at(src, i):
+            return src[i] if src is not None and 0 <= i < len(src) else None
+
+        def loose(i, j):  # saved[i] and current[j]
+            return same_message(saved[i], at(saved_from, i), current[j], at(current_from, j))
     if current[:len(saved)] == saved:
-        return current[len(saved):]
+        return current[len(saved):], True
     for size in range(min(5, len(saved)), 0, -1):
         tail = saved[-size:]
         for i in range(len(current) - size, -1, -1):
             if current[i:i + size] == tail:
-                return current[i + size:]
+                return current[i + size:], True
+        if loose and size >= 2:  # a loose match always has a neighbour that matches with it
+            base = len(saved) - size
+            spots = [i for i in range(len(current) - size, -1, -1)
+                     if all(loose(base + k, i + k) for k in range(size))]
+            if len(spots) == 1:
+                return current[spots[0] + size:], True
+            if spots:
+                break  # ambiguous: shorter tails would only be more so
     # The tail was edited or deleted since the last read. Anchor on the longest run of older saved messages that
     # appears exactly once in the copy; never guess between repeats, because a wrong anchor drops messages.
     for size in range(min(5, len(saved) - 1), 0, -1):
@@ -106,5 +187,5 @@ def new_since(saved, current):
             run = saved[k - size + 1:k + 1]
             spots = [p for p in range(len(current) - size + 1) if current[p:p + size] == run]
             if len(spots) == 1:
-                return current[spots[0] + size:]
-    return current
+                return current[spots[0] + size:], False
+    return current, False
