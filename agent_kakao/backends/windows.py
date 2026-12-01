@@ -143,6 +143,20 @@ class Win32:
         self.u.CloseDesktop(desk)
         return False
 
+    def _focus_failed(self, detail):
+        """The error for a window that did not take (or keep) the foreground. A locked session (or the secure desktop)
+        refuses the foreground to every window, so it is told apart as screen_locked (wait and run again once unlocked).
+        The lock check fails open: if it cannot run, the error stays focus_failed."""
+        try:
+            locked = self.locked()
+        except Exception:  # fail open: a broken lock check never turns a normal focus_failed into a wait
+            locked = False
+        if locked:
+            return KakaoError("screen_locked", "the Windows session is locked (or the secure desktop is up), so "
+                              "KakaoTalk cannot come to the front: unlock it, then run it again; nothing was typed "
+                              "or clicked")
+        return KakaoError("focus_failed", detail)
+
     def chat_windows(self):
         """Map title to hwnds for open chat windows. The main window has no RichEdit, so it is not listed."""
         windows = {}
@@ -355,7 +369,7 @@ class Win32:
             self.u.SetForegroundWindow(main)
             time.sleep(0.2)
             if self.u.GetForegroundWindow() != main:
-                raise KakaoError("focus_failed")
+                raise self._focus_failed("could not bring KakaoTalk's main window forward; nothing opened")
             edit = self._search_edit(main)
             # The search can miss titles with emoji or brackets; the plain words find them, and the window title is
             # still compared exactly below.
@@ -424,7 +438,7 @@ class Win32:
         try:
             self._set_clip(text)
             if not self._focus(hwnd, edit):
-                raise KakaoError("focus_failed", "could not focus the input box; stopped so keys do not go to another window")
+                raise self._focus_failed("could not focus the input box; stopped so keys do not go to another window")
             time.sleep(0.2)
             self.u.keybd_event(self.VK_CONTROL, 0, 0, 0)
             self._tap(ord("V"))
@@ -478,7 +492,7 @@ class Win32:
         """Right-click the lowest own bubble and return the menu's item rows in screen coordinates."""
         ui, scr = self._screen()
         if not self._focus(hwnd, self._child(hwnd, EDIT_CLASS)):
-            raise KakaoError("focus_failed", "could not bring the chat window forward")
+            raise self._focus_failed("could not bring the chat window forward")
         control = self._child(hwnd, LIST_CLASS)
         lst = self._rect(control)
         # End jumps to the newest message, so the lowest bubble on screen is the last one, not one mid-history.
@@ -498,7 +512,7 @@ class Win32:
         scr.click(*self._background)  # clears the selection a read leaves, which changes the menu
         time.sleep(0.2)
         if self.u.GetForegroundWindow() != hwnd:
-            raise KakaoError("focus_failed", "the chat window lost the foreground; no click was made")
+            raise self._focus_failed("the chat window lost the foreground; no click was made")
         scr.click(x, y, right=True)
         time.sleep(0.5)
         area = (x - 10, y - 500, x + 320, y + 500)
@@ -546,7 +560,7 @@ class Win32:
             self._set_clip(text)
             if not self._focus(hwnd, edit):
                 self._escape()
-                raise KakaoError("focus_failed", "lost focus before typing; nothing changed")
+                raise self._focus_failed("lost focus before typing; nothing changed")
             self.u.keybd_event(self.VK_CONTROL, 0, 0, 0)
             self._tap(ord("A"))
             self._tap(ord("V"))
@@ -572,7 +586,7 @@ class Win32:
         """Open the lowest bubble's "view all" (전체보기) strip, copy the viewer's text, close the viewer."""
         ui, scr = self._screen()
         if not self._focus(hwnd, self._child(hwnd, EDIT_CLASS)):
-            raise KakaoError("focus_failed", "could not bring the chat window forward")
+            raise self._focus_failed("could not bring the chat window forward")
         control = self._child(hwnd, LIST_CLASS)
         self.u.PostMessageW(control, self.WM_KEYDOWN, 0x23, 1)
         time.sleep(0.05)
@@ -588,7 +602,7 @@ class Win32:
         cursor = scr.cursor()
         try:
             if self.u.GetForegroundWindow() != hwnd:
-                raise KakaoError("focus_failed", "the chat window lost the foreground; no click was made")
+                raise self._focus_failed("the chat window lost the foreground; no click was made")
             scr.click(lst.left + left + 30, lst.top + bottom - 12)  # the strip sits at the bubble's bottom edge
             viewer = None
             for _ in range(30):
@@ -663,7 +677,7 @@ class Win32:
         previous_window = self.u.GetForegroundWindow()
         try:
             if not self._focus(hwnd, edit):
-                raise KakaoError("focus_failed", "could not focus the input box; nothing sent")
+                raise self._focus_failed("could not focus the input box; nothing sent")
             before = set(self._process_windows(hwnd, CHAT_CLASS))
             pickers_before = set(self._process_windows(hwnd, "#32770"))
             self.u.keybd_event(self.VK_CONTROL, 0, 0, 0)
@@ -719,7 +733,7 @@ class Win32:
                 time.sleep(0.2)
             if self.u.GetForegroundWindow() != dialog:
                 self.close_window(dialog)
-                raise KakaoError("focus_failed", "could not focus the send dialog; nothing sent")
+                raise self._focus_failed("could not focus the send dialog; nothing sent")
             self._tap(self.VK_RETURN)  # the dialog's only button: "send N files"
             time.sleep(0.5)
         finally:
@@ -732,7 +746,7 @@ class Win32:
         """Right-click a chat-list row and return (layout, groups in screen coordinates) or raise."""
         ui, scr = self._screen()
         if not self._bring(main):
-            raise KakaoError("focus_failed", "the KakaoTalk window lost the foreground; no click was made")
+            raise self._focus_failed("the KakaoTalk window lost the foreground; no click was made")
         handle = self._visible_child(main, LIST_CLASS, ROOM_LIST_ID)  # after _bring: a restored window shows it again
         if not handle:  # an empty rect would put the right-click at the screen's top-left corner
             raise KakaoError("chat_tab_unavailable", "the chat list is not showing; no click was made")
@@ -886,7 +900,7 @@ class Win32:
         start (first chip near x 86-95); click the first visible chip until that holds. Other chips only filter."""
         for _ in range(3):
             if not self._bring(main):
-                raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; no chip was clicked")
+                raise self._focus_failed("KakaoTalk's main window is not in front; no chip was clicked")
             chips = self._chips_now(main)
             if chips and 80 <= chips[0][0] <= 100 and chips[0][2]:
                 return True
@@ -909,7 +923,7 @@ class Win32:
         for attempt in range(3):
             self._bring(main)
             if not self.u.IsWindowVisible(main) or self.u.GetForegroundWindow() != main:
-                raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; no chip was clicked")
+                raise self._focus_failed("KakaoTalk's main window is not in front; no chip was clicked")
             try:
                 return self._click_chip(main, pick)
             except KakaoError:
@@ -930,7 +944,7 @@ class Win32:
         if any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 8, left + 20)):
             return left, right  # already selected; clicking again would turn it off
         if self.u.GetForegroundWindow() != main:
-            raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; no chip was clicked")
+            raise self._focus_failed("KakaoTalk's main window is not in front; no chip was clicked")
         scr.click(m.left + (left + right) // 2, m.top + self.CHIP_Y)
         for _ in range(4):
             time.sleep(0.4)
@@ -1057,7 +1071,7 @@ class Win32:
         """The selected chip must carry a count badge (안읽음 shows the unread total); otherwise stop before any row."""
         ui, scr = self._screen()
         if self.u.GetForegroundWindow() != main:
-            raise KakaoError("focus_failed", "KakaoTalk's main window is not in front; nothing opened")
+            raise self._focus_failed("KakaoTalk's main window is not in front; nothing opened")
         m = self._rect(main)
         width, height, px = scr.grab(m.left, m.top + self.CHIP_SCAN, m.right, m.top + self.CHIP_Y + 7)
         left, right = bounds  # measured before the click; a selected chip's white label splits it for chips()
@@ -1413,7 +1427,7 @@ class Win32:
         cursor = scr.cursor()
         try:
             if not self._focus(hwnd, self._child(hwnd, EDIT_CLASS)):
-                raise KakaoError("focus_failed", "could not bring the chat window forward")
+                raise self._focus_failed("could not bring the chat window forward")
             cx, cy = lst.left + (left + right) // 2, lst.top + (top + bottom) // 2
             scr.click(cx, cy)
             scr.click(cx, cy)
