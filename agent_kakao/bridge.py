@@ -1219,9 +1219,9 @@ class Bridge:
                         self._settle_op(op_id, op, {k: v for k, v in out.items() if k != "op_id"})
                 except KakaoError as e:
                     out = {"error": e.code}
-                    if op and e.code not in ("rate_limited", "awaiting_reply", "safe_mode"):  # nothing was sent
+                    if op and e.code not in ("rate_limited", "awaiting_reply", "safe_mode", "screen_locked"):  # nothing was sent
                         self._settle_op(op_id, op, {"sent": False, "error": e.code})
-                    if e.code in ("rate_limited", "awaiting_reply", "safe_mode"):  # a wait, not a refusal: keep it
+                    if e.code in ("rate_limited", "awaiting_reply", "safe_mode", "screen_locked"):  # a wait, not a refusal: keep it
                         state = self.state()
                         state.setdefault("queue", []).insert(0, item)
                         self._save_state(state)

@@ -289,8 +289,43 @@ def test_open_room_needs_kakaotalk_running():
 def test_open_room_stops_when_the_main_window_cannot_come_forward():
     win, world, _ = make([Room("방")])
     world.refuse_fg = True
-    assert code(lambda: win.open_room("방")) == "focus_failed"
+    try:
+        win.open_room("방")
+    except windows.KakaoError as e:
+        assert e.code == "focus_failed" and str(e).startswith("focus_failed: "), "it says what did not come forward"
+    else:
+        raise AssertionError("expected focus_failed")
     assert not opened(world)
+
+
+def test_open_room_on_a_locked_session_says_screen_locked():
+    win, world, _ = make([Room("방")])
+    world.refuse_fg = world.locked = True
+    assert code(lambda: win.open_room("방")) == "screen_locked"
+    assert not opened(world)
+
+
+def test_send_text_on_a_locked_session_says_screen_locked():
+    win, world, _ = make([Room("방")])
+    _, hwnd = chat(world)
+    world.fg, world.refuse_fg, world.locked = world.other.h, True, True
+    assert code(lambda: win.send_text(hwnd, "안녕")) == "screen_locked"
+    assert not sent(world) and not [e for e in world.log if e[0] == "key"]
+
+
+def test_lock_check_that_fails_keeps_focus_failed():
+    win, world, _ = make([Room("방")])
+    world.refuse_fg = True
+
+    def broken():
+        raise OSError("no input desktop API")
+    win.locked = broken
+    assert code(lambda: win.open_room("방")) == "focus_failed", "the lock check fails open"
+
+
+def test_screen_locked_is_a_wait():
+    from agent_kakao import cli
+    assert cli.RETRY["screen_locked"] == "wait"
 
 
 def test_open_room_without_the_chat_tab_stops():

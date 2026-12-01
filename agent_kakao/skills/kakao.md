@@ -177,7 +177,7 @@ If you have a shell, still never run `leave` or `leave-channels` unless the user
 | `not_a_photo` | | the room's last message is not a photo | read the room first |
 | **UI got in the way; nothing was sent** | | | |
 | `focus_failed` / `paste_mismatch` / `empty_transcript` / `clipboard_busy` / `control_not_found` / `search_unavailable` / `chat_tab_unavailable` | safe | focus lost, paste did not match, copy came back empty, or search/chat tab not ready | run it again once |
-| `screen_locked` | wait | the Mac's screen is locked, or there is no GUI session (SSH, login window), so KakaoTalk's windows and menus cannot be reached; nothing was done | ask the user to unlock it (or run in the desktop session), then run it again |
+| `screen_locked` | wait | the Mac's screen is locked, or there is no GUI session (SSH, login window), so KakaoTalk's windows and menus cannot be reached, or the Windows session is locked so KakaoTalk cannot come to the front; nothing was done | ask the user to unlock it (or run in the desktop session), then run it again |
 | `picker_not_found` / `picker_unexpected` / `file_dialog_not_found` | | `send-file`: the file picker or send dialog did not behave; nothing sent | tell the user; do not repeat |
 | `viewer_not_found` | | `full` / `photo`: the viewer window did not open | tell the user; do not repeat |
 | `chips_not_found` / `dialog_not_found` | | `unread` / `channels` / leaving: the filter chips or rename dialog were not as expected | tell the user; do not repeat |
