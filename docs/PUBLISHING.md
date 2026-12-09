@@ -164,7 +164,7 @@ Or let wingetcreate fill in the hash itself: `wingetcreate new https://github.co
 Later versions, once the package is in winget-pkgs:
 
 ```powershell
-wingetcreate update seunggabi.agent-kakao --version 1.2.2 --urls https://github.com/seunggabi/agent-kakao/releases/download/v1.2.2/agent-kakao.exe --submit --token <token>
+wingetcreate update seunggabi.agent-kakao --version 1.3.0 --urls https://github.com/seunggabi/agent-kakao/releases/download/v1.3.0/agent-kakao.exe --submit --token <token>
 ```
 
 ## Official MCP Registry
