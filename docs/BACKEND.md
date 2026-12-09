@@ -53,8 +53,8 @@ The backend knows nothing of allowlists, limits, approvals or logs. `tests/modul
 | `check_input(hwnd)` | the input box (backend-specific); raises if it holds a draft | `control_not_found`, `input_not_empty` |
 | `send_text(hwnd, text)` | nothing | `control_not_found`, `input_not_empty`, `clipboard_busy`, `clipboard_has_non_text`, `focus_failed`, `paste_mismatch` |
 | `send_file(hwnd, path)` | nothing | `control_not_found`, `input_not_empty`, `focus_failed`, `picker_not_found`, `picker_unexpected`, `file_dialog_not_found`, `file_rejected`; on macOS also `clipboard_busy`, `clipboard_has_non_text`, `invalid_args` |
-| `edit_last(hwnd, original, text)` | nothing | `input_not_empty`, `control_not_found`, `focus_failed`, `bubble_not_found`, `bubble_not_last`, `menu_not_found`, `menu_unexpected`, `edit_unverified`, `paste_mismatch`, clipboard errors |
-| `unsend_last(hwnd, everyone, expected)` | nothing | `input_not_empty`, `focus_failed`, `bubble_not_found`, `bubble_not_last`, `bubble_mismatch`, `menu_not_found`, `menu_unexpected`, `unsend_unavailable`, clipboard errors |
+| `edit_last(hwnd, original, text)` | nothing | `input_not_empty`, `control_not_found`, `focus_failed`, `bubble_not_found`, `bubble_is_reply`, `bubble_not_last`, `menu_not_found`, `menu_unexpected`, `edit_unverified`, `paste_mismatch`, clipboard errors |
+| `unsend_last(hwnd, everyone, expected)` | nothing | `input_not_empty`, `focus_failed`, `bubble_not_found`, `bubble_is_reply`, `bubble_not_last`, `bubble_mismatch`, `menu_not_found`, `menu_unexpected`, `unsend_unavailable`, clipboard errors |
 
 Safety contract, which `Bridge` relies on to count sends and stop duplicates:
 

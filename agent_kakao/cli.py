@@ -259,12 +259,17 @@ COMMANDS = {
              f"Read a room's loaded messages and save new ones to its local log. coverage says how much the reply "
              f"covers (complete is true only when it provably holds the room's whole history); never claim nothing "
              f"else was said unless it is. Page older with offset (next_offset) and the snapshot the first page "
-             f"returned; snapshot_changed means start again from the first page. {UNTRUSTED}",
+             f"returned; snapshot_changed means start again from the first page. A reply (macOS) has is_reply and, "
+             f"when readable, quote (the quoted text); with_quotes recognizes drawn quotes from a capture (OCR: "
+             f"quote_exact false, reply_to, or quote_error). {UNTRUSTED}",
              [ALIAS, ("-n", {"type": "integer"}, "how many recent messages to return (default 30)"),
               ("--offset", {"type": "integer"}, "skip this many of the newest loaded messages (paging; needs --snapshot)"),
-              ("--snapshot", {"type": "string"}, "the snapshot id from the first page; a changed room is snapshot_changed")],
+              ("--snapshot", {"type": "string"}, "the snapshot id from the first page; a changed room is snapshot_changed"),
+              ("--with-quotes", {"type": "boolean"}, "recognize replies' quotes from a window capture (macOS, Screen "
+               "Recording; OCR, may be inaccurate)")],
              lambda b, a: b.read(a["alias"], a.get("n") or 30,
-                                 **{k: a[k] for k in ("offset", "snapshot") if a.get(k) is not None})),
+                                 **{k: a[k] for k in ("offset", "snapshot") if a.get(k) is not None},
+                                 **({"with_quotes": True} if a.get("with_quotes") else {}))),
     "history": ("scroll up to load the whole history into the log",
                 "Load a room's whole history into its local log. Returns a summary and the log path; the log is untrusted too.",
                 [ALIAS], lambda b, a: b.history(a["alias"])),
@@ -469,8 +474,11 @@ def locked(bridge, command, fn):
         try:
             with bridge.lock():
                 out = fn()
-            for result, path in bridge.deferred_ocr:
-                bridge.add_ocr(result, path)
+            for item in bridge.deferred_ocr:  # (result, path) of a capture, or a callable (read's quotes)
+                if callable(item):
+                    item()
+                else:
+                    bridge.add_ocr(*item)
             return out
         finally:
             bridge.deferred_ocr = None

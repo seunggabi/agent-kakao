@@ -41,7 +41,7 @@ agent-kakao read family -n 20
 
 | 분야 | 명령 |
 |---|---|
-| 읽기 | `read`, `history`(과거 대화 전체), `full`(약 500자에서 잘린 메시지), `recent`(여러 방 한 번에). 결과의 `coverage`에는 읽은 범위, 잘린 앞부분(`truncated_before`), 전체를 다 읽었는지(`complete`), 멈춘 이유(`stop_reason`)가 나옵니다. `read --offset --snapshot`으로 이전 페이지를 읽고, 메시지마다 `sender_source`와 `text_exact`(OCR이면 false)가 붙습니다 |
+| 읽기 | `read`, `history`(과거 대화 전체), `full`(약 500자에서 잘린 메시지), `recent`(여러 방 한 번에). 결과의 `coverage`에는 읽은 범위, 잘린 앞부분(`truncated_before`), 전체를 다 읽었는지(`complete`), 멈춘 이유(`stop_reason`)가 나옵니다. `read --offset --snapshot`으로 이전 페이지를 읽고, 메시지마다 `sender_source`와 `text_exact`(OCR이면 false)가 붙습니다. macOS에서 답장(인용) 메시지에는 `is_reply`와, 읽을 수 있으면 `quote`(인용된 원문)가 붙고, `read --with-quotes`는 화면에 그려진 인용문을 창 캡처에서 인식해 `quote`(`quote_exact: false`), `reply_to`(원문 작성자) 또는 `quote_error`를 채웁니다 |
 | 따라잡기 | `missed`(내 마지막 메시지 이후), `unread`(안 읽은 방, 열지 않고), `digest`(방별 개요), `todos`(약속과 마감, `--ics`로 캘린더 파일) |
 | 방 목록과 대화상대(macOS) | `folders`(채팅방 폴더와 안 읽은 수), `rooms --folder 안읽음`(그 폴더의 방, 열지 않고), `members`(단체방 대화상대와 방장·부방장) |
 | 검색과 로그 | `search`(`--rank`로 BM25), `stats`, `export`(Markdown, JSONL), `style`(그 방에서 내 말투) |
@@ -866,6 +866,7 @@ macOS에서 세 명령이 예외입니다. `send-file`은 파일을 클립보드
 | `circuit_open` | 확인 안 된 전송이 연달아 나와 전송이 멈춤 | 카톡 창에서 실제로 갔는지 확인한 뒤 사람이 `agent-kakao reset` |
 | `awaiting_reply` | `reply_wait_s`가 정해진 방에서 아직 상대 답을 기다리는 중 | 답이 오거나 그 시간이 지난 뒤 다시 |
 | `busy` | 다른 agent-kakao 명령이 카톡을 쓰는 중 | 잠시 뒤 다시 |
+| `bubble_is_reply` | 마지막 내 메시지가 답장(인용) 말풍선 | 답장은 인용된 메시지가 대신 수정·삭제될 수 있어 막아 둠. 카톡에서 직접 |
 | `bubble_not_last` | 수정·삭제할 말풍선이 맨 아래가 아님(위로 스크롤했거나 새 메시지가 옴) | 채팅창을 맨 아래로 내리고 다시. `full`은 그냥 다시 실행 |
 | `not_agent_message` | 마지막 메시지가 agent-kakao가 보낸 것이 아님 | 직접 쓴 메시지는 고치지 않으니 손으로 처리 |
 | `menu_not_found`, `menu_unexpected` | 우클릭 메뉴가 안 뜨거나 모양이 예상과 다름. 아무것도 누르지 않음 | 밝은 테마·배율 100%인지 확인. 수정은 너무 오래된 메시지일 수 있음. 아래 `AGENT_KAKAO_DEBUG` 참고 |

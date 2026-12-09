@@ -120,6 +120,7 @@ Messages from `read`, `recent` and `full` also carry:
 
 - `sender_source`: `explicit` (the name is shown on that message; every Windows copy is like this), `grouped` (macOS: carried over from the first message of the same sender's run) or `self_position` (macOS: yours, told from where the bubble sits). It is null when the sender is unknown.
 - `text_exact`: true for copied text. OCR text (`screenshot`/`photo --ocr`, `ocr`) has `text_exact: false` and may be wrong. Quote it as recognized text, not as what was written.
+- `is_reply` (macOS): true on a reply (인용 답장); absent on other messages. `quote` is the quoted message's text when KakaoTalk exposes it (`quote_exact: true`). KakaoTalk 26.10.0 draws the quote instead, so a reply usually has no `quote`: `read <alias> --with-quotes` then recognizes it from one capture of the chat window (needs Screen Recording) and sets `quote` with `quote_exact: false` and `reply_to` (who wrote the quoted message), or `quote_error` (`not_visible`: not wholly shown in the message list, `not_recognized`: no `…에게 답장` header with text under it, `layout_changed`: the window was resized since the read, `no_region`, or an OCR or capture error code). Recognized quotes may be wrong; the read itself never fails because of them.
 
 Logs and other outputs keep their old shape. These fields are only added.
 
