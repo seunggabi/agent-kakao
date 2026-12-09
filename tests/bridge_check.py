@@ -123,6 +123,9 @@ def test_lock_is_first_come_first_served():
             child.stdin.write(b"\n")
             child.stdin.flush()
             child.wait(timeout=30)
+            # A real clock: on Windows the waiter's ticket can outlive it by a moment (our probe had it open when it
+            # tried to remove it); such a new ticket is kept for TICKET_GRACE_S, then removed by the next look.
+            b.now = time.time
             take()  # free again once it is done
             assert not list((data / "ui.queue").iterdir()), "no ticket is left behind"
         finally:
