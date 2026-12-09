@@ -2,7 +2,8 @@
 Ported from kakaotalk-ax's win32_ocr.rs: the same activation factories, vtable slots, Bgra8 software bitmap, the
 "ko" engine (it reads Latin letters too), a polled async result and the same failure cases. Other formats (JPEG ...)
 go through Windows.Graphics.Imaging.BitmapDecoder, whose slots come from the Windows SDK metadata (the windows crate),
-not kakaotalk-ax. Nothing loads at import. Unverified on a real KakaoTalk PC; CI runs it on windows-latest."""
+not kakaotalk-ax. Nothing loads at import. Unverified on a real KakaoTalk PC; CI runs it on windows-latest.
+kakaotalk-ax: Copyright (c) 2026 HyunSeob Lee, MIT License: see THIRD_PARTY_NOTICES."""
 import ctypes
 import sys
 import time
