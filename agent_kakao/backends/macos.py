@@ -223,7 +223,10 @@ def parse_cell(items, bounds, depths=None, cell_frame=None):
                 # An emoticon is an image too; only one described 사진 is a photo the viewer opens.
                 "photo": image and isinstance(label, str) and label.strip() == PHOTO,
                 "areas": 0 if (image or role == "AXGroup") and not texts_ else areas, "extra": extra,
-                "reply": reply, "quote": quote, "quote_box": quote_box}
+                "reply": reply, "quote": quote, "quote_box": quote_box,
+                # The body is the bubble's only text and nothing else is in it: full may still open its viewer even
+                # when it is a reply (KakaoTalk 26.10.0 draws the quote, so a reply has one text area).
+                "single_text": len(texts_) == 1 and not images}
     for i, (role, _, _, desc) in enumerate(items):
         if role == "AXButton" and isinstance(desc, str):
             if desc.strip() == GAP:
@@ -1490,7 +1493,8 @@ class MacOS:
             if len(found) != 1:
                 raise KakaoError("bubble_not_found", "no single view-all strip next to the last message; nothing clicked")
             return found[0]
-        wanted = (lambda r: r["kind"] == "message" and r["areas"] == 1 and truncated(r["body"]))
+        wanted = (lambda r: r["kind"] == "message" and (r["areas"] == 1 or (r.get("reply") and r.get("single_text")))
+                  and truncated(r["body"]))
         return self._click_last(hwnd, wanted, strip_of, count=1, where=STRIP_POINTS)
 
     @_ax_errors

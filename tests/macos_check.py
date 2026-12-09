@@ -388,6 +388,7 @@ m = incoming(3751, 65, 3793, name_y=3760)
 assert (m["reply"], m["areas"], m["quote"], m["quote_box"], m["name"]) == (False, 1, None, None, "갑"), "dy 42: plain"
 m = incoming(404, 243, 623, name_y=413)
 assert (m["reply"], m["quote"], m["body"]) == (True, None, "네 좋습니다") and m["areas"] != 1, "dy 219: a reply"
+assert m["single_text"], "a drawn-quote reply's body is its only text: full may still expand it"
 assert m["quote_box"] == (0, 428, 363, 195), "below the name line (413 + 15) down to the body, the cell's width"
 m = incoming(647, 148, 773)
 assert m["reply"] and m["areas"] == 2 and m["quote_box"] == (0, 647, 363, 126), "dy 126 without profile: a reply"
