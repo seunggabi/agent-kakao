@@ -101,6 +101,8 @@ def test_lock_is_first_come_first_served():
                 if any((data / "ui.queue").iterdir()):
                     break
                 time.sleep(0.05)
+            else:
+                raise AssertionError("the waiter never joined the line")
             held.__exit__(None, None, None)
 
             def racing():
@@ -146,6 +148,7 @@ sys.stdin.readline()
 
 
 def test_a_dead_waiters_ticket_does_not_block_the_line():
+    import time
     with tempfile.TemporaryDirectory() as tmp:
         data = pathlib.Path(tmp) / "d"
         (data / "ui.queue").mkdir(parents=True)
@@ -168,6 +171,7 @@ def test_a_dead_waiters_ticket_does_not_block_the_line():
             assert code(take) == "busy", "a live waiter ahead keeps its place"
             child.kill()
             child.wait()
+            b.now = time.time  # a real clock: Windows may free a killed process's lock a moment late
             take()  # its owner is gone: the ticket is removed and the line moves
             assert not ticket.exists()
         finally:
@@ -211,14 +215,70 @@ def test_busy_names_the_command_holding_the_lock():
 
 
 def test_lock_wait_s_sets_how_long_a_command_waits():
+    """The clock moves 30 s per look: with the default 60 s a waiter looks three times, with 100 s five."""
     with tempfile.TemporaryDirectory() as tmp:
         data = pathlib.Path(tmp) / "d"
         cfg = pathlib.Path(tmp) / "c.json"
-        cfg.write_text(json.dumps({"rooms": {}, "defaults": {"lock_wait_s": 1000}}))
-        b = Bridge(win=FakeWin(), approve=lambda t, x: True, data=data, config=cfg)
-        assert b.var({}, "lock_wait_s") == 1000
-        cfg.write_text(json.dumps({"rooms": {}}))
-        assert b.var({}, "lock_wait_s") == 60
+        env = {**os.environ, "PYTHONPATH": str(pathlib.Path(__file__).resolve().parents[1])}
+        child = subprocess.Popen([sys.executable, "-c", HOLDER, str(data)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, env=env)
+        try:
+            assert child.stdout.readline().strip() == b"held"
+
+            def looks(setting):
+                cfg.write_text(json.dumps({"rooms": {}, **({"defaults": {"lock_wait_s": setting}}
+                                                           if setting != "unset" else {})}))
+                clock = Clock()
+                calls = []
+
+                def racing():
+                    clock.t += 30
+                    calls.append(clock.t)
+                    return clock.t
+                b = Bridge(win=FakeWin(), approve=lambda t, x: True, data=data, config=cfg, now=racing)
+
+                def take():
+                    with b.lock():
+                        pass
+                assert code(take) == "busy"
+                return len(calls)
+            default = looks("unset")
+            assert looks(100) > default, "a longer lock_wait_s waits longer"
+            assert looks(0) < default, "0 gives up at the first look"
+            assert looks(None) == default and looks("nan") == default, "null or NaN means the default"
+        finally:
+            child.stdin.write(b"\n")
+            child.stdin.flush()
+            child.wait(timeout=30)
+            child.stdout.close()
+            child.stdin.close()
+
+
+def test_a_stopped_waiter_is_passed_over():
+    """A waiter that stopped (Ctrl-Z, a debugger) keeps its ticket locked but no longer touches it: after
+    TICKET_STALE_S the line goes on without it, and its ticket stays for when it resumes."""
+    import time
+    from agent_kakao import bridge as bridge_mod
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "d"
+        (data / "ui.queue").mkdir(parents=True)
+        ticket = data / "ui.queue" / ("0" * 20 + "-00000001-aaaaaa")
+        child = subprocess.Popen([sys.executable, "-c", TICKET, str(ticket)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE)
+        try:
+            assert child.stdout.readline().strip() == b"queued"
+            old = time.time() - bridge_mod.TICKET_STALE_S - 5
+            os.utime(ticket, (old, old))
+            b = Bridge(win=FakeWin(), approve=lambda t, x: True, data=data, config=pathlib.Path(tmp) / "c.json")
+            with b.lock():
+                pass
+            assert ticket.exists(), "a stopped waiter keeps its place for when it resumes"
+        finally:
+            child.stdin.write(b"\n")
+            child.stdin.flush()
+            child.wait(timeout=30)
+            child.stdout.close()
+            child.stdin.close()
 
 
 def test_lock_nests_inside_one_process():

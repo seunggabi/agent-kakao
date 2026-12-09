@@ -1,6 +1,7 @@
 """The policy layer agents call: allowlist, send limits, approvals, logs and state, on top of a platform backend."""
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -56,6 +57,7 @@ def safe_level(cfg):
     return 2 if value == "strict" else int(bool(value))
 
 
+TICKET_GRACE_S, TICKET_STALE_S = 2.0, 5.0  # the UI lock's line: a new ticket is kept, an untouched one passed over
 CLOCKS_TAIL = 50  # newest log lines whose time source is kept beside the log (#53)
 LOOSE_LAST_MIN = 2  # edit/unsend: how far a hovered row's inherited time may be from the sent message's (#53)
 UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
@@ -184,17 +186,32 @@ class Bridge:
             def unlock(f):
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
-        def live(path):
-            """Whether a ticket's owner is still waiting: it holds the ticket's lock. A dead owner's ticket is removed."""
+        def age(path):
+            """Seconds since the ticket was taken, from its name (time.time_ns() first)."""
             try:
-                with open(path, "a+b") as other:
+                return time.time() - int(path.name.split("-", 1)[0]) / 1e9
+            except ValueError:
+                return TICKET_GRACE_S + 1
+
+        def live(path):
+            """Whether a ticket's owner is still waiting. A live owner holds the ticket's lock and touches it every
+            look; a ticket nobody locks is a dead owner's and is removed, unless it is so new that its owner may not
+            have locked it yet. A locked ticket not touched for TICKET_STALE_S (its owner stopped: Ctrl-Z, a
+            debugger) is passed over but kept, so a stopped waiter never holds up everyone behind it."""
+            try:
+                with open(path, "r+b") as other:  # never create: a ticket gone meanwhile is simply not live
                     try:
                         try_lock(other)
                     except OSError:
-                        return True
+                        try:
+                            return time.time() - path.stat().st_mtime < TICKET_STALE_S
+                        except OSError:
+                            return False
                     unlock(other)
             except OSError:  # gone, or (Windows) being removed by its owner
                 return False
+            if age(path) < TICKET_GRACE_S:
+                return True
             try:
                 path.unlink()
             except OSError:
@@ -210,10 +227,31 @@ class Bridge:
         def busy(waited):
             who = holder()
             detail = f"another agent-kakao command is using KakaoTalk; waited {waited:.0f} s"
-            if who.get("command"):
+            if isinstance(who, dict) and who.get("command"):
                 detail += f" behind {who['command']} (pid {who.get('pid')}, " \
                           f"{max(0, time.time() - who.get('since', time.time())):.0f} s)"
+            else:
+                detail += " in line behind another waiting command"
             return KakaoError("busy", detail)
+
+        def wait_limit():
+            try:
+                value = self.var({}, "lock_wait_s")
+                value = float(DEFAULTS["lock_wait_s"] if value is None else value)
+            except (OSError, ValueError, TypeError, AttributeError):
+                return DEFAULTS["lock_wait_s"]
+            return min(max(value, 0), 3600) if math.isfinite(value) else DEFAULTS["lock_wait_s"]
+
+        def leave(mine, ticket):
+            try:
+                unlock(mine)
+            except OSError:
+                pass
+            mine.close()
+            try:
+                ticket.unlink()
+            except OSError:
+                pass
 
         @contextlib.contextmanager
         def held():
@@ -226,17 +264,25 @@ class Bridge:
                 return
             queue = self.data / "ui.queue"
             queue.mkdir(parents=True, exist_ok=True)
-            try:
-                wait_s = float(self.var({}, "lock_wait_s") or 0)
-            except (OSError, ValueError, TypeError):
-                wait_s = DEFAULTS["lock_wait_s"]
+            wait_s = wait_limit()
             ticket = queue / f"{time.time_ns():020d}-{os.getpid():08d}-{os.urandom(3).hex()}"
             mine = open(ticket, "a+b")
             try:
-                try_lock(mine)  # held while waiting: tells others this ticket is alive
+                for _ in range(40):  # another waiter may be probing it this instant (it keeps new tickets)
+                    try:
+                        try_lock(mine)  # held while waiting: tells others this ticket is alive
+                        break
+                    except OSError:
+                        time.sleep(0.005)
+                else:
+                    raise KakaoError("busy", "could not join the line for KakaoTalk; try again")
                 with open(self.data / "ui.lock", "a+b") as f:
                     start = self.now()
                     while True:
+                        try:
+                            os.utime(ticket)  # still waiting: see live()
+                        except OSError:
+                            pass
                         first = all(not live(t) for t in sorted(queue.iterdir()) if t.name < ticket.name)
                         if first:
                             try:
@@ -247,35 +293,26 @@ class Bridge:
                         if self.now() - start > wait_s:
                             raise busy(self.now() - start)
                         time.sleep(0.05)
-                    self._lock_depth = 1
                     try:
-                        (self.data / "ui.owner").write_text(json.dumps(
-                            {"pid": os.getpid(), "command": getattr(self, "lock_label", None) or "agent-kakao",
-                             "since": time.time()}), "utf-8")
-                    except OSError:
-                        pass
-                    unlock(mine)  # out of the queue before the work, so a newer waiter becomes first
-                    mine.close()
-                    try:
-                        ticket.unlink()
-                    except OSError:
-                        pass
-                    try:
+                        try:
+                            (self.data / "ui.owner").write_text(json.dumps(
+                                {"pid": os.getpid(), "command": getattr(self, "lock_label", None) or "agent-kakao",
+                                 "since": time.time()}), "utf-8")
+                        except OSError:
+                            pass
+                        leave(mine, ticket)  # out of the line before the work, so a newer waiter becomes first
+                        self._lock_depth = 1
                         yield
                     finally:
                         self._lock_depth = 0
+                        try:
+                            (self.data / "ui.owner").unlink()
+                        except OSError:
+                            pass
                         unlock(f)
             finally:
                 if not mine.closed:
-                    try:
-                        unlock(mine)
-                    except OSError:
-                        pass
-                    mine.close()
-                    try:
-                        ticket.unlink()
-                    except OSError:
-                        pass
+                    leave(mine, ticket)
         return held()
 
     @property
