@@ -617,6 +617,7 @@ Start with `agent-kakao status` (KakaoTalk version, open windows, unconfirmed se
 | `no_accessibility` | give the app that runs the command the Accessibility permission (System Settings, Privacy & Security, Accessibility) and start it again |
 | `focus_failed` | another app came to the front, so nothing was typed or clicked; close or minimize it and run again |
 | `menu_not_found`, `menu_unexpected` | a KakaoTalk menu did not look as expected, so nothing was clicked. Set `AGENT_KAKAO_DEBUG` to a folder (`$env:AGENT_KAKAO_DEBUG = "C:\kakao-debug"`) and run again to save screenshots of unknown menus for an issue |
+| `bubble_is_reply` | your last message is a reply; replies are never edited or deleted here (the quoted message could be hit). Do it in KakaoTalk |
 | `bubble_not_last` | the chat is scrolled up or something new arrived; try again |
 | `safe_mode` | safe mode is on (or strict) and refuses that command; a person can run `agent-kakao safe-mode off` in a terminal |
 | `tool_not_in_profile` | the MCP server runs a smaller profile (`--tools read` or `send`, or `mcp_tools`); start it with `--tools all` if the agent needs that tool |

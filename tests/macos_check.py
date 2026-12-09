@@ -389,6 +389,13 @@ assert (m["reply"], m["areas"], m["quote"], m["quote_box"], m["name"]) == (False
 m = incoming(404, 243, 623, name_y=413)
 assert (m["reply"], m["quote"], m["body"]) == (True, None, "네 좋습니다") and m["areas"] != 1, "dy 219: a reply"
 assert m["single_text"], "a drawn-quote reply's body is its only text: full may still expand it"
+# An emoticon above the text pushes the body down too; that is not a reply.
+emo = mac.parse_cell([("AXImage", None, (60, 410, 110, 110), "이모티콘"), ("AXTextArea", "ㅋㅋ", (60, 530, 40, 16), None)],
+                     W380, cell_frame=(0, 400, 363, 150))
+assert not emo["reply"] and emo["quote_box"] is None, "emoticon + text is not a reply"
+# An own plain bubble with a realistic frame (about 10 pt under its cell's top) stays one area: edit and unsend work.
+mine = mac.parse_cell([("AXTextArea", "내 말", (300, 410, 60, 16), None)], W380, cell_frame=(0, 400, 380, 30))
+assert not mine["reply"] and mine["areas"] == 1, "a plain own bubble is still an edit target"
 assert m["quote_box"] == (0, 428, 363, 195), "below the name line (413 + 15) down to the body, the cell's width"
 m = incoming(647, 148, 773)
 assert m["reply"] and m["areas"] == 2 and m["quote_box"] == (0, 647, 363, 126), "dy 126 without profile: a reply"
@@ -544,7 +551,7 @@ assert [x["text"] for x in parse(rwin.read_raw(rh))] == ["네 좋습니다", "�
 assert rwin.last_meta["reply"] == [{"quote": None, "quote_box": [100, 124, 800, 195]}, None,
                                    {"quote": None, "quote_box": [100, 350, 800, 126]}], rwin.last_meta["reply"]
 assert rwin.last_meta["window"] == [100, 50, Room.W, 600] and rwin.last_meta["view"] == [100, 90, 800, 480]
-assert code(lambda: rwin.edit_last(rh, "확인했습니다", "x")) == "bubble_not_last", "an own reply is never edited"
+assert code(lambda: rwin.edit_last(rh, "확인했습니다", "x")) == "bubble_is_reply", "an own reply is never edited"
 
 # read_all presses gaps while they add rows, and stops at a press that adds none.
 hist = Room("기록", [("최근", False, "오후 3:00")])

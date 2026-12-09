@@ -608,19 +608,29 @@ class Bridge:
                 return
             finally:
                 path.unlink(missing_ok=True)
-            scale = width / window[2]  # PNG pixels per point (2 on a Retina screen)
-            for m, box in todo:
-                left, top = (box[0] - window[0]) * scale, (box[1] - window[1]) * scale
-                inside = [line["text"] for line in lines if line.get("box")
-                          and left <= line["box"][0] + line["box"][2] / 2 <= left + box[2] * scale
-                          and top <= line["box"][1] + line["box"][3] / 2 <= top + box[3] * scale]
-                header = REPLY_TO.fullmatch(inside[0].strip()) if inside else None
-                if header:
-                    m["reply_to"], inside = header[1], inside[1:]
-                if inside:
-                    m["quote"], m["quote_exact"] = "\n".join(inside), False
-                else:
-                    m["quote_error"] = "not_recognized"
+            try:
+                scale = width / window[2]  # PNG pixels per point (2 on a Retina screen)
+                if abs(height - window[3] * scale) > 2 * scale:  # resized since the read: the boxes no longer hold
+                    for m, _ in todo:
+                        m["quote_error"] = "layout_changed"
+                    return
+                for m, box in todo:
+                    left, top = (box[0] - window[0]) * scale, (box[1] - window[1]) * scale
+                    inside = [line["text"] for line in lines if line.get("box")
+                              and left <= line["box"][0] + line["box"][2] / 2 <= left + box[2] * scale
+                              and top <= line["box"][1] + line["box"][3] / 2 <= top + box[3] * scale]
+                    # Only text under a `<name>에게 답장` header is a quote: anything above it (a name, a notice bar)
+                    # is dropped, and with no header the region is not trusted at all (it may be another bubble).
+                    at = next((i for i, text in enumerate(inside[:3]) if REPLY_TO.fullmatch(text.strip())), None)
+                    if at is None or not inside[at + 1:]:
+                        m["quote_error"] = "not_recognized"
+                        continue
+                    m["reply_to"] = REPLY_TO.fullmatch(inside[at].strip())[1]
+                    m["quote"], m["quote_exact"] = "\n".join(inside[at + 1:]), False
+            except Exception:  # noqa: BLE001 - a malformed OCR result must never fail the read
+                for m, _ in todo:
+                    if "quote" not in m:
+                        m["quote_error"] = "ocr_failed"
         if self.deferred_ocr is not None:
             self.deferred_ocr.append(recognize)
         else:

@@ -376,7 +376,7 @@ def test_with_quotes_recognizes_drawn_quotes():
     from agent_kakao.backends import ocr as ocr_mod
     saved = ocr_mod.recognize, ocr_mod.available
     # PNG pixels: (point - window origin) * 2. BOX1 spans y 300-500 px, BOX2 700-800 px.
-    found = [{"text": "갑에게 답장", "box": [20, 310, 200, 30]}, {"text": "내일 회의", "box": [20, 350, 200, 30]},
+    found = [{"text": "갑", "box": [20, 302, 60, 6]}, {"text": "갑에게 답장", "box": [20, 310, 200, 30]}, {"text": "내일 회의", "box": [20, 350, 200, 30]},
              {"text": "3시 어때요", "box": [20, 400, 200, 30]}, {"text": "을에게 답장", "box": [20, 710, 200, 30]},
              {"text": "본문 줄", "box": [20, 900, 200, 30]}, {"text": "상자 없음"}]
     seen = []
@@ -392,7 +392,7 @@ def test_with_quotes_recognizes_drawn_quotes():
             out = c.b.read("a", with_quotes=True)["messages"]
             assert len(c.win.captures) == 1 and seen == [True], "one capture, recognized while its PNG exists"
             assert (out[0]["reply_to"], out[0]["quote"], out[0]["quote_exact"]) == ("갑", "내일 회의\n3시 어때요", False)
-            assert out[1]["reply_to"] == "을" and out[1]["quote_error"] == "not_recognized" and "quote" not in out[1]
+            assert out[1]["quote_error"] == "not_recognized" and "quote" not in out[1], "a header with no quote under it"
             assert out[2]["quote_error"] == "not_visible" and "reply_to" not in out[2], "scrolled out of the window"
             assert (out[3]["quote"], out[3]["quote_exact"]) == ("원문", True) and "quote_error" not in out[3]
             assert out[4]["quote_error"] == "not_visible", "under the header: the header's text is never the quote"
@@ -411,6 +411,16 @@ def test_with_quotes_recognizes_drawn_quotes():
             ocr_mod.available = lambda: None
             c.win.window_capture = lambda hwnd: (_ for _ in ()).throw(KakaoError("no_screen_recording", "grant"))
             assert c.b.read("a", with_quotes=True)["messages"][0]["quote_error"] == "no_screen_recording"
+            ocr_mod.recognize = fake_ocr(found)
+            c.win.window_capture = lambda hwnd: (760, 1000, b"\x89PNG\r\n\x1a\nfake")  # resized since the read
+            assert c.b.read("a", with_quotes=True)["messages"][0]["quote_error"] == "layout_changed"
+            c.win.window_capture = lambda hwnd: (760, 1200, b"\x89PNG\r\n\x1a\nfake")
+            ocr_mod.recognize = fake_ocr([{"text": "다른 말풍선", "box": [20, 350, 200, 30]}])
+            assert c.b.read("a", with_quotes=True)["messages"][0]["quote_error"] == "not_recognized", \
+                "text with no 에게 답장 header is never taken for a quote"
+            ocr_mod.recognize = fake_ocr([{"text": "갑에게 답장", "box": "bad"}])
+            assert c.b.read("a", with_quotes=True)["messages"][0]["quote_error"] == "ocr_failed", \
+                "a malformed OCR result never fails the read"
             c.win.window = None
             assert c.b.read("a", with_quotes=True)["messages"][0]["quote_error"] == "no_region"
     finally:
@@ -422,7 +432,8 @@ def test_with_quotes_through_the_cli_recognizes_after_the_lock():
     saved = ocr_mod.recognize, ocr_mod.available
     held, during = [], []
     ocr_mod.available = lambda: None
-    ocr_mod.recognize = lambda path: during.append(bool(held)) or {"lines": [{"text": "인용", "box": [20, 350, 9, 9]}]}
+    ocr_mod.recognize = lambda path: during.append(bool(held)) or {"lines": [{"text": "갑에게 답장", "box": [20, 310, 9, 9]},
+                                                                            {"text": "인용", "box": [20, 350, 9, 9]}]}
 
     class Lock:
         def __enter__(self):

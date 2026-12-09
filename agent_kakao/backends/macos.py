@@ -207,7 +207,8 @@ def parse_cell(items, bounds, depths=None, cell_frame=None):
         # message and be edited or deleted in its place.
         areas = len(texts_) + len(images)
         reply, quote_box = len(texts_) >= 2, None
-        if texts_ and cell_frame and frame:
+        # Only a bubble with nothing but text: an emoticon or photo above the text also pushes the body down.
+        if texts_ and not images and cell_frame and frame:
             top = cell_frame[1]
             named = items[profile + 1][2] if name is not None else None
             if named:  # the quote starts below the sender's name
@@ -977,6 +978,9 @@ class MacOS:
         if not any(r["kind"] == "message" and r["own"] for r in content):
             raise KakaoError("bubble_not_found", "no own message in the chat window")
         last = content[-1]
+        if last["kind"] == "message" and last["own"] and last.get("reply"):
+            raise KakaoError("bubble_is_reply", "your last message is a reply, which is never edited or deleted here "
+                             "(the quoted message could be hit instead); nothing was changed")
         if last["kind"] != "message" or not last["own"] or last["areas"] != 1:
             raise KakaoError("bubble_not_last", "something is below your last message; nothing was changed")
         return last
