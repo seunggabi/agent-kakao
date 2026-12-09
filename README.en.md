@@ -217,6 +217,7 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `keep_messages` | all | messages kept in the local log |
 | `poll_s` | 2 | how often `ask`/`wait` read the room |
 | `auto_open` | `true` | open a closed allowlisted room by searching the chat list |
+| `lock_wait_s` | 60 | `defaults` only: how long a command waits in line while another one uses KakaoTalk, then `busy` |
 
 Room values override `defaults`, which override the table.
 
@@ -609,7 +610,7 @@ Start with `agent-kakao status` (KakaoTalk version, open windows, unconfirmed se
 | `duplicate_send` | the same text went to that room within `duplicate_window_s` (60 s); check the chat before sending again |
 | `rate_limited` | a send limit was hit; wait |
 | `circuit_open` | two sends in a row could not be confirmed; look at KakaoTalk, then `agent-kakao reset` |
-| `busy` | another agent-kakao command is using KakaoTalk; wait and run it again |
+| `busy` | another agent-kakao command (named in the message) kept KakaoTalk longer than `lock_wait_s`; wait and run it again |
 | `unsupported_on_macos` | that command is not available on macOS; see [Limits](#limits) |
 | `click_blocked` | macOS `full` / `photo`: the click target is covered, off the window or not in front, also after the chat was raised and the click tried once more, so nothing was clicked; uncover the chat window and run it again |
 | `screen_locked` | macOS: the screen is locked, or there is no GUI session (a login over SSH, the login window), so KakaoTalk's windows cannot be reached and nothing was done; unlock the Mac (or run in the desktop session), then run it again. Windows: the session is locked (or the secure desktop is up), so KakaoTalk cannot come to the front and nothing was sent or changed; unlock it, then run it again |

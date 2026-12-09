@@ -71,6 +71,156 @@ def test_lock_held_by_another_process_reports_busy_then_frees():
             child.stdin.close()
 
 
+WAITER = """
+import sys
+from agent_kakao.core import Bridge
+print("waiting", flush=True)
+with Bridge(win=object(), data=sys.argv[1]).lock():
+    print("got", flush=True)
+    sys.stdin.readline()
+"""
+
+
+def test_lock_is_first_come_first_served():
+    """A command that locks again right after letting go (a watch moving to its next room) waits behind one that
+    was already waiting, instead of taking the lock back before the waiter's next look."""
+    import time
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "d"
+        env = {**os.environ, "PYTHONPATH": str(pathlib.Path(__file__).resolve().parents[1])}
+        clock = Clock()
+        b = Bridge(win=FakeWin(), approve=lambda t, x: True, data=data, config=pathlib.Path(tmp) / "c.json")
+        b.lock_label = "watch"
+        held = b.lock()
+        held.__enter__()
+        child = subprocess.Popen([sys.executable, "-c", WAITER, str(data)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, env=env)
+        try:
+            assert child.stdout.readline().strip() == b"waiting"
+            for _ in range(200):  # its ticket is in the queue
+                if any((data / "ui.queue").iterdir()):
+                    break
+                time.sleep(0.05)
+            held.__exit__(None, None, None)
+
+            def racing():
+                clock.t += 30
+                return clock.t
+            b.now = racing
+
+            def take():
+                with b.lock():
+                    pass
+            e = None
+            try:
+                take()
+            except KakaoError as err:
+                e = err
+            assert e is not None and e.code == "busy", "the waiter that came first goes first"
+            assert child.stdout.readline().strip() == b"got"
+            child.stdin.write(b"\n")
+            child.stdin.flush()
+            child.wait(timeout=30)
+            take()  # free again once it is done
+            assert not list((data / "ui.queue").iterdir()), "no ticket is left behind"
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            child.stdout.close()
+            child.stdin.close()
+
+
+TICKET = """
+import sys
+f = open(sys.argv[1], "a+b")
+if sys.platform == "win32":
+    import msvcrt
+    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+else:
+    import fcntl
+    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+print("queued", flush=True)
+sys.stdin.readline()
+"""
+
+
+def test_a_dead_waiters_ticket_does_not_block_the_line():
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "d"
+        (data / "ui.queue").mkdir(parents=True)
+        ticket = data / "ui.queue" / ("0" * 20 + "-00000001-aaaaaa")  # older than any real ticket
+        child = subprocess.Popen([sys.executable, "-c", TICKET, str(ticket)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE)
+        try:
+            assert child.stdout.readline().strip() == b"queued"
+            clock = Clock()
+
+            def racing():
+                clock.t += 30
+                return clock.t
+            b = Bridge(win=FakeWin(), approve=lambda t, x: True, data=data, config=pathlib.Path(tmp) / "c.json",
+                       now=racing)
+
+            def take():
+                with b.lock():
+                    pass
+            assert code(take) == "busy", "a live waiter ahead keeps its place"
+            child.kill()
+            child.wait()
+            take()  # its owner is gone: the ticket is removed and the line moves
+            assert not ticket.exists()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            child.stdout.close()
+            child.stdin.close()
+
+
+def test_busy_names_the_command_holding_the_lock():
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "d"
+        env = {**os.environ, "PYTHONPATH": str(pathlib.Path(__file__).resolve().parents[1])}
+        labelled = HOLDER.replace("with Bridge(win=object(), data=sys.argv[1]).lock():",
+                                  "b = Bridge(win=object(), data=sys.argv[1])\nb.lock_label = 'watch'\nwith b.lock():")
+        child = subprocess.Popen([sys.executable, "-c", labelled, str(data)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, env=env)
+        try:
+            assert child.stdout.readline().strip() == b"held"
+            clock = Clock()
+
+            def racing():
+                clock.t += 30
+                return clock.t
+            b = Bridge(win=FakeWin(), approve=lambda t, x: True, data=data, config=pathlib.Path(tmp) / "c.json",
+                       now=racing)
+            e = None
+            try:
+                with b.lock():
+                    pass
+            except KakaoError as err:
+                e = err
+            assert e is not None and e.code == "busy" and "behind watch" in str(e), e
+        finally:
+            child.stdin.write(b"\n")
+            child.stdin.flush()
+            child.wait(timeout=30)
+            child.stdout.close()
+            child.stdin.close()
+
+
+def test_lock_wait_s_sets_how_long_a_command_waits():
+    with tempfile.TemporaryDirectory() as tmp:
+        data = pathlib.Path(tmp) / "d"
+        cfg = pathlib.Path(tmp) / "c.json"
+        cfg.write_text(json.dumps({"rooms": {}, "defaults": {"lock_wait_s": 1000}}))
+        b = Bridge(win=FakeWin(), approve=lambda t, x: True, data=data, config=cfg)
+        assert b.var({}, "lock_wait_s") == 1000
+        cfg.write_text(json.dumps({"rooms": {}}))
+        assert b.var({}, "lock_wait_s") == 60
+
+
 def test_lock_nests_inside_one_process():
     with room({"a": ROOM}) as c:
         with c.b.lock():

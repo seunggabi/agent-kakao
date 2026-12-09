@@ -458,9 +458,13 @@ COMMANDS = {
 
 def locked(bridge, command, fn):
     if command in NO_LOCK:
-        return fn
+        def labelled():
+            bridge.lock_label = command  # watch, wait, ask lock per step; busy names them to whoever waits
+            return fn()
+        return labelled
 
     def run():
+        bridge.lock_label = command
         bridge.deferred_ocr = []  # capture under the lock, recognize after it, so OCR never makes others wait
         try:
             with bridge.lock():

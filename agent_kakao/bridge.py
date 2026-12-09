@@ -37,6 +37,7 @@ DEFAULTS = {
     "queue_when_locked": True,
     "max_unconfirmed": 2,
     "autoreply_max_per_hour": None,  # opt-in cap: autoreply sends at most this many replies per room per hour
+    "lock_wait_s": 60,  # how long a command waits in line for KakaoTalk before it gives up with busy
 }
 TESTED_KAKAO = ("26.10.0",)  # KakaoTalk versions this release was tried against
 
@@ -159,7 +160,10 @@ class Bridge:
         self.now, self.sleep = now, sleep
 
     def lock(self):
-        """One KakaoTalk action at a time across CLI and MCP processes: they share the clipboard, focus and mouse."""
+        """One KakaoTalk action at a time across CLI and MCP processes: they share the clipboard, focus and mouse.
+        First come, first served: each waiter takes a numbered ticket in ui.queue, and only the oldest live ticket may
+        take ui.lock, so a watch that locks again for its next room waits behind a send that came earlier.
+        A waiter keeps its ticket file locked, so the ticket of a process that died is found and removed."""
         import contextlib
         if sys.platform == "win32":
             import msvcrt
@@ -180,6 +184,37 @@ class Bridge:
             def unlock(f):
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
+        def live(path):
+            """Whether a ticket's owner is still waiting: it holds the ticket's lock. A dead owner's ticket is removed."""
+            try:
+                with open(path, "a+b") as other:
+                    try:
+                        try_lock(other)
+                    except OSError:
+                        return True
+                    unlock(other)
+            except OSError:  # gone, or (Windows) being removed by its owner
+                return False
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            return False
+
+        def holder():
+            try:
+                return json.loads((self.data / "ui.owner").read_text("utf-8"))
+            except (OSError, ValueError):
+                return {}
+
+        def busy(waited):
+            who = holder()
+            detail = f"another agent-kakao command is using KakaoTalk; waited {waited:.0f} s"
+            if who.get("command"):
+                detail += f" behind {who['command']} (pid {who.get('pid')}, " \
+                          f"{max(0, time.time() - who.get('since', time.time())):.0f} s)"
+            return KakaoError("busy", detail)
+
         @contextlib.contextmanager
         def held():
             if getattr(self, "_lock_depth", 0):  # already held by this process: nest without locking again
@@ -189,23 +224,58 @@ class Bridge:
                 finally:
                     self._lock_depth -= 1
                 return
-            self.data.mkdir(parents=True, exist_ok=True)
-            with open(self.data / "ui.lock", "a+b") as f:
-                deadline = self.now() + 60
-                while True:
+            queue = self.data / "ui.queue"
+            queue.mkdir(parents=True, exist_ok=True)
+            try:
+                wait_s = float(self.var({}, "lock_wait_s") or 0)
+            except (OSError, ValueError, TypeError):
+                wait_s = DEFAULTS["lock_wait_s"]
+            ticket = queue / f"{time.time_ns():020d}-{os.getpid():08d}-{os.urandom(3).hex()}"
+            mine = open(ticket, "a+b")
+            try:
+                try_lock(mine)  # held while waiting: tells others this ticket is alive
+                with open(self.data / "ui.lock", "a+b") as f:
+                    start = self.now()
+                    while True:
+                        first = all(not live(t) for t in sorted(queue.iterdir()) if t.name < ticket.name)
+                        if first:
+                            try:
+                                try_lock(f)
+                                break
+                            except OSError:
+                                pass
+                        if self.now() - start > wait_s:
+                            raise busy(self.now() - start)
+                        time.sleep(0.05)
+                    self._lock_depth = 1
                     try:
-                        try_lock(f)
-                        break
+                        (self.data / "ui.owner").write_text(json.dumps(
+                            {"pid": os.getpid(), "command": getattr(self, "lock_label", None) or "agent-kakao",
+                             "since": time.time()}), "utf-8")
                     except OSError:
-                        if self.now() > deadline:
-                            raise KakaoError("busy", "another agent-kakao command is using KakaoTalk")
-                        time.sleep(0.2)
-                self._lock_depth = 1
-                try:
-                    yield
-                finally:
-                    self._lock_depth = 0
-                    unlock(f)
+                        pass
+                    unlock(mine)  # out of the queue before the work, so a newer waiter becomes first
+                    mine.close()
+                    try:
+                        ticket.unlink()
+                    except OSError:
+                        pass
+                    try:
+                        yield
+                    finally:
+                        self._lock_depth = 0
+                        unlock(f)
+            finally:
+                if not mine.closed:
+                    try:
+                        unlock(mine)
+                    except OSError:
+                        pass
+                    mine.close()
+                    try:
+                        ticket.unlink()
+                    except OSError:
+                        pass
         return held()
 
     @property

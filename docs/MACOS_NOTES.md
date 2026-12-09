@@ -71,6 +71,8 @@ Both options work. The backend starts on `ctypes` so the package stays stdlib-on
 
 - **Lock**: `fcntl.flock(LOCK_EX | LOCK_NB)` on `ui.lock`. Checked across two processes: the second gets `busy` while
   the first holds it and acquires it after release.
+  Waiters line up first come, first served: each takes a ticket file in `ui.queue` (kept locked while it waits) and
+  only the oldest live ticket may take `ui.lock`; a ticket whose process died is unlocked and removed by the next waiter.
 - **Approval dialog**: `osascript` with `display dialog`, default button No, `giving up after 120`. The text goes in
   as an `argv` item, never into the script source, because it comes from chats. Giving up, an error or a timeout all
   mean not approved.
