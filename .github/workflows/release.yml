@@ -209,6 +209,8 @@ jobs:
           # The exe on the release is now this build (uploaded above, or the same bytes already there), so its .sha256
           # always goes up with it, replacing any old one: a stale .sha256 next to a new exe would fail every install.
           gh release upload "$TAG" agent-kakao.exe.sha256 --clobber
+          # The notices travel beside the exe too (install.ps1 puts them next to it): kakaotalk-ax's MIT terms.
+          gh release upload "$TAG" LICENSE THIRD_PARTY_NOTICES --clobber
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
           echo "Uploaded agent-kakao.exe ($(stat -c %s agent-kakao.exe) bytes): $(cat agent-kakao.exe.sha256)" >> "$GITHUB_STEP_SUMMARY"
 

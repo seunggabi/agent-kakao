@@ -1,6 +1,9 @@
 """KakaoTalk for macOS: a group room's member list and the chat list's folders, through AX only (no mouse, keys or
 clipboard). Pure parsers first, so they are tested without AX; then the AX steps, which take a MacOS backend.
 
+Ported from kakaotalk-ax (src/macos_ax_logic.rs, src/macos_live.rs): the member-list and folder parsing, switching and
+recovery, error codes and retry timings. Copyright (c) 2026 HyunSeob Lee, MIT License: see THIRD_PARTY_NOTICES.
+
 Member list: a group room's window has a button titled `대화상대 N명` (description `N`). Pressing it opens an
 AXPopover under the button, holding one table, one row per member: a cell with the name as its first static text and
 badge images described `badge me` (you), `badge openchat king` (owner: 방장, 팀장) or `badge openchat staff` (부방장).

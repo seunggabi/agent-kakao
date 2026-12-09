@@ -36,10 +36,12 @@ jobs:
       - name: build agent-kakao.exe
         # --collect-data bundles agent_kakao/skills/*.md (read with importlib.resources); --collect-submodules
         # bundles the backends, which are imported on first use and so are invisible to the import scan.
+        # --add-data keeps the license and third-party notices (kakaotalk-ax, MIT) inside every copy of the exe.
         run: >-
           python -m PyInstaller --onefile --console --noupx --clean --noconfirm
           --name agent-kakao --paths .
           --collect-submodules agent_kakao --collect-data agent_kakao.skills
+          --add-data "LICENSE;." --add-data "THIRD_PARTY_NOTICES;."
           packaging/agent_kakao_exe.py
       - name: smoke test and SHA-256
         shell: bash
@@ -54,10 +56,15 @@ jobs:
           $errors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$errors)
           if ($errors) { $errors; exit 1 }
+      - name: notices beside the exe
+        shell: bash
+        run: cp LICENSE THIRD_PARTY_NOTICES dist/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: agent-kakao-windows
           path: |
             dist/agent-kakao.exe
             dist/agent-kakao.exe.sha256
+            dist/LICENSE
+            dist/THIRD_PARTY_NOTICES
           if-no-files-found: error

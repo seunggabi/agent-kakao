@@ -71,6 +71,13 @@ function Install-Exe {
             throw "Could not replace $exeDir\agent-kakao.exe; it is probably running (an MCP client or watch). Close it and run this again. ($($_.Exception.Message))"
         }
         Write-Host "Installed agent-kakao.exe to $exeDir (SHA-256 $actual verified)."
+        foreach ($notice in @("LICENSE", "THIRD_PARTY_NOTICES")) {  # its license and third-party notices, beside it
+            try {
+                Invoke-WebRequest "$base/$notice" -OutFile (Join-Path $exeDir $notice) -UseBasicParsing
+            } catch {
+                Write-Host "Could not download $notice ($($_.Exception.Message)); it is also inside agent-kakao.exe." -ForegroundColor Yellow
+            }
+        }
         Add-UserPath $exeDir
         return $true
     } finally {

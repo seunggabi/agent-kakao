@@ -1,6 +1,7 @@
 """macOS text recognition: Apple's Vision (VNRecognizeTextRequest) called in process through the Objective-C runtime
 with ctypes, so no pyobjc and no helper process. Ported from kakaotalk-ax's vision_ocr: accurate level, ko-KR then
-en-US, language correction off (it "fixes" names and slang). Nothing is loaded at import."""
+en-US, language correction off (it "fixes" names and slang). Nothing is loaded at import.
+kakaotalk-ax: Copyright (c) 2026 HyunSeob Lee, MIT License: see THIRD_PARTY_NOTICES."""
 import ctypes
 import platform
 import threading
