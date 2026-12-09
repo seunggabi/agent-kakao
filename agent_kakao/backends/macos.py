@@ -69,6 +69,11 @@ STRIP_POINTS, FULL_CAPTION = [(0.5, 0.5), (0.5, 0.15), (0.5, 0.85)], "님의 메
 MAX_DEPTH, MAX_NODES = 12, 3000
 # Measured on a 380 px window: an own body's right gap is always 18 px, an incoming body's left gap always 60 px.
 OWN_RIGHT_MAX, OWN_LEFT_MIN, IN_LEFT = 30, 70, (50, 70)
+# A reply (인용 답장) draws its quote header (~에게 답장 and the quoted preview) above the body without AX text, so
+# KakaoTalk 26.10.0 shows one text area, pushed down: body.y - cell.y was 42 for a plain bubble with profile and
+# name, about 10 for one without, 219 (4-line quote) and 126 (3-line quote) for replies (#63). Own replies were
+# not measured; they take the no-profile threshold.
+REPLY_DY_PROFILE, REPLY_DY_PLAIN = 60, 30
 MODAL_SUBROLES = frozenset({"AXDialog", "AXSystemDialog"})
 LIST_MENU_WAIT_S = 2.0
 MENU_WAIT_S, MODE_WAIT_S, OPEN_WAIT_S, GAP_WAIT_S = 1.5, 2.0, 3.0, 5.0
@@ -132,15 +137,20 @@ def _norm(text):
 
 # --- pure row parsing, so it can be tested and extended without AX ---
 
-def parse_cell(items, bounds, depths=None):
+def parse_cell(items, bounds, depths=None, cell_frame=None):
     """One message-table row from its cells' descendants, as (role, value, frame, description) tuples in tree order.
-    bounds is the window's (left, right) edge. Returns {"kind": "end" | "date" | "gap" | "message" | "other", ...}.
+    bounds is the window's (left, right) edge, cell_frame the row's AXCell frame (x, y, w, h) or None.
+    Returns {"kind": "end" | "date" | "gap" | "message" | "other", ...}.
 
     A message is a text area, or an image (photo or emoticon, emitted as `사진`, the text Windows copies for a photo),
     or a file: a group described `파일` whose first static text is the file name, emitted as `파일: <name>` like a
     Windows copy. Photos and files are never edit or delete targets.
-    A reply holds two text areas, the quote first: the last one is the body (what the person wrote), and such a cell
-    is never an edit or delete target (areas != 1).
+    A reply (인용 답장) is never an edit or delete target (areas != 1); its body is the last text area (what the
+    person wrote). It holds two text areas, the quote first (quote is that text), or, on KakaoTalk 26.10.0, only the
+    body: the quote is drawn, not in AX, and pushes the body down, so a body more than REPLY_DY_PROFILE (with a
+    profile) or REPLY_DY_PLAIN below the cell's top is a reply (quote None). quote_box is the screen region (x, y, w,
+    h) between the name line (or the cell's top) and the body, the cell's width, where the quote is drawn; None
+    without a cell frame or a body frame. Only a text body is checked: a photo or emoticon reply keeps its count.
     A sender's first message in a run carries a 프로필 button and the name right after it; such a cell is incoming.
     Otherwise the side comes from the body's gaps to the window's edges, both sides checked (measured: own right gap
     18 px, incoming left gap 60 px): own when the right gap is at most 30 and the left gap over 70, incoming when the
@@ -196,11 +206,24 @@ def parse_cell(items, bounds, depths=None):
         # reply made with an emoticon or a photo (a quote's text area plus an image) can never pass for the quoted
         # message and be edited or deleted in its place.
         areas = len(texts_) + len(images)
+        reply, quote_box = len(texts_) >= 2, None
+        if texts_ and cell_frame and frame:
+            top = cell_frame[1]
+            named = items[profile + 1][2] if name is not None else None
+            if named:  # the quote starts below the sender's name
+                top = max(top, named[1] + named[3])
+            reply = reply or frame[1] - cell_frame[1] > (REPLY_DY_PROFILE if profile is not None else REPLY_DY_PLAIN)
+            if reply and frame[1] > top:
+                quote_box = (cell_frame[0], top, cell_frame[2], frame[1] - top)
+        if reply:
+            areas = max(areas, 2)
+        quote = items[texts_[0]][1] if len(texts_) >= 2 and isinstance(items[texts_[0]][1], str) else None
         return {"kind": "message", "body": body, "time": clock, "edited": edited, "own": own, "profile": profile is not None,
                 "name": name, "sender": OWN_SENDER if own else None, "image": image, "area": a,
                 # An emoticon is an image too; only one described 사진 is a photo the viewer opens.
                 "photo": image and isinstance(label, str) and label.strip() == PHOTO,
-                "areas": 0 if (image or role == "AXGroup") and not texts_ else areas, "extra": extra}
+                "areas": 0 if (image or role == "AXGroup") and not texts_ else areas, "extra": extra,
+                "reply": reply, "quote": quote, "quote_box": quote_box}
     for i, (role, _, _, desc) in enumerate(items):
         if role == "AXButton" and isinstance(desc, str):
             if desc.strip() == GAP:
@@ -285,14 +308,16 @@ def _guard_line(line):
     return GUARD + line if MSG_RE.match(stripped) or DATE_RE.match(stripped) else line
 
 
-def build_transcript(rows, sources=None, clocks=None):
+def build_transcript(rows, sources=None, clocks=None, replies=None):
     """(text, skipped) in the line format messages.parse reads. Only the last message of a minute carries the time,
     so a time-less message takes the time of the next timed message of the same sender, side and day. One with no
     such message (a deleted placeholder, say) takes the latest time before it that day; with none it is skipped,
     because a line without a header would be glued onto the previous message. Gaps and unknown cells emit nothing
     and end a run; `수정됨` is not part of the body. A list given as sources gets each emitted message's
     sender_source, in transcript order; one given as clocks gets where its time came from: own, next (the next
-    timed message of its run: it was sent no later) or previous (an earlier time: it may be later than that)."""
+    timed message of its run: it was sent no later) or previous (an earlier time: it may be later than that); one
+    given as replies gets None for a plain message and {"quote": text or None, "quote_box": [x, y, w, h] or None}
+    for a reply (see parse_cell)."""
     lines, pending, last, skipped = [], [], None, 0
     assign_senders(rows)
 
@@ -308,6 +333,10 @@ def build_transcript(rows, sources=None, clocks=None):
             sources.append(source)
         if clocks is not None:
             clocks.append(how)
+        if replies is not None:
+            box = m.get("quote_box")
+            replies.append({"quote": m.get("quote"), "quote_box": list(box) if box else None}
+                           if m.get("reply") else None)
         lines.extend(_guard_line(line) for line in body[1:])
 
     def flush():
@@ -444,7 +473,9 @@ def _flatten(el, items, els, depth=0, depths=None):
         if role in SKIP_ROLES:  # an open context menu hangs under the text area
             continue
         value = _get(k, "AXValue") if role in ("AXTextArea", "AXStaticText", "AXCheckBox") else None
-        frame = _frame(k) if role in ("AXTextArea", "AXImage", "AXGroup") else None
+        # The name after a 프로필 button gets its frame too: a reply's quote is drawn below it (parse_cell).
+        named = role == "AXStaticText" and items and items[-1][0] == "AXButton" and items[-1][3] == PROFILE
+        frame = _frame(k) if role in ("AXTextArea", "AXImage", "AXGroup") or named else None
         desc = _str(k, "AXDescription") if role in ("AXButton", "AXGroup", "AXImage") else None
         items.append((role, value, frame, desc))
         els.append(k)
@@ -751,10 +782,11 @@ class MacOS:
             items, els, depths = [], [], []
             for cell in _kids(row):
                 _flatten(cell, items, els, 0, depths)
-            parsed = parse_cell(items, bounds, depths)
+            cell = next((c for c in _kids(row) if _str(c, "AXRole") == "AXCell"), None)
+            parsed = parse_cell(items, bounds, depths, _frame(cell) if cell is not None else None)
             index = parsed.get("area", parsed.get("button"))
             parsed["el"] = els[index] if index is not None else None
-            parsed["cell"] = next((c for c in _kids(row) if _str(c, "AXRole") == "AXCell"), None)
+            parsed["cell"] = cell
             parsed["checks"] = [(el, bool(it[1])) for it, el in zip(items, els) if it[0] == "AXCheckBox"]
             out.append(parsed)
         return out
@@ -765,16 +797,23 @@ class MacOS:
         the rows skipped (no time to give them), the rows between messages that could not be read as one (an
         expired file, a bubble kind it does not know: voice, transfer, poll, ...), whether a 지난 대화 보기 row
         (history not loaded) shows and whether one sits between messages, so the loaded messages are not one
-        unbroken run, and where each message's time came from (see build_transcript)."""
+        unbroken run, where each message's time came from and which messages are replies (see build_transcript),
+        and the frames of the window and of the message list's viewport in screen points, which a reply's quote_box
+        is measured in (Bridge maps it onto a capture to recognize the quote, when it lies inside the viewport)."""
         parts = self._chat(hwnd, act=False)
         rows = self._rows(hwnd.element, parts["table"])
-        sources, clocks = [], []
-        text, skipped = build_transcript(rows, sources, clocks)
+        sources, clocks, replies = [], [], []
+        text, skipped = build_transcript(rows, sources, clocks, replies)
+        frame = _frame(hwnd.element)
+        area = _get(parts["table"], "AXParent")  # the message list's viewport: rows outside it are scrolled away
+        view = _frame(area) if hasattr(area, "frame") else None
         kinds = [r["kind"] for r in rows if r["kind"] in ("gap", "message", "other")]
         first = kinds.index("message") if "message" in kinds else len(kinds)
         inner = kinds[first:len(kinds) - kinds[::-1].index("message")] if "message" in kinds else []
         self.last_meta = {"sender_source": sources, "skipped": skipped, "older_hidden": "gap" in kinds,
-                          "split": "gap" in inner, "unreadable": inner.count("other"), "time_from": clocks}
+                          "split": "gap" in inner, "unreadable": inner.count("other"), "time_from": clocks,
+                          "reply": replies, "window": list(frame) if frame else None,
+                          "view": list(view) if view else None}
         if not text:
             raise KakaoError("empty_transcript", "the chat window shows no messages")
         return text

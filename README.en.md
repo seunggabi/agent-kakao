@@ -42,7 +42,7 @@ Every command prints one JSON envelope like this, or an error with `code`, `mess
 
 | Area | Commands |
 |---|---|
-| Read | `read`, `history` (whole history), `full` (messages cut at ~500 characters), `recent` (several rooms at once). `coverage` in the result gives the range read, what was cut off at the start (`truncated_before`), whether everything was read (`complete`) and why reading stopped (`stop_reason`). `read --offset --snapshot` pages back, and each message has `sender_source` and `text_exact` (false for OCR) |
+| Read | `read`, `history` (whole history), `full` (messages cut at ~500 characters), `recent` (several rooms at once). `coverage` in the result gives the range read, what was cut off at the start (`truncated_before`), whether everything was read (`complete`) and why reading stopped (`stop_reason`). `read --offset --snapshot` pages back, and each message has `sender_source` and `text_exact` (false for OCR). On macOS a reply has `is_reply` and, when readable, `quote`; `read --with-quotes` recognizes drawn quotes from a window capture (`quote`, `quote_exact: false`, `reply_to`, or `quote_error`) |
 | Catch up | `missed` (since my last message), `unread` (rooms with unread messages, without opening them), `digest` (per-room overview), `todos` (promises and deadlines, `--ics` for calendars) |
 | Room list and members (macOS) | `folders` (chat-list folders and unread counts), `rooms --folder 안읽음` (that folder's rooms, unopened), `members` (a group room's members, owner and staff) |
 | Search and logs | `search` (`--rank` for BM25), `stats`, `export` (Markdown or JSONL), `style` (how I write in a room) |

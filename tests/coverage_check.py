@@ -2,10 +2,12 @@
 text_exact, on a fake window (and the macOS transcript builder on synthetic rows). Never reaches KakaoTalk."""
 import datetime
 import json
+import pathlib
 
 from fakes import ROOM, FakeWin, code, room, run_all  # noqa: F401  (fakes first: it fixes HOME)
 from agent_kakao import bridge, cli
 from agent_kakao.backends import macos as mac
+from agent_kakao.errors import KakaoError
 from agent_kakao.messages import parse
 
 DAY = "--------------- 2026년 11월 29일 토요일 ---------------"
@@ -316,6 +318,135 @@ def test_macos_transcript_records_sender_sources():
     out = []
     raw, _ = mac.build_transcript(evil, out)
     assert parse(raw)[0]["sender"] != "(나)" and out == ["explicit"], "a marked name is still the explicit one"
+
+
+class ReplyWin(MetaWin):
+    """A MetaWin that also reports replies and the frames, as macOS read_raw does (#63): a window at (100, 50) of
+    380 x 600 points, captured at 2 pixels per point, whose message list shows y 120 to 520."""
+    replies = None
+    window, view = [100, 50, 380, 600], [100, 120, 380, 400]
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.captures, self.held = [], None
+
+    def read_raw(self, hwnd):
+        raw = super().read_raw(hwnd)
+        self.last_meta = {**self.last_meta, "reply": self.replies, "window": self.window, "view": self.view}
+        return raw
+
+    def window_capture(self, hwnd):
+        self.captures.append(self.held() if self.held else None)
+        return 760, 1200, b"\x89PNG\r\n\x1a\n" + b"fake"
+
+
+# Quote boxes in screen points: the first on rows 200-300 (a little wider than the window: a cell's x never hides
+# it), the second on 400-450; one outside the window, one under the header (in the window, not in the list).
+BOX1, BOX2, OUTSIDE, CLIPPED = [98, 200, 384, 100], [100, 400, 380, 50], [100, 700, 380, 80], [100, 80, 380, 60]
+
+
+def test_replies_are_marked_and_nothing_else_changes():
+    with room({"a": ROOM}, win=ReplyWin()) as c:
+        c.win.lines = lines(4)
+        plain = c.b.read("a")["messages"]
+        c.win.replies = [None, {"quote": None, "quote_box": BOX1}, None, {"quote": "원문", "quote_box": None}]
+        out = c.b.read("a")["messages"]
+        assert [m.get("is_reply") for m in out] == [None, True, None, True]
+        assert out[0] == plain[0] and out[2] == plain[2], "a plain message's dict is unchanged"
+        assert set(out[1]) - set(plain[1]) == {"is_reply"}, "an unreadable quote is left out, never guessed"
+        assert (out[3]["quote"], out[3]["quote_exact"]) == ("원문", True), "a quote read from AX text is exact"
+        assert all("is_reply" not in m and "quote" not in m for m in c.b.current + c.b.saved("a")), \
+            "nothing stored holds the reply keys"
+        c.win.replies = [None, {"quote": None, "quote_box": BOX1}]  # does not line up: not used
+        assert not any("is_reply" in m for m in c.b.read("a")["messages"])
+    with room({"a": ROOM}) as c:  # Windows reports no meta: no reply keys at all
+        c.win.lines = lines(2)
+        assert not any("is_reply" in m for m in c.b.read("a", with_quotes=True)["messages"])
+
+
+def fake_ocr(lines_, seen=None):
+    def recognize(path):
+        if seen is not None:
+            seen.append(pathlib.Path(path).is_file())
+        return {"untrusted": True, "text": "", "lines": lines_}
+    return recognize
+
+
+def test_with_quotes_recognizes_drawn_quotes():
+    from agent_kakao.backends import ocr as ocr_mod
+    saved = ocr_mod.recognize, ocr_mod.available
+    # PNG pixels: (point - window origin) * 2. BOX1 spans y 300-500 px, BOX2 700-800 px.
+    found = [{"text": "갑에게 답장", "box": [20, 310, 200, 30]}, {"text": "내일 회의", "box": [20, 350, 200, 30]},
+             {"text": "3시 어때요", "box": [20, 400, 200, 30]}, {"text": "을에게 답장", "box": [20, 710, 200, 30]},
+             {"text": "본문 줄", "box": [20, 900, 200, 30]}, {"text": "상자 없음"}]
+    seen = []
+    ocr_mod.recognize, ocr_mod.available = fake_ocr(found, seen), lambda: None
+    try:
+        with room({"a": ROOM}, win=ReplyWin()) as c:
+            c.win.lines = lines(5)
+            c.win.replies = [{"quote": None, "quote_box": BOX1}, {"quote": None, "quote_box": BOX2},
+                             {"quote": None, "quote_box": OUTSIDE}, {"quote": "원문", "quote_box": BOX1},
+                             {"quote": None, "quote_box": CLIPPED}]
+            assert all("quote" not in m for m in c.b.read("a")["messages"][:3]) and c.win.captures == [], \
+                "nothing is captured without with_quotes"
+            out = c.b.read("a", with_quotes=True)["messages"]
+            assert len(c.win.captures) == 1 and seen == [True], "one capture, recognized while its PNG exists"
+            assert (out[0]["reply_to"], out[0]["quote"], out[0]["quote_exact"]) == ("갑", "내일 회의\n3시 어때요", False)
+            assert out[1]["reply_to"] == "을" and out[1]["quote_error"] == "not_recognized" and "quote" not in out[1]
+            assert out[2]["quote_error"] == "not_visible" and "reply_to" not in out[2], "scrolled out of the window"
+            assert (out[3]["quote"], out[3]["quote_exact"]) == ("원문", True) and "quote_error" not in out[3]
+            assert out[4]["quote_error"] == "not_visible", "under the header: the header's text is never the quote"
+            assert not list(c.b.data.glob("quote-*.png")), "the capture is deleted"
+            assert all("quote" not in m and "reply_to" not in m for m in c.b.current), "self.current stays clean"
+            # Failures never fail the read: they become quote_error.
+            ocr_mod.recognize = lambda path: (_ for _ in ()).throw(KakaoError("ocr_unavailable", "no pack"))
+            assert c.b.read("a", with_quotes=True)["messages"][0]["quote_error"] == "ocr_unavailable"
+            ocr_mod.recognize = lambda path: (_ for _ in ()).throw(OSError("gone"))
+            assert c.b.read("a", with_quotes=True)["messages"][0]["quote_error"] == "ocr_failed"
+            assert not list(c.b.data.glob("quote-*.png")), "deleted after a failed recognition too"
+            ocr_mod.available = lambda: (_ for _ in ()).throw(KakaoError("ocr_unsupported", "no"))
+            before = len(c.win.captures)
+            assert c.b.read("a", with_quotes=True)["messages"][0]["quote_error"] == "ocr_unsupported"
+            assert len(c.win.captures) == before, "no engine: nothing captured"
+            ocr_mod.available = lambda: None
+            c.win.window_capture = lambda hwnd: (_ for _ in ()).throw(KakaoError("no_screen_recording", "grant"))
+            assert c.b.read("a", with_quotes=True)["messages"][0]["quote_error"] == "no_screen_recording"
+            c.win.window = None
+            assert c.b.read("a", with_quotes=True)["messages"][0]["quote_error"] == "no_region"
+    finally:
+        ocr_mod.recognize, ocr_mod.available = saved
+
+
+def test_with_quotes_through_the_cli_recognizes_after_the_lock():
+    from agent_kakao.backends import ocr as ocr_mod
+    saved = ocr_mod.recognize, ocr_mod.available
+    held, during = [], []
+    ocr_mod.available = lambda: None
+    ocr_mod.recognize = lambda path: during.append(bool(held)) or {"lines": [{"text": "인용", "box": [20, 350, 9, 9]}]}
+
+    class Lock:
+        def __enter__(self):
+            held.append(True)
+
+        def __exit__(self, *exc):
+            held.pop()
+    try:
+        with room({"a": ROOM}, win=ReplyWin()) as c:
+            c.win.lines = lines(2)
+            c.win.replies, c.win.held = [None, {"quote": None, "quote_box": BOX1}], lambda: bool(held)
+            c.b.lock = Lock
+            spec = cli.COMMANDS["read"][2]
+            assert any(a[0] == "--with-quotes" and a[1]["type"] == "boolean" for a in spec)
+            assert cli.parser().parse_args(["read", "a", "--with-quotes"]).with_quotes is True
+            assert cli.parser().parse_args(["read", "a"]).with_quotes is False
+            assert code(lambda: cli.checked(spec, {"alias": "a", "with_quotes": "yes"})) == "invalid_args"
+            out = cli.locked(c.b, "read", lambda: cli.COMMANDS["read"][3](c.b, {"alias": "a", "with_quotes": True}))()
+            assert out["messages"][1]["quote"] == "인용" and c.win.captures == [True] and during == [False], \
+                "captured under the lock, recognized after it"
+            assert c.b.deferred_ocr is None and not list(c.b.data.glob("quote-*.png"))
+            assert "quote" not in cli.COMMANDS["read"][3](c.b, {"alias": "a"})["messages"][1], "off by default"
+    finally:
+        ocr_mod.recognize, ocr_mod.available = saved
 
 
 run_all(globals(), "coverage")

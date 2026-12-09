@@ -369,6 +369,53 @@ assert (m["own"], m["time"], m["edited"], m["sender"]) == (True, "오전 9:03", 
 m = mac.parse_cell([left_area], C)
 assert (m["own"], m["time"], m["sender"]) == (False, None, None), "incoming senders are filled in by the transcript"
 assert mac.parse_cell([("AXTextArea", "x", None, None)], C)["own"] is None, "no frame: side unknown, never own"
+# Replies (#63). KakaoTalk 26.10.0 draws a reply's quote (~에게 답장 and the preview) without AX text: one text area,
+# pushed down. Frames from the issue, on a window whose left edge is 0: body.y - cell.y is 42 for a plain profiled
+# bubble, about 10 for a plain one without profile, 219 and 126 for replies.
+W380 = (0, 380)
+PROF = [("AXButton", None, None, "프로필")]
+
+
+def incoming(cell_y, cell_h, body_y, name_y=None, body="네 좋습니다", quote=None):
+    items = PROF + [("AXStaticText", "갑", (60, name_y, 100, 15), None)] if name_y is not None else []
+    if quote is not None:
+        items = items + [("AXTextArea", quote, (60, cell_y + 30, 219, 40), None)]
+    items = items + [("AXTextArea", body, (60, body_y, 219, 16), None), ("AXStaticText", "오후 1:00", None, None)]
+    return mac.parse_cell(items, W380, None, (0, cell_y, 363, cell_h))
+
+
+m = incoming(3751, 65, 3793, name_y=3760)
+assert (m["reply"], m["areas"], m["quote"], m["quote_box"], m["name"]) == (False, 1, None, None, "갑"), "dy 42: plain"
+m = incoming(404, 243, 623, name_y=413)
+assert (m["reply"], m["quote"], m["body"]) == (True, None, "네 좋습니다") and m["areas"] != 1, "dy 219: a reply"
+assert m["quote_box"] == (0, 428, 363, 195), "below the name line (413 + 15) down to the body, the cell's width"
+m = incoming(647, 148, 773)
+assert m["reply"] and m["areas"] == 2 and m["quote_box"] == (0, 647, 363, 126), "dy 126 without profile: a reply"
+m = incoming(800, 36, 810)
+assert (m["reply"], m["areas"], m["quote_box"]) == (False, 1, None), "dy 10 without profile: plain"
+m = incoming(900, 40, 935)
+assert m["reply"] and m["areas"] == 2, "without profile (an own bubble too) the threshold is 30"
+m = incoming(404, 243, 623, name_y=413, quote="원래 메시지")
+assert (m["reply"], m["quote"], m["body"], m["areas"]) == (True, "원래 메시지", "네 좋습니다", 2), "two areas: quote first"
+m = mac.parse_cell([("AXTextArea", "인용", None, None), ("AXTextArea", "답", None, None)], W380)
+assert (m["reply"], m["quote"], m["quote_box"], m["areas"]) == (True, "인용", None, 2), "two areas need no frame"
+m = mac.parse_cell(PROF + [("AXStaticText", "갑", None, None), ("AXTextArea", "답", (60, 623, 219, 16), None)], W380,
+                   None, (0, 404, 363, 243))
+assert m["reply"] and m["quote_box"] == (0, 404, 363, 219), "a name without a frame: the box starts at the cell's top"
+assert not mac.parse_cell([("AXTextArea", "답", (60, 623, 219, 16), None)], W380)["reply"], \
+    "no cell frame: one area is plain"
+assert not mac.parse_cell([("AXImage", None, (60, 623, 100, 100), "사진")], W380, None, (0, 404, 363, 243))["reply"], \
+    "only a text body is checked"
+# build_transcript lines replies up with the emitted messages; a plain message is None.
+rows = [incoming(3751, 65, 3793, name_y=3760, body="일반"), incoming(404, 243, 623, name_y=413),
+        incoming(800, 90, 880, body="또", quote="인용문")]
+for r in rows:
+    r["time"] = "오후 1:00"
+replies, sources = [], []
+raw, _ = mac.build_transcript(rows, sources, None, replies)
+assert len(replies) == len(sources) == len(parse(raw)) == 3, (replies, raw)
+assert replies == [None, {"quote": None, "quote_box": [0, 428, 363, 195]},
+                   {"quote": "인용문", "quote_box": [0, 800, 363, 80]}], replies
 
 
 def msg(body, own=True, clock=None):
@@ -461,7 +508,8 @@ assert [(x["sender"], x["time"], x["text"]) for x in got] == [
     ("(알 수 없음)", "오전 9:00", "안녕"), ("(나)", "오후 2:01", "첫 줄\n둘째 줄"), ("(나)", "오후 2:01", "같은 분")], got
 assert got[-1]["date"] == "2026년 11월 29일"
 assert win.last_meta == {"sender_source": [None, "self_position", "self_position"], "skipped": 0, "older_hidden": False,
-                         "split": False, "unreadable": 0, "time_from": ["own", "next", "own"]}, \
+                         "split": False, "unreadable": 0, "time_from": ["own", "next", "own"],
+                         "reply": [None, None, None], "window": [100, 50, Room.W, 600], "view": None}, \
     "coverage: one sender_source per message (no profile row: unknown), nothing skipped, no 지난 대화 보기 row"
 assert code(lambda: win.read_raw(found["다른 방"][0])) == "empty_transcript"
 
@@ -478,6 +526,24 @@ assert [(x["sender"], x["time"], x["text"]) for x in got] == [
 assert gwin.last_meta["sender_source"] == ["explicit", "grouped", "self_position"], gwin.last_meta
 assert code(lambda: gwin.edit_last(gwin.chat_windows()["단톡"][0], "사진", "x")) == "bubble_not_last", \
     "a photo is never an edit target"
+# A reply in the tree (#63): one text area, pushed down by the drawn quote. _rows hands parse_cell the AXCell's frame,
+# read_raw reports it in last_meta (reply, window), and an own reply is never an edit or unsend target.
+rep = Room("답장방")
+rep.add(El("AXRow", El("AXCell", El("AXButton", AXDescription="프로필"),
+                       El("AXStaticText", AXValue="갑", frame=(160, 109, 40, 15)),
+                       El("AXTextArea", AXValue="네 좋습니다", frame=(160, 319, 219, 16)), text("오후 1:00"),
+                       frame=(100, 100, 800, 243))))
+rep.add("일반 글", own=True, clock="오후 1:01")
+rep.add(El("AXRow", El("AXCell", El("AXTextArea", AXValue="확인했습니다", frame=(682, 476, 200, 16)), text("오후 1:02"),
+                       frame=(100, 350, 800, 148))))
+rep.table.a["AXParent"] = El("AXScrollArea", frame=(100, 90, 800, 480))  # the message list's viewport
+rwin = backend(App(rep))
+rh = rwin.chat_windows()["답장방"][0]
+assert [x["text"] for x in parse(rwin.read_raw(rh))] == ["네 좋습니다", "일반 글", "확인했습니다"]
+assert rwin.last_meta["reply"] == [{"quote": None, "quote_box": [100, 124, 800, 195]}, None,
+                                   {"quote": None, "quote_box": [100, 350, 800, 126]}], rwin.last_meta["reply"]
+assert rwin.last_meta["window"] == [100, 50, Room.W, 600] and rwin.last_meta["view"] == [100, 90, 800, 480]
+assert code(lambda: rwin.edit_last(rh, "확인했습니다", "x")) == "bubble_not_last", "an own reply is never edited"
 
 # read_all presses gaps while they add rows, and stops at a press that adds none.
 hist = Room("기록", [("최근", False, "오후 3:00")])

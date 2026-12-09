@@ -7,6 +7,7 @@ import pathlib
 import re
 import stat
 import sys
+import tempfile
 import time
 from .errors import KakaoError
 from .messages import (URL_RE, clock_fits, minutes_apart, new_since, new_since_at, overview, parse, same_message,
@@ -61,6 +62,7 @@ TICKET_GRACE_S, TICKET_STALE_S = 2.0, 5.0  # the UI lock's line: a new ticket is
 CLOCKS_TAIL = 50  # newest log lines whose time source is kept beside the log (#53)
 LOOSE_LAST_MIN = 2  # edit/unsend: how far a hovered row's inherited time may be from the sent message's (#53)
 UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+REPLY_TO = re.compile(r"(.+?)\s*에게\s*답장")  # a reply's drawn header line: who the quoted message was from
 
 
 def _stamp(message):
@@ -473,13 +475,15 @@ class Bridge:
     def _meta(self, count):
         """What the backend reported about the read it just made: each message's sender_source (Windows names every
         sender in its copy: explicit; a macOS list that does not line up with the parsed messages is not used), the
-        rows it skipped, and whether older history shows as not loaded (None when the backend cannot tell)."""
+        rows it skipped, whether older history shows as not loaded (None when the backend cannot tell), which
+        messages are replies (macOS only), and the window and message-list frames their quote boxes are measured in."""
         meta = getattr(self.win, "last_meta", None) if self._win is not None else None
         if not isinstance(meta, dict):
             return {"sources": ["explicit"] * count, "skipped": 0, "older_hidden": None, "split": False,
-                    "time_from": None, "clocks": None}
+                    "time_from": None, "clocks": None, "replies": None, "window": None, "view": None}
         sources = meta.get("sender_source")
         clocks = meta.get("time_from")
+        replies = meta.get("reply")
         # Rows between messages that could not be read are messages missing from the transcript: count them as
         # skipped, so nothing that depends on an unbroken window claims to be complete.
         return {"sources": sources if isinstance(sources, list) and len(sources) == count else [None] * count,
@@ -490,17 +494,31 @@ class Bridge:
                 # Only a list that lines up says which times are exact; sync matches loosely only then. A list
                 # that does not line up (a row parse() reads differently from the backend) is not trusted at all:
                 # clocks is None and sync compares exactly, as before #53.
-                "clocks": clocks if isinstance(clocks, list) and len(clocks) == count else None}
+                "clocks": clocks if isinstance(clocks, list) and len(clocks) == count else None,
+                # Which messages are replies, and where each one's quote is drawn: only a list that lines up.
+                "replies": replies if isinstance(replies, list) and len(replies) == count else None,
+                "window": meta.get("window"), "view": meta.get("view")}
 
     def _annotated_at(self, indexes):
         """Copies of the messages of self.current at these indexes, with sender_source and text_exact (copied text,
-        not recognized). Copies, so nothing stored or compared (logs, cursors, fingerprints) ever holds these keys."""
+        not recognized), and on a reply is_reply and, when the quote is a text the backend could read, quote (exact).
+        Copies, so nothing stored or compared (logs, cursors, fingerprints) ever holds these keys."""
         sources = self.current_meta["sources"]
-        return [{**self.current[i], "sender_source": sources[i], "text_exact": True} for i in indexes]
+        replies = self.current_meta.get("replies") or [None] * len(self.current)
+        out = []
+        for i in indexes:
+            m = {**self.current[i], "sender_source": sources[i], "text_exact": True}
+            if replies[i]:
+                m["is_reply"] = True
+                if replies[i].get("quote") is not None:
+                    m["quote"], m["quote_exact"] = replies[i]["quote"], True
+            out.append(m)
+        return out
 
-    def read(self, alias, limit=30, offset=0, snapshot=None):
+    def read(self, alias, limit=30, offset=0, snapshot=None, with_quotes=False):
         """The newest limit loaded messages. offset skips that many of the newest, for paging older over the same
-        snapshot; a snapshot that no longer matches the room is snapshot_changed (start again from offset 0)."""
+        snapshot; a snapshot that no longer matches the room is snapshot_changed (start again from offset 0).
+        with_quotes recognizes the quotes of returned replies the backend could not read as text (see _quotes)."""
         offset = offset or 0
         if offset < 0:
             raise KakaoError("invalid_args", "offset is 0 or more")
@@ -527,11 +545,86 @@ class Bridge:
         # unchecked in docs/MACOS_NOTES.md), so a read never claims the whole history.
         ended = start == 0 and not offset and meta["older_hidden"] is False and not meta["skipped"]
         reason = "limit" if start > 0 else "end_of_list" if ended else "loaded_window"
-        return {"untrusted": True, "new_count": len(fresh), "messages": self._annotated_at(range(start, start + len(tail))),
+        messages = self._annotated_at(range(start, start + len(tail)))
+        if with_quotes:
+            self._quotes(alias, messages, start)
+        return {"untrusted": True, "new_count": len(fresh), "messages": messages,
                 "coverage": coverage(tail, start > 0, False, reason, loaded=len(current), skipped=meta["skipped"],
                                      older_hidden=meta["older_hidden"]),
                 "snapshot": snap, "offset": offset, "has_more": start > 0,
                 "next_offset": offset + len(tail) if start > 0 else None}
+
+    def _quotes(self, alias, messages, start):
+        """Recognize the drawn quote of each reply among messages (self.current from start on) that has none: one
+        capture of the chat window, taken now while the read's frames still hold, then OCR, which runs after the UI
+        lock is released when the CLI holds it (deferred_ocr) and inline otherwise. A line belongs to the reply whose
+        quote_box holds its centre; a leading `<name>에게 답장` line goes to reply_to, the rest to quote (recognized,
+        so quote_exact false). Nothing here fails the read: a reply it cannot do gets quote_error instead
+        (no_region, not_visible: scrolled out of the window, not_recognized, or the capture's or OCR's error code).
+        The capture is a temporary PNG in the data folder, deleted once recognized."""
+        replies = self.current_meta.get("replies") or [None] * len(self.current)
+        wanted = [(m, (replies[start + k] or {}).get("quote_box")) for k, m in enumerate(messages)
+                  if m.get("is_reply") and "quote" not in m]
+        window = self.current_meta.get("window")
+        # Visible means inside the message list's viewport (else the window), top to bottom only: a row never
+        # scrolls sideways, and a box clipped by the header or the input box would read their text as the quote.
+        view = self.current_meta.get("view") or window
+        todo = []
+        for m, box in wanted:
+            if not box or not window:
+                m["quote_error"] = "no_region"
+            elif not (view[1] <= box[1] and box[1] + box[3] <= view[1] + view[3]):
+                m["quote_error"] = "not_visible"
+            else:
+                todo.append((m, box))
+        if not todo:
+            return
+        from . import ui
+        path = None
+        try:
+            ocr_mod.available()
+            capture = getattr(self.win, "window_capture", None)
+            if capture is None:
+                raise KakaoError("capture_unsupported", "this backend cannot capture a chat window")
+            width, height, px = capture(self.hwnd(self.room(alias)))
+            self.data.mkdir(parents=True, exist_ok=True)
+            fd, name = tempfile.mkstemp(prefix="quote-", suffix=".png", dir=self.data)
+            path = pathlib.Path(name)
+            with os.fdopen(fd, "wb") as f:
+                f.write(px if bytes(px[:8]) == b"\x89PNG\r\n\x1a\n" else ui.png_bytes(width, height, px))
+        except (KakaoError, OSError) as e:
+            if path is not None:
+                path.unlink(missing_ok=True)
+            for m, _ in todo:
+                m["quote_error"] = e.code if isinstance(e, KakaoError) else "capture_failed"
+            return
+
+        def recognize():
+            try:
+                lines = ocr_mod.recognize(path)["lines"]
+            except (KakaoError, OSError) as e:
+                for m, _ in todo:
+                    m["quote_error"] = e.code if isinstance(e, KakaoError) else "ocr_failed"
+                return
+            finally:
+                path.unlink(missing_ok=True)
+            scale = width / window[2]  # PNG pixels per point (2 on a Retina screen)
+            for m, box in todo:
+                left, top = (box[0] - window[0]) * scale, (box[1] - window[1]) * scale
+                inside = [line["text"] for line in lines if line.get("box")
+                          and left <= line["box"][0] + line["box"][2] / 2 <= left + box[2] * scale
+                          and top <= line["box"][1] + line["box"][3] / 2 <= top + box[3] * scale]
+                header = REPLY_TO.fullmatch(inside[0].strip()) if inside else None
+                if header:
+                    m["reply_to"], inside = header[1], inside[1:]
+                if inside:
+                    m["quote"], m["quote_exact"] = "\n".join(inside), False
+                else:
+                    m["quote_error"] = "not_recognized"
+        if self.deferred_ocr is not None:
+            self.deferred_ocr.append(recognize)
+        else:
+            recognize()
 
     def history(self, alias):
         """Load the room's whole history into its log. The log holds it; only a summary comes back."""

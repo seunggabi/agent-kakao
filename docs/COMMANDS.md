@@ -61,13 +61,14 @@ agent-kakao members <alias>
 ### read
 
 ```text
-agent-kakao read <alias> [-n N] [--offset OFFSET] [--snapshot SNAPSHOT]
+agent-kakao read <alias> [-n N] [--offset OFFSET] [--snapshot SNAPSHOT] [--with-quotes]
 ```
 
 - `alias`: room alias from the allowlist, or an exact chat title when read_any is on
 - `-n`: how many recent messages to return (default 30)
 - `--offset`: skip this many of the newest loaded messages (paging; needs --snapshot)
 - `--snapshot`: the snapshot id from the first page; a changed room is snapshot_changed
+- `--with-quotes`: recognize replies' quotes from a window capture (macOS, Screen Recording; OCR, may be inaccurate)
 
 ### history
 

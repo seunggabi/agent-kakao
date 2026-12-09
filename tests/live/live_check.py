@@ -65,7 +65,8 @@ MUTATING = {"send", "send-file", "ask", "edit", "unsend", "schedule", "flush", "
             "leave", "leave-channels", "channels"}
 TEXT_SENDS = {"send", "ask", "edit", "schedule"}
 NEEDS = {  # capability preflight: `<command> --help` must mention each of these (an old install lacks them)
-    "read": ["--snapshot", "--offset"], "watch": ["--ndjson", "--webhook-secret", "--cursor"], "mcp": ["--tools"],
+    "read": ["--snapshot", "--offset", "--with-quotes"],
+    "watch": ["--ndjson", "--webhook-secret", "--cursor"], "mcp": ["--tools"],
     "safe-mode": ["strict"], "rooms": ["--folder"], "members": ["alias"], "folders": ["folders"],
     "screenshot": ["--ocr"], "photo": ["--ocr"],
 }
@@ -935,6 +936,19 @@ def step_paging(s):
     key = [[m["date"], m["time"], m["text"]] for m in second["messages"] + first["messages"]]
     assert key == [[m["date"], m["time"], m["text"]] for m in ten][-len(key):], "pages do not join up"
     s.err("snapshot_changed", "read", SELF, "-n", 5, "--offset", 5, "--snapshot", "0000000000000000")
+
+
+@step("read", ["read --with-quotes"])
+def step_with_quotes(s):
+    # A reply in the self chat is not guaranteed; check the shape of whatever replies there are, and that the read
+    # never fails for the quotes (a capture or OCR problem is quote_error on the message).
+    data = s.ok("read", SELF, "-n", 30, "--with-quotes")
+    check_read(data, 30)
+    for m in data["messages"]:
+        if not m.get("is_reply"):
+            assert not {"quote", "quote_error", "reply_to"} & set(m), f"read --with-quotes: quote keys on {m}"
+        elif "quote" not in m:
+            assert m.get("quote_error"), f"read --with-quotes: a reply has neither quote nor quote_error: {m}"
 
 
 @step("read", ["history"])

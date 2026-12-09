@@ -166,6 +166,18 @@ Everything below works while KakaoTalk is in the background or on another Space,
   smaller than its left gap. The bubble's midpoint is a weaker test, and the time text can sit on either side.
 - **Sender.** The first message of a sender's run is `프로필` button, static text with the name, text area. The
   messages that follow have no name and belong to the same sender. Own messages never have the button.
+- **Reply (인용 답장)** (26.10.0, #63). A reply bubble shows its quote above the body: `<name>에게 답장` and a preview
+  of the quoted message. That header is drawn, not in AX: the cell holds the same nodes as a plain message (`프로필`
+  and the name on the first of a run, then **one** text area with the body only). An older assumption was two text
+  areas, the quote first; that shape is still read (the first area becomes `quote`). What tells a reply apart is
+  where the body sits: `dy` = text area `y` − cell `y` was 42 for a plain incoming bubble with profile and name and
+  about 10 for one without, but 219 for a profiled reply quoting 4 lines (cell height 243, name at `y` + 9) and 126
+  for an unprofiled reply quoting 3 lines (cell height 148). `parse_cell` calls a body more than 60 below the cell's
+  top (30 without a profile) a reply: never an edit or unsend target, and `read` marks it `is_reply`. Own replies
+  were not measured; they use the threshold of 30. The quote's region (below the name, or from the cell's top, down
+  to the body, the cell's width) is what `read --with-quotes` recognizes in a window capture (Vision); a reply
+  not wholly inside the message list (scrolled away, or under the header or input box) is not recognized
+  (`quote_error: not_visible`).
 - A photo is an `AXImage` described `사진` where the text area would be. It has no AX action.
 - A file is an `AXGroup` described `파일`. Inside it: a static text with the file name, then `유효기간:  ~2026. 12. 13.`
   and `용량:  120.5KB`, then buttons titled `저장` and `다른 이름으로 저장` (no AX action). The backend reads it as
