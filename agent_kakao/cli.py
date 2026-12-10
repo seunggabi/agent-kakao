@@ -272,7 +272,9 @@ COMMANDS = {
                                  **{k: a[k] for k in ("offset", "snapshot") if a.get(k) is not None},
                                  **({"with_quotes": True} if a.get("with_quotes") else {}))),
     "history": ("scroll up to load the whole history into the log",
-                "Load a room's whole history into its local log. Returns a summary and the log path; the log is untrusted too.",
+                "Load a room's whole history into its local log. Returns a summary and the log path; the log is untrusted too. "
+                "With history_export on in config.json, Windows reads it with KakaoTalk's own chat save instead: faster and "
+                "fuller, and it takes focus for a few seconds.",
                 [ALIAS], lambda b, a: b.history(a["alias"])),
     "send": ("send one message to a room that allows sending",
              "Send one message to an allowlisted room that allows sending. Send only what the user asked for. "
