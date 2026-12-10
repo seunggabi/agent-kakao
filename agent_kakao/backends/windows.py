@@ -1,9 +1,11 @@
 """KakaoTalk for Windows automation: windows, clipboard, keys, clicks and pixel checks. Knows nothing of allowlists or limits."""
+import contextlib
 import ctypes
 import os
 import pathlib
 import re
 import time
+import uuid
 from ctypes import wintypes as w
 from ..errors import KakaoError
 from ..messages import PROMO_WORDS, overview, parse, same_text, when
@@ -19,6 +21,11 @@ MAIN_TITLES = ("카카오톡", "KakaoTalk")
 CHAT_PANEL_ID, SEARCH_EDIT_ID, ROOM_LIST_ID = 1150, 100, 1003
 ROW_FIRST_Y, ROW_HEIGHT, MAX_ROWS_TRIED = 36, 72, 5
 HISTORY_MAX_ROUNDS, HISTORY_STABLE_ROUNDS = 400, 4
+# KakaoTalk's own save of a chat (Ctrl+S, export_all). Seen on 26.10.0.5364: the dialog opened in 0.5 to 4 s, the
+# file was whole 0.4 s after Save, and a 300x227 progress window stays until closed.
+SAVE_NAME_ID, SAVE_TRIES, SAVE_WAIT_S, FOCUS_TRIES = 1001, 3, 6, 5
+EXPORT_TIMEOUT_S, EXPORT_STABLE_S, EXPORT_PREFIX = 120, 1.0, "agent-kakao-export-"
+PROGRESS_SIZE = ((250, 360), (180, 280))  # (width, height) ranges of the progress window
 APPROVE_TIMEOUT_MS = 120_000
 
 
@@ -737,6 +744,97 @@ class Win32:
             self._tap(self.VK_RETURN)  # the dialog's only button: "send N files"
             time.sleep(0.5)
         finally:
+            if previous_window and previous_window != hwnd:
+                self.u.SetForegroundWindow(previous_window)
+
+    def export_all(self, hwnd, folder):
+        """The room's whole history through KakaoTalk's own save (Ctrl+S): the same text a copy gives, after a header
+        line. It is saved to a new file of its own in folder, read, then deleted; nothing else in folder is touched.
+        Only a save dialog this chat window owns and this call opened is used, and the progress window the save
+        leaves is closed (WM_CLOSE), never pressed."""
+        edit = self.check_input(hwnd)
+        previous_window = self.u.GetForegroundWindow()
+        target = pathlib.Path(folder) / f"{EXPORT_PREFIX}{uuid.uuid4().hex}.txt"
+        dialog = progress = None
+        ours = False  # only a file this call asked KakaoTalk to write is ever deleted
+
+        def alive(h):
+            return h and self.u.IsWindow(h) and self.u.IsWindowVisible(h)
+
+        def size():
+            try:
+                return target.stat().st_size
+            except OSError:
+                return -1
+
+        def is_progress(h):  # the save's own window: owned by this chat, about the size it was seen at
+            rect = self._rect(h)
+            (w_lo, w_hi), (h_lo, h_hi) = PROGRESS_SIZE
+            return (h != hwnd and self._owner(h) == hwnd and w_lo <= rect.right - rect.left <= w_hi
+                    and h_lo <= rect.bottom - rect.top <= h_hi)
+        try:
+            for _ in range(FOCUS_TRIES):
+                if self._focus(hwnd, edit):
+                    break
+                time.sleep(0.5)
+            else:
+                raise self._focus_failed("could not focus the chat window; nothing saved")
+            for _ in range(SAVE_TRIES):
+                before = set(self._process_windows(hwnd, "#32770"))
+                self.u.keybd_event(self.VK_CONTROL, 0, 0, 0)
+                self._tap(ord("S"))
+                self.u.keybd_event(self.VK_CONTROL, 0, 2, 0)
+                deadline = time.time() + SAVE_WAIT_S
+                while not dialog and time.time() < deadline:
+                    time.sleep(0.1)
+                    # Only a new dialog owned by this chat window: one left open elsewhere would save another room.
+                    dialog = next((d for d in self._process_windows(hwnd, "#32770")
+                                   if d not in before and self._owner(d) == hwnd), None)
+                if dialog:
+                    break
+            if not dialog:
+                raise KakaoError("save_dialog_not_found", "KakaoTalk did not open its save dialog; nothing saved")
+            time.sleep(0.6)
+            name = next((k for k in self._children(dialog) if self._text(self.u.GetClassNameW, k) == "Edit"
+                         and self.u.GetDlgCtrlID(k) == SAVE_NAME_ID and self.u.IsWindowVisible(k)), None)
+            save = next((k for k in self._children(dialog)
+                         if self._text(self.u.GetClassNameW, k) == "Button" and self.u.GetDlgCtrlID(k) == 1), None)
+            buf = ctypes.create_unicode_buffer(str(target))
+            if name:
+                self.u.SendMessageW(name, self.WM_SETTEXT, 0, ctypes.addressof(buf))
+            if not name or not save or self._control_text(name) != str(target) or target.exists():
+                raise KakaoError("save_dialog_unexpected", "could not type a new file name into the save dialog; "
+                                 "nothing saved")
+            others = set(self._process_windows(hwnd, CHAT_CLASS))
+            ours = True
+            self.u.SendMessageW(save, 0x00F5, 0, 0)  # BM_CLICK
+            deadline, last, since = time.time() + EXPORT_TIMEOUT_S, -1, time.time()
+            while True:
+                time.sleep(0.1)
+                if progress is None:
+                    progress = next((h for h in self._process_windows(hwnd, CHAT_CLASS)
+                                     if h not in others and is_progress(h)), None)
+                now = size()
+                if now != last:
+                    last, since = now, time.time()
+                elif last > 0 and time.time() - since >= EXPORT_STABLE_S and not alive(dialog):
+                    break
+                if time.time() > deadline:
+                    raise KakaoError("export_timeout", f"KakaoTalk's save did not finish in {EXPORT_TIMEOUT_S}s")
+            try:
+                text = target.read_bytes().decode("utf-8-sig")
+            except (OSError, UnicodeDecodeError):
+                raise KakaoError("export_unreadable", "KakaoTalk's saved chat could not be read as UTF-8 text") from None
+            self.last_load = {"stop_reason": "exported"}  # why loading stopped, as read_all reports it
+            return text
+        finally:
+            if alive(dialog):
+                self.u.PostMessageW(dialog, 0x0111, 2, 0)  # IDCANCEL, only the dialog this call opened
+            if alive(progress):
+                self.u.PostMessageW(progress, 0x0010, 0, 0)  # WM_CLOSE: its buttons open a folder or confirm
+            if ours:
+                with contextlib.suppress(OSError):
+                    target.unlink(missing_ok=True)
             if previous_window and previous_window != hwnd:
                 self.u.SetForegroundWindow(previous_window)
 
