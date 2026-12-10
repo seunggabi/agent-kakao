@@ -1152,6 +1152,36 @@ def test_export_all_with_a_draft_presses_nothing():
     assert not [e for e in world.log if e[0] == "key"]
 
 
+def test_export_all_presses_ctrl_s_again_only_into_the_chat_window():
+    win, world, hwnd, folder = saving()
+    world.no_save_dialog, real = True, world.key
+
+    def key(vk, ctrl):  # the person clicks back into their own app while the save dialog is awaited
+        real(vk, ctrl)
+        if ctrl and vk == ord("S"):
+            world.fg, world.focus = world.other.h, None
+    world.key = key
+    assert code(lambda: win.export_all(hwnd, folder)) == "focus_failed"
+    assert len([e for e in world.log if e == ("key", ord("S"), True)]) == 1 and list(folder.iterdir()) == []
+
+
+def test_export_all_cancels_every_save_dialog_its_presses_opened():
+    win, world, hwnd, folder = saving()
+    real, presses = world.key, []
+
+    def key(vk, ctrl):  # the first press's dialog is slow and shows up with the second press's own
+        if not (ctrl and vk == ord("S")):
+            return real(vk, ctrl)
+        presses.append(vk)
+        world.log.append(("key", vk, ctrl))
+        if len(presses) == 2:
+            world.open_save(world.wins[hwnd])
+            world.open_save(world.wins[hwnd])
+    world.key = key
+    assert export_title(win.export_all(hwnd, folder)) == "방"
+    assert len(presses) == 2 and dialogs(world) == [] and list(folder.iterdir()) == []
+
+
 def test_export_all_needs_focus():
     win, world, hwnd, folder = saving()
     world.refuse_fg = True

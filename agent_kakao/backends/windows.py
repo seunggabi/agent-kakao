@@ -757,9 +757,13 @@ class Win32:
         target = pathlib.Path(folder) / f"{EXPORT_PREFIX}{uuid.uuid4().hex}.txt"
         dialog = progress = None
         ours = False  # only a file this call asked KakaoTalk to write is ever deleted
+        before = set(self._process_windows(hwnd, "#32770"))
 
         def alive(h):
             return h and self.u.IsWindow(h) and self.u.IsWindowVisible(h)
+
+        def new_dialogs():  # owned by this chat window and opened since this call began; one elsewhere saves another room
+            return [d for d in self._process_windows(hwnd, "#32770") if d not in before and self._owner(d) == hwnd]
 
         def size():
             try:
@@ -780,16 +784,18 @@ class Win32:
             else:
                 raise self._focus_failed("could not focus the chat window; nothing saved")
             for _ in range(SAVE_TRIES):
-                before = set(self._process_windows(hwnd, "#32770"))
+                dialog = next(iter(new_dialogs()), None)  # the last press's dialog, a moment late
+                if dialog:
+                    break
+                if self.u.GetForegroundWindow() != hwnd:  # every press goes to the chat window, checked just before
+                    raise self._focus_failed("the chat window lost the foreground; nothing saved")
                 self.u.keybd_event(self.VK_CONTROL, 0, 0, 0)
                 self._tap(ord("S"))
                 self.u.keybd_event(self.VK_CONTROL, 0, 2, 0)
                 deadline = time.time() + SAVE_WAIT_S
                 while not dialog and time.time() < deadline:
                     time.sleep(0.1)
-                    # Only a new dialog owned by this chat window: one left open elsewhere would save another room.
-                    dialog = next((d for d in self._process_windows(hwnd, "#32770")
-                                   if d not in before and self._owner(d) == hwnd), None)
+                    dialog = next(iter(new_dialogs()), None)
                 if dialog:
                     break
             if not dialog:
@@ -828,8 +834,9 @@ class Win32:
             self.last_load = {"stop_reason": "exported"}  # why loading stopped, as read_all reports it
             return text
         finally:
-            if alive(dialog):
-                self.u.PostMessageW(dialog, 0x0111, 2, 0)  # IDCANCEL, only the dialog this call opened
+            for d in {dialog, *new_dialogs()}:  # a slow press can open a second one after ours
+                if alive(d):
+                    self.u.PostMessageW(d, 0x0111, 2, 0)  # IDCANCEL, only dialogs this call's presses opened
             if alive(progress):
                 self.u.PostMessageW(progress, 0x0010, 0, 0)  # WM_CLOSE: its buttons open a folder or confirm
             if ours:
