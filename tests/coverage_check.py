@@ -193,6 +193,13 @@ def test_history_export_falls_back_to_scrolling():
             assert out["coverage"]["stop_reason"] == "no_new_rows"
 
 
+def test_history_export_of_a_window_without_an_input_box_scrolls():
+    with room({"a": ROOM}, win=ExportWin(), history_export=True) as c:
+        c.win.lines, c.win.export_error = lines(2), "control_not_found"  # a room you cannot write in
+        out = c.b.history("a")
+        assert (out["source"], out["export_error"], out["messages"]) == ("scroll", "control_not_found", 2)
+
+
 def test_history_export_passes_other_errors_on():
     with room({"a": ROOM}, win=ExportWin(), history_export=True) as c:
         c.win.lines, c.win.export_error = lines(2), "kakao_not_running"

@@ -21,9 +21,10 @@ HOME = pathlib.Path(os.environ.get("AGENT_KAKAO_HOME") or pathlib.Path.home() / 
 CONFIG = HOME / "config.json"
 DATA = HOME / "data"
 
-# history with "history_export": these failures of KakaoTalk's own save fall back to scrolling. Anything else (KakaoTalk
-# not running, the clipboard holding a file) would stop the scroll too, so it is raised as it is.
-EXPORT_FALLBACK = frozenset({"focus_failed", "input_not_empty", "screen_locked", "save_dialog_not_found",
+# history with "history_export": these failures of KakaoTalk's own save fall back to scrolling. control_not_found is
+# a chat window without a visible input box (a room you cannot write in), which scrolling reads fine. Anything else
+# (KakaoTalk not running, the clipboard holding a file) would stop the scroll too, so it is raised as it is.
+EXPORT_FALLBACK = frozenset({"control_not_found", "focus_failed", "input_not_empty", "screen_locked", "save_dialog_not_found",
                              "save_dialog_unexpected", "export_timeout", "export_unreadable", "export_room_mismatch",
                              "export_incomplete"})
 
