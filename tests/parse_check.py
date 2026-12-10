@@ -6,8 +6,8 @@ import fakes  # noqa: F401 - isolates HOME before agent_kakao is imported
 from fakes import run_all
 
 from agent_kakao import logs
-from agent_kakao.messages import (clock_fits, new_since, overview, parse, same_message, same_text, search_messages,
-                                  truncated, when)
+from agent_kakao.messages import (clock_fits, export_tail, export_title, new_since, overview, parse, same_message,
+                                  same_text, search_messages, truncated, when)
 
 
 def M(text, sender="갑", date="2026년 11월 27일", time="오후 2:00"):
@@ -276,6 +276,51 @@ def test_ics_escapes_backslashes_and_newlines():
 def test_ics_fold_is_exactly_75_octets():
     line = "X" * 75
     assert logs._fold(line) == line and logs._fold(line + "Y") == line + "\r\n Y"
+
+
+# --- KakaoTalk's own save (history_export): its header, and lining its end up with the window's copy ---
+
+def _at(time, text, **kw):
+    return M(text, **{"sender": "가나", "date": "2026년 11월 29일", "time": time, **kw})
+
+
+def test_export_title_reads_the_header_line():
+    raw = ("\ufeff독서모임(서울) 님과 카카오톡 대화\r\n저장한 날짜 : 2026-11-29 10:00:00\r\n\r\n"
+           "--------------- 2026년 11월 29일 일요일 ---------------\r\n[가나] [오후 2:01] 안녕\r\n")
+    assert export_title(raw) == "독서모임(서울)"
+    assert parse(raw) == [_at("오후 2:01", "안녕")], "the header lines join no message"
+
+
+def test_export_title_is_none_without_the_header():
+    for raw in ("", "\r\n\r\n", "[가나] [오후 2:01] 안녕", "Talk with 가나\r\n", "독서모임 님과 대화\r\n"):
+        assert export_title(raw) is None
+
+
+def test_export_tail_swaps_in_the_window_copies():
+    old_full, new_full = "나" * 600, "가" * 600
+    new_cut = new_full[:500] + "..."
+    exported = [_at("오후 1:00", old_full), _at("오후 1:01", "사진"), _at("오후 1:02", new_full)]
+    window = [_at("오후 1:01", "사진"), _at("오후 1:02", new_cut)]
+    assert export_tail(exported, window) == [exported[0], window[0], window[1]]
+
+
+def test_export_tail_takes_messages_that_arrived_after_the_save():
+    ms = [_at(f"오후 1:0{i}", f"글{i}") for i in range(7)]
+    assert export_tail(ms[:5], ms[2:6]) == ms[:6]
+    assert export_tail(ms[:4], ms[1:7]) == ms[:7], "three new ones still fit"
+
+
+def test_export_tail_refuses_a_save_that_stops_short():
+    ms = [_at(f"오후 1:0{i}", f"글{i}") for i in range(9)]
+    assert export_tail(ms[:3], ms[2:9]) is None, "more than three past the save: it stopped short"
+    assert export_tail([], ms[:1]) is None
+    assert export_tail(ms[:3], [_at("오후 1:02", "글2", sender="다른")]) is None
+    assert export_tail(ms[:3], [_at("오후 1:02", "글2", date="2026년 11월 30일")]) is None
+
+
+def test_export_tail_of_an_empty_window_keeps_the_export():
+    ms = [_at("오후 1:00", "글")]
+    assert export_tail(ms, []) == ms and export_tail([], []) == []
 
 
 run_all(globals(), "parse")
