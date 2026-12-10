@@ -318,6 +318,13 @@ def test_export_tail_refuses_a_save_that_stops_short():
     assert export_tail(ms[:3], [_at("오후 1:02", "글2", date="2026년 11월 30일")]) is None
 
 
+def test_export_tail_lines_up_a_window_copy_without_its_date_line():
+    ms = [_at(f"오후 1:0{i}", f"글{i}") for i in range(3)]
+    window = [{**m, "date": ""} for m in ms[1:]]  # the copy started below the day's date line
+    assert export_tail(ms, window) == ms[:1] + window
+    assert export_tail(ms, [{**ms[2], "date": "", "sender": "다른"}]) is None
+
+
 def test_export_tail_of_an_empty_window_keeps_the_export():
     ms = [_at("오후 1:00", "글")]
     assert export_tail(ms, []) == ms and export_tail([], []) == []

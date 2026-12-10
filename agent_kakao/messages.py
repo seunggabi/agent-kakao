@@ -106,10 +106,11 @@ def export_tail(exported, window, slack=EXPORT_TAIL_SLACK):
     """exported with its newest messages swapped for the window's copies of them, or None when the window does not
     continue the save's end (the save stopped short, or is of something else). The end takes the window's copies so
     the next read lines up exactly with the log (new_since); older messages keep the save's whole text, which a copy
-    cuts at about 500 characters. Up to slack messages may follow the save, sent while it was being checked."""
+    cuts at about 500 characters. Up to slack messages may follow the save, sent while it was being checked. A copy
+    that starts below its day's date line has no date on its first messages; they match on the rest."""
     def same(saved, shown):
-        return (saved["date"], saved["time"], saved["sender"]) == (shown["date"], shown["time"], shown["sender"]) \
-            and same_text(shown["text"], saved["text"])
+        return ((saved["time"], saved["sender"]) == (shown["time"], shown["sender"])
+                and (not shown["date"] or saved["date"] == shown["date"]) and same_text(shown["text"], saved["text"]))
 
     if not window:
         return list(exported)
