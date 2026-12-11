@@ -5,7 +5,7 @@ Thanks for helping. Korean or English is fine for issues, pull requests and comm
 ## Before you start
 
 - Read [Responsible use](README.en.md#responsible-use). Changes that add bulk sending, friend-adding, the LOCO protocol, token reuse, database decryption, memory reading or code injection into KakaoTalk will not be accepted.
-- For a bigger change, open an issue first so we can agree on the shape.
+- **Open an issue first, for every code change.** Describe the problem or the idea, and any measurements, in the issue; the pull request then carries the code. This way each commit can name the issue it belongs to, and the history says why a line changed. Only typo fixes in docs may skip the issue.
 - Never paste real chats, room titles, names or phone numbers into issues, tests or screenshots. Use made-up examples.
 
 ## Reporting
@@ -53,8 +53,20 @@ On Windows PowerShell 5, `>` writes UTF-16, so go through cmd: `cmd /c "python -
 
 If a change touches real KakaoTalk behaviour (sending, menus, the macOS Accessibility tree), say in the pull request what you ran by hand, on which OS and KakaoTalk version, and in which room (your own chat is best: `agent-kakao selftest me`). For a full pass on a Mac, run the manual live suite in [docs/LIVE_TESTS.md](docs/LIVE_TESTS.md); it is never part of CI.
 
+## Commits
+
+Write commit messages as `type(scope): summary (#issue)`, with the issue number at the end of the first line:
+
+```text
+feat(history): read the whole chat with KakaoTalk's own save (#123)
+fix(read): a long reply can still be expanded with full (#123)
+```
+
+`type` is one of `feat`, `fix`, `docs`, `test`, `refactor`, `chore`. Every commit in the pull request names the issue, not only the first or the last, because the branch is merged with its commits kept.
+
 ## Pull requests
 
+- Link the issue in the description with `Closes #<issue>`, so merging closes it.
 - Keep each pull request to one topic, with tests for new logic.
 - Respect the module boundaries in [README.en.md#development](README.en.md#development); `tests/modules_check.py` enforces them.
 - Update both `README.md` (Korean, the default) and `README.en.md` when behaviour changes.
