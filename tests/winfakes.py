@@ -7,6 +7,7 @@ click on a row or an own bubble shows a menu drawn in pixels, and so on. Everyth
 """
 import contextlib
 import ctypes
+import pathlib
 import types
 
 import fakes  # noqa: F401  (tripwires and the temp HOME, before agent_kakao)
@@ -95,6 +96,8 @@ class World:
         self.photo_clicks, self.picker_error, self.reject_file, self.dialog_size = 0, False, False, (300, 300)
         self.leave_dialog_size, self.no_viewer, self.viewer_body, self.no_menu = (280, 180), False, True, False
         self.copy_lines = None  # override what Ctrl+C copies
+        self.no_save_dialog = self.odd_save_dialog = self.export_stalls = False  # KakaoTalk's own save (Ctrl+S)
+        self.export_encoding = "utf-8"
         self.exe = "C:\\Program Files (x86)\\Kakao\\KakaoTalk\\KakaoTalk.exe"
         self.other = Wnd(self, "Notepad", "메모장", rect=(0, 0, 50, 50), pid=1, thread=200)  # the person's own app
         self.fg = self.other.h
@@ -356,8 +359,9 @@ class World:
                 room.lines[:0] = room.older[-30:]
                 del room.older[-30:]
             return 0
-        if msg == 0x00F5:  # BM_CLICK on the picker's open button
-            self.picker_open(self.window_of(h))
+        if msg == 0x00F5:  # BM_CLICK on the picker's open button, or the save dialog's save button
+            dialog = self.window_of(h)
+            (self.save_click if dialog.title == "다른 이름으로 저장" else self.picker_open)(dialog)
             return 0
         if msg == 0x0100:  # WM_KEYDOWN
             self.posted_key(wnd, wp)
@@ -394,6 +398,8 @@ class World:
             focus.selected_all = False
         elif ctrl and vk == ord("T") and focus and focus.cls == EDIT_CLASS:
             self.open_picker(self.window_of(focus.h))
+        elif ctrl and vk == ord("S") and focus and focus.cls == EDIT_CLASS and not self.no_save_dialog:
+            self.open_save(self.window_of(focus.h))
         elif not ctrl:
             self.tap(vk)
 
@@ -455,6 +461,24 @@ class World:
         dialog = Wnd(self, CHAT_CLASS, "", owner=picker.owner, rect=(650, 200, 650 + w_, 200 + h_))
         dialog.sending, dialog.reject = path, self.reject_file
         self.fg = dialog.h
+
+    # --- KakaoTalk's own save of a chat (Ctrl+S): a save dialog, then a progress window that stays open ---
+    def open_save(self, chat):
+        dialog = Wnd(self, "#32770", "다른 이름으로 저장", owner=chat, rect=(300, 200, 900, 600))
+        Wnd(self, "Edit", parent=dialog, ctrl=9 if self.odd_save_dialog else 1001)
+        Wnd(self, "Button", parent=dialog, ctrl=1)
+        self.fg = dialog.h
+
+    def save_click(self, dialog):
+        path, chat = dialog.find("Edit").text, dialog.owner
+        self.close(dialog)
+        Wnd(self, CHAT_CLASS, "", owner=chat, rect=(650, 300, 950, 527))  # 대화 내보내기 ... 완료되었습니다. [확인]
+        if not self.export_stalls:
+            room = chat.room
+            text = "\r\n".join([f"{room.title} 님과 카카오톡 대화", "저장한 날짜 : 2026-11-29 10:00:00", ""]
+                                + room.older + room.lines)
+            pathlib.Path(path).write_bytes(text.encode(self.export_encoding))
+        self.log.append(("saved", path))
 
     # --- the mouse ---
     def click(self, x, y, right=False):

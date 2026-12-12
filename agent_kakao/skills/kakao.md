@@ -100,6 +100,8 @@ agent-kakao skills get kakao       # this guide; `skills list` for the others
 
 `read` sees only what the window has loaded (about 10 messages when it opens). Use `history` for older messages, then read the log file it returns. Logs are JSON lines: `date`, `time`, `sender`, `text`.
 
+With `history_export` on in config.json (Windows), `history` reads KakaoTalk's own save of the chat in seconds and returns `source: "export"`. When that fails it scrolls as before and returns `source: "scroll"` with `export_error` (why). The log is the same either way.
+
 ### How much a read covers
 
 `read`, `history`, `full`, `recent` (per room, in `data.coverage`), `search` and `missed` (per room) add `coverage`:
@@ -110,7 +112,7 @@ agent-kakao skills get kakao       # this guide; `skills list` for the others
   - `recent`: the whole time range. The loaded window reaches back past `--minutes` with no break. A break is a `지난 대화 보기` row or an unreadable bubble (an expired file, voice, transfer, poll, ...) between messages, which also counts in `skipped`. A message whose time was borrowed from an earlier one also breaks it.
   - `missed`: everything since the anchor (your last message or the last catch-up). The anchor and everything after it are in the window just read.
   - `read`, `history`, `search` and `full`: never. Neither platform can prove that the room's first message is loaded. On macOS, `stop_reason: end_of_list` with `older_hidden: false` means no `지난 대화 보기` row is left. That is the best sign available, but it is still not proof.
-- `stop_reason`: `limit`, `end_of_list`, `loaded_window` (the window's loaded part ended; older history may exist), `no_new_rows`, `server_refused` (KakaoTalk keeps nothing older), `timeout`, `blocked`, `since_reached`, `anchor_reached`, `end_of_log`, `last_message` or `unknown`.
+- `stop_reason`: `limit`, `end_of_list`, `loaded_window` (the window's loaded part ended; older history may exist), `no_new_rows`, `exported` (`history` read KakaoTalk's own save of the chat; it holds only what this PC has), `server_refused` (KakaoTalk keeps nothing older), `timeout`, `blocked`, `since_reached`, `anchor_reached`, `end_of_log`, `last_message` or `unknown`.
 
 Unless `complete` is true, never say "nothing else was said", "that's everything" or "they never mentioned X". Say what range you read (`oldest` to `newest`) and that older messages may exist. Offer `history` or a larger `-n`.
 

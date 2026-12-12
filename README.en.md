@@ -200,6 +200,7 @@ Config lives in `~/.agent-kakao/config.json` (override with `AGENT_KAKAO_HOME`).
 | `mcp_tools` | `all` | MCP tool profile: `read`, `send` or `all` (`agent-kakao mcp --tools` overrides it) |
 | `leave_channels_max` | none | `leave-channels` leaves at most this many rooms per run; more is refused with `leave_cap` |
 | `experimental` | `false` | allow chip-driven commands (`channels`, `leave --channel`, `leave-channels`) that can misfire |
+| `history_export` | `false` | on Windows, `history` reads the whole chat with KakaoTalk's own "save chat" (Ctrl+S in the chat window) instead of scrolling: seconds instead of minutes, and long messages are not cut, but it takes focus for a few seconds and the save dialog's default folder becomes `saved-chats`. Falls back to scrolling when it fails |
 | `keywords` | none | words `digest` counts and `watch` looks for |
 | `mention_names` | none | names `autoreply --mention` answers to, besides your own name in the room |
 | `send` | `true` | per room: sends to this room; `false` makes it read only. `add` writes `true`, `add --read-only` writes `false`; `"send": false` in `defaults` makes every room without the key read only |
@@ -313,6 +314,8 @@ agent-kakao stats --room family
 ```
 
 `search`, `stats`, `export` and `todos` work on the local log, so run `history` first for a full picture.
+
+With `"history_export": true` in config.json, `history` on Windows reads the room with KakaoTalk's own chat save in a few seconds. When the save dialog does not open, the input box holds a draft, or the saved chat does not end with what the window shows, it scrolls as before. `source` (`export` or `scroll`) and `export_error` (why it fell back) in the result say which. macOS always scrolls.
 
 PowerShell, the last 10 messages as plain lines:
 
@@ -561,6 +564,7 @@ agent-kakao drives the desktop app the way a person would. It has no model insid
 
 - **Finding rooms.** Chat windows are found by their Win32 window class and exact title. A closed room is opened by typing its title into the chat list's search box (`auto_open`).
 - **Reading.** Ctrl+A and Ctrl+C are posted to the chat list, which copies the loaded messages as `[name] [time] text` lines. They are parsed, merged into a local JSONL log with a cursor, and the clipboard's previous text is put back. No focus is needed.
+- **Saving a chat (`history_export`).** The input box gets focus, Ctrl+S opens KakaoTalk's save dialog, and the chat is saved under a new name in `~/.agent-kakao/saved-chats`, read, and deleted at once. Only a save dialog that chat window opened for this call is used, and the progress window the save leaves is closed without pressing its buttons. The first line must name the room, and the end must continue into what the window shows. The log ends with the window's copies of those messages and keeps the uncut text before them.
 - **Sending.** The text is pasted into the input box with real keys, compared with what is there, and only then sent with Enter. The room is read again to confirm.
 - **Menus.** Edit, delete, mark read, mute, pin, hide and leave live only in KakaoTalk's right-click menus, which are not in the accessibility tree. agent-kakao finds the bubble or chat-list row and the menu items by pixels, recognises each menu by the shape of its item groups, waits until the menu stops moving, and presses the real mouse. A room is checked by its exact title (the rename dialog, or the window title) before anything changes. Anything it does not recognise stops the command without a click.
 - **Media.** `screenshot` uses PrintWindow; `photo` opens KakaoTalk's photo viewer and captures it. Received files are read from KakaoTalk's download folder.
@@ -575,7 +579,7 @@ Three macOS commands go beyond that. `send-file` puts the file on the clipboard,
 
 | No focus needed (fine while you work) | Takes the mouse or focus for a few seconds |
 |---|---|
-| `read`, `history`, `recent`, `missed`, `digest`, `search`, `todos`, `stats`, `export`, `style`, `files`, `screenshot`, `status` | `send` (~0.5 s), `send-file`, `edit` and `unsend` (~2 s), `full`, `photo`, `room`, `unread`, `leave` |
+| `read`, `history` (default), `recent`, `missed`, `digest`, `search`, `todos`, `stats`, `export`, `style`, `files`, `screenshot`, `status` | `send` (~0.5 s), `history` with `history_export`, `send-file`, `edit` and `unsend` (~2 s), `full`, `photo`, `room`, `unread`, `leave` |
 | | minutes: `channels`, `leave-channels` (run them when the PC is idle) |
 
 Leave the mouse alone while a command in the right column runs. On macOS only `send-file`, `full` and `photo` take the front for a moment, and `full` and `photo` click once with the real mouse (no keys, see [On macOS](#on-macos)); every other command runs in the background.
@@ -587,6 +591,7 @@ Leave the mouse alone while a command in the right column runs. On macOS only `s
 - **Clipboard (macOS).** Only `send-file` touches the clipboard; see the macOS bullet below.
 - **Read receipts.** Opening a room marks its messages read. `unread` and `room` avoid opening rooms; `channels`, `leave --channel` and `leave-channels` open each channel room to read its title and date. `send --dry-run` still reads the room, opening it if closed.
 - **Loaded messages.** `read` sees what the window has loaded (about 10 messages when it opens); `history` scrolls for the rest. KakaoTalk copies about 500 characters of a long message; `full` opens 전체보기 for the rest.
+- **Saving a chat (`history_export`, Windows).** KakaoTalk's save dialog remembers the last folder, so once it is on, saving a chat yourself also starts in `~/.agent-kakao/saved-chats`. agent-kakao deletes only the `agent-kakao-export-*.txt` it made in that run, never other files or the folder. A saved chat holds only what this PC has, so `complete` stays `false`.
 - **Korean UI.** Dates and times are parsed from the Korean UI (`2026년 11월 29일`, `오후 2:01`), drafts are detected by the Korean input placeholders, and the main window is found by `카카오톡` or `KakaoTalk`. With another UI language, date-based commands find nothing and sends stop with `input_not_empty`.
 - **Display (Windows).** Pixel-based commands are tuned for the default light theme at 100% display scale.
 - **Media.** Received photos stay in KakaoTalk's encrypted cache, which this tool does not decrypt; save them in KakaoTalk, then `files` lists them. Reactions are not in the PC app's menus.
