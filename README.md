@@ -7,6 +7,10 @@ agent-kakao는 Windows와 macOS의 카카오톡 앱을 조작하는 CLI이자 MC
 [![tests](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml/badge.svg)](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/seunggabi/agent-kakao)](https://github.com/seunggabi/agent-kakao/releases)
 [![license: MIT](https://img.shields.io/github/license/seunggabi/agent-kakao)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/agent-kakao)](https://pypi.org/project/agent-kakao/)
+[![Homebrew](https://img.shields.io/badge/homebrew-seunggabi%2Ftap-orange)](https://github.com/seunggabi/homebrew-tap)
+[![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.seunggabi%2Fagent--kakao-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.seunggabi/agent-kakao)
+[![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
 
 [빠른 시작](#빠른-시작) · [AI 에이전트 연결](#ai-에이전트-연결) · [권한과 기본값](#권한과-기본값) · [문서](#문서) · [홈페이지](https://seunggabi.github.io/agent-kakao/)
 
@@ -285,7 +289,6 @@ MCP로 보내려면 클라이언트 설정의 `--tools read`를 `--tools send`�
 
 [기여 가이드](CONTRIBUTING.md) · [모듈 구조](CONTRIBUTING.md#module-boundaries) · [실기기 시험](docs/LIVE_TESTS.md) · [릴리스](https://github.com/seunggabi/agent-kakao/releases)
 
-[![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
 [![M8ven Score](https://m8ven.ai/badge/mcp/seunggabi-agent-kakao-9aqmn7?v=5d9d4f8e0237eb42f7a00c2017954f36)](https://m8ven.ai/mcp/seunggabi-agent-kakao-9aqmn7?s=readme)
 
 ## 스타 추이
