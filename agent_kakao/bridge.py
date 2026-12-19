@@ -1004,7 +1004,7 @@ class Bridge:
 
     def _react(self, alias, room, to_text, kind, remove, sender, date, time):
         if not getattr(self.win, "REACTIONS", ()):
-            raise KakaoError("react_unsupported", "reactions work on macOS only for now; nothing was changed")
+            raise KakaoError("react_unsupported", "this backend cannot add reactions; nothing was changed")
         state = self.state()
         limit = self.var(room, "max_unconfirmed")
         if limit is not None and state.get("unconfirmed", 0) >= limit:

@@ -1,6 +1,6 @@
 // Copy buttons and the demo replay. The page works without this file.
 (function () {
-  var done = document.documentElement.lang === "ko" ? "복사됨" : "Copied";
+  var done = {ko: "복사됨", "zh-CN": "已复制", ja: "コピーしました", ru: "Скопировано", th: "คัดลอกแล้ว"}[document.documentElement.lang] || "Copied";
   document.querySelectorAll("[data-copy]").forEach(function (btn) {
     btn.addEventListener("click", function () {
       var target = document.getElementById(btn.getAttribute("data-copy"));

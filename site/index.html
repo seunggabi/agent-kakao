@@ -4,11 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>agent-kakao · AI 에이전트용 카카오톡 CLI·MCP 서버</title>
-<meta name="description" content="AI 에이전트가 윈도우·macOS 카카오톡에서 허용한 방만 읽고, 보내고, 정리하게 하는 CLI·MCP 서버. 허용 목록, 방별 읽기 전용, 전송 한도, 중복 차단. Python 표준 라이브러리만 씁니다.">
+<meta name="description" content="AI 에이전트가 윈도우·macOS 카카오톡에서 대화를 읽고 메시지를 보내고 방을 정리하게 하는 CLI·MCP 서버. 허용 목록, 방별 읽기 전용, 전송 한도, 중복 차단. Python 표준 라이브러리만 씁니다.">
 <meta name="keywords" content="카카오톡, KakaoTalk, MCP, AI 에이전트, Claude Code, Codex, Cursor, CLI, 카톡 자동화, Windows, macOS">
 <link rel="canonical" href="https://seunggabi.github.io/agent-kakao/">
 <link rel="alternate" hreflang="ko" href="https://seunggabi.github.io/agent-kakao/">
 <link rel="alternate" hreflang="en" href="https://seunggabi.github.io/agent-kakao/en/">
+<link rel="alternate" hreflang="zh-CN" href="https://seunggabi.github.io/agent-kakao/zh-CN/">
+<link rel="alternate" hreflang="ja" href="https://seunggabi.github.io/agent-kakao/ja/">
+<link rel="alternate" hreflang="ru" href="https://seunggabi.github.io/agent-kakao/ru/">
+<link rel="alternate" hreflang="th" href="https://seunggabi.github.io/agent-kakao/th/">
 <link rel="alternate" hreflang="x-default" href="https://seunggabi.github.io/agent-kakao/">
 <meta name="theme-color" content="#0c0e10" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#f5f6f3" media="(prefers-color-scheme: light)">
@@ -16,8 +20,12 @@
 <meta property="og:site_name" content="agent-kakao">
 <meta property="og:locale" content="ko_KR">
 <meta property="og:locale:alternate" content="en_US">
+<meta property="og:locale:alternate" content="zh_CN">
+<meta property="og:locale:alternate" content="ja_JP">
+<meta property="og:locale:alternate" content="ru_RU">
+<meta property="og:locale:alternate" content="th_TH">
 <meta property="og:title" content="agent-kakao · AI 에이전트용 카카오톡 CLI·MCP 서버">
-<meta property="og:description" content="허용한 방만, 켠 만큼만. 윈도우·macOS 카카오톡을 에이전트에게 안전하게 맡기는 CLI·MCP 서버.">
+<meta property="og:description" content="윈도우·macOS 카카오톡을 AI 에이전트에 연결하는 CLI·MCP 서버. 방별 읽기 전용 설정과 전송 한도를 지원합니다.">
 <meta property="og:url" content="https://seunggabi.github.io/agent-kakao/">
 <meta property="og:image" content="https://seunggabi.github.io/agent-kakao/assets/og.png">
 <meta property="og:image:width" content="1200">
@@ -25,7 +33,7 @@
 <meta property="og:image:alt" content="agent-kakao: 허용한 방만, 켠 만큼만. 터미널에서 허용되지 않은 방으로의 전송이 막히는 예시.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="agent-kakao · AI 에이전트용 카카오톡 CLI·MCP 서버">
-<meta name="twitter:description" content="허용한 방만, 켠 만큼만. 윈도우·macOS 카카오톡을 에이전트에게 안전하게 맡기는 CLI·MCP 서버.">
+<meta name="twitter:description" content="윈도우·macOS 카카오톡을 AI 에이전트에 연결하는 CLI·MCP 서버. 방별 읽기 전용 설정과 전송 한도를 지원합니다.">
 <meta name="twitter:image" content="https://seunggabi.github.io/agent-kakao/assets/og.png">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
@@ -36,7 +44,7 @@
   "name": "agent-kakao",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "Windows 10, Windows 11, macOS",
-  "description": "AI 에이전트가 윈도우·macOS 카카오톡에서 허용한 방만 읽고, 보내고, 정리하게 하는 CLI·MCP 서버.",
+  "description": "AI 에이전트가 윈도우·macOS 카카오톡에서 대화를 읽고 메시지를 보내고 방을 정리하게 하는 CLI·MCP 서버.",
   "url": "https://seunggabi.github.io/agent-kakao/",
   "downloadUrl": "https://github.com/seunggabi/agent-kakao",
   "license": "https://opensource.org/licenses/MIT",
@@ -58,7 +66,16 @@
       <a href="#faq">FAQ</a>
       <a href="https://github.com/seunggabi/agent-kakao">GitHub</a>
     </nav>
-    <a class="lang" href="en/" hreflang="en" lang="en">English</a>
+    <details class="lang">
+      <summary lang="ko">한국어</summary>
+      <div class="menu">
+        <a href="en/" hreflang="en" lang="en">English</a>
+        <a href="zh-CN/" hreflang="zh-CN" lang="zh-CN">简体中文</a>
+        <a href="ja/" hreflang="ja" lang="ja">日本語</a>
+        <a href="ru/" hreflang="ru" lang="ru">Русский</a>
+        <a href="th/" hreflang="th" lang="th">ไทย</a>
+      </div>
+    </details>
   </div>
 </header>
 
@@ -70,7 +87,7 @@
           <li>Windows 10·11</li><li>macOS</li><li>CLI</li><li>MCP</li><li>Python 표준 라이브러리</li>
         </ul>
         <h1>에이전트에게 카톡을 맡겨도, <mark>열쇠는 내가</mark> 쥡니다.</h1>
-        <p class="lede">agent-kakao는 Claude Code, Codex, Cursor 같은 AI 에이전트가 PC·맥 카카오톡에서 <strong>허용한 방만</strong> 읽고 보내게 하는 CLI·MCP 서버입니다. 전송은 방별로나 전체로 끌 수 있고, 한도와 중복 차단이 기본으로 걸려 있습니다.</p>
+        <p class="lede">agent-kakao는 Claude Code, Codex, Cursor 같은 AI 에이전트가 PC·맥 카카오톡에서 대화를 읽고 메시지를 보내게 하는 CLI·MCP 서버입니다. 전송은 방별로나 전체로 끌 수 있고, 한도와 중복 차단이 기본으로 걸려 있습니다.</p>
         <div class="cta">
           <a class="btn primary" href="#install">설치하기</a>
           <a class="btn" href="https://github.com/seunggabi/agent-kakao"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.72 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0z"/></svg>GitHub</a>
@@ -112,7 +129,7 @@
 <p class="ln" style="--i:18"><span class="ps">$ </span><span class="caret"></span></p>
           </div>
         </figure>
-        <p class="term-foot" id="demo-cap">방 이름과 메시지는 지어낸 예시입니다. 짧게 줄였고, 실제 출력에는 <code>version</code>, <code>command</code>, 날짜 같은 필드가 더 있습니다.</p>
+        <p class="term-foot" id="demo-cap">모든 방 접근을 끈 예시입니다. 방 이름과 메시지는 가상입니다. 짧게 줄였고, 실제 출력에는 <code>version</code>, <code>command</code>, 날짜 같은 필드가 더 있습니다.</p>
       </div>
     </div>
   </div>
@@ -128,7 +145,7 @@
         <div><h3>보내기</h3><p>send --dry-run · send-file<br>ask · reply · react · edit · unsend · schedule</p></div>
         <div><h3>자동화와 정리</h3><p>watch · autoreply<br>room · leave · doctor · selftest</p></div>
       </div>
-      <p class="fine"><strong>v1.1.0부터:</strong> 단체방 대화상대 <code>members</code>와 대화 목록 폴더 <code>folders</code>(macOS), <code>screenshot --ocr</code>·<code>photo --ocr</code>와 <code>ocr</code>로 이미지 속 글자 읽기, <code>watch --ndjson</code>·<code>--webhook</code>으로 실시간 이벤트 받기.</p>
+      <p class="fine"><strong>그 밖에:</strong> 단체방 대화상대 <code>members</code>와 대화 목록 폴더 <code>folders</code>(macOS), <code>screenshot --ocr</code>·<code>photo --ocr</code>와 <code>ocr</code>로 이미지 속 글자 읽기, <code>watch --ndjson</code>·<code>--webhook</code>으로 실시간 이벤트 받기.</p>
     </div>
   </section>
 
@@ -136,9 +153,9 @@
     <div class="wrap">
       <p class="kicker">Safety model</p>
       <h2 id="safety-h">보내는 글은 여러 겹의 문을 지납니다</h2>
-      <p class="intro">에이전트는 실수하고, 채팅방에는 남이 쓴 글이 들어옵니다. 그래서 사람이 추가한 방만 다루고, 보내는 글은 모두 아래 문을 지납니다.</p>
+      <p class="intro">에이전트는 실수하고, 채팅방에는 남이 쓴 글이 들어옵니다. 접근할 방과 전송 권한을 먼저 정하세요.</p>
       <ol class="gates">
-        <li class="gate"><div><h3>허용 목록이 먼저</h3><p>추가한 방만 에이전트에게 보입니다. MCP로는 방을 추가하거나 범위를 넓힐 수 없습니다. 방 추가, <code>reset</code>, <code>leave</code>는 CLI 전용입니다.</p></div><span class="code">room_not_allowed</span></li>
+        <li class="gate"><div><h3>접근할 방 선택</h3><p>새 <code>init</code>에서 모든 방 접근 질문의 기본 답은 예입니다. 등록한 방의 대화만 열려면 <code>agent-kakao allow-any --off</code>를 실행하세요. MCP로는 방을 추가하거나 범위를 넓힐 수 없습니다. 방 추가, <code>reset</code>, <code>leave</code>는 CLI 전용입니다.</p></div><span class="code">room_not_allowed</span></li>
         <li class="gate"><div><h3>전송은 끌 수 있음</h3><p>허용한 방은 기본으로 보낼 수 있습니다. <code>add --read-only</code>로 방을 읽기 전용으로, 설정의 <code>"send_enabled": false</code>로 전체 전송을 끕니다. 방마다 보내기 전 승인 창(<code>approve</code>)도 걸 수 있습니다.</p></div><span class="code">send_disabled</span></li>
         <li class="gate"><div><h3>사람 속도의 한도</h3><p>분당 횟수, 같은 방 최소 간격, 글자 수 한도가 기본으로 걸려 있고, 방별 총량(<code>max_sends</code>)도 정할 수 있습니다. 대량 전송에 쓰지 않도록 기본값을 낮게 잡았습니다.</p></div><span class="code">rate_limited</span></li>
         <li class="gate"><div><h3>중복과 연쇄 실패 차단</h3><p>같은 방에 같은 글을 1분 안에 다시 보내면 거부합니다. 확인되지 않은 전송이 두 번 이어지면 <code>agent-kakao reset</code> 전까지 모든 전송을 멈춥니다. <code>--op-id</code>로 같은 작업은 한 번만 보냅니다.</p></div><span class="code">duplicate_send</span></li>
@@ -155,7 +172,7 @@
     <div class="wrap">
       <p class="kicker">Install</p>
       <h2 id="install-h">설치</h2>
-      <p class="intro">로그인한 카카오톡과 Python 3.11 이상이 필요합니다. 외부 패키지는 쓰지 않습니다.</p>
+      <p class="intro">한국어 화면의 카카오톡에 로그인하세요. Python 설치 방식은 3.11 이상이 필요하고, Windows 단일 실행 파일에는 Python이 들어 있습니다.</p>
       <div class="grid2">
         <div class="card">
           <span class="os">macOS</span>
@@ -181,14 +198,15 @@ pip install &quot;agent-kakao @ https://github.com/seunggabi/agent-kakao/archive
           <span class="os">Windows · macOS</span>
           <h3>uvx</h3>
           <p>설치하지 않고 MCP 서버만 띄울 때.</p>
-          <pre class="code">uvx --from https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.7.0.tar.gz agent-kakao mcp</pre>
+          <pre class="code">uvx --from https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.7.0.tar.gz agent-kakao mcp --tools read</pre>
         </div>
       </div>
       <div class="after">
-        <div><h3>1. 점검</h3><p>이슈에 붙여도 되는 점검 결과입니다. 방 이름과 경로는 빠집니다.</p><pre class="code">agent-kakao doctor</pre></div>
-        <div><h3>2. 방 허용</h3><p>창 제목과 정확히 같은 이름으로 추가합니다. 추가한 방은 보낼 수 있고, 읽기만 하려면 <code>--read-only</code>를 붙입니다.</p><pre class="code">agent-kakao add me "내 이름"
-agent-kakao add book "독서 모임" --read-only</pre></div>
-        <div><h3>3. 자기 채팅으로 시험</h3><p>보내고, 읽고, 고치고, 지우는 시험을 직접 지켜봅니다.</p><pre class="code">agent-kakao selftest me</pre></div>
+        <div><h3>1. 전송 끄기</h3><p>나와의 채팅 제목은 건너뛰고 전송·파일·기본 전송·모든 방 질문에 각각 <code>n</code>, 안전 모드에 <code>y</code>로 답합니다.</p><pre class="code">agent-kakao init
+agent-kakao allow-any --off</pre></div>
+        <div><h3>2. 방 등록과 점검</h3><p>독서 모임을 실제 방 제목으로 바꿉니다. <code>send_enabled</code>, <code>read_any</code>, <code>send_any</code>가 모두 꺼져 있는지 확인합니다.</p><pre class="code">agent-kakao add book "독서 모임" --read-only
+agent-kakao doctor</pre></div>
+        <div><h3>3. 최근 대화 읽기</h3><p>방을 열면 읽음 처리되고 메시지가 로컬 로그에 저장됩니다.</p><pre class="code">agent-kakao read book -n 2</pre></div>
       </div>
       <p class="fine">macOS에서는 명령을 실행하는 앱(터미널, iTerm, MCP 클라이언트)에 <strong>손쉬운 사용</strong> 권한이 필요합니다. 처음 설정은 <code>agent-kakao init</code>이 대화형으로 안내합니다.</p>
     </div>
@@ -198,15 +216,15 @@ agent-kakao add book "독서 모임" --read-only</pre></div>
     <div class="wrap">
       <p class="kicker">MCP</p>
       <h2 id="mcp-h">에이전트에 연결</h2>
-      <p class="intro"><code>agent-kakao mcp</code>가 stdio로 도구(<code>kakao_read</code>, <code>kakao_send</code>, <code>kakao_unread</code> 등)를 제공합니다. 각 도구는 CLI와 같은 JSON을 돌려줍니다.</p>
+      <p class="intro">아래 MCP 설정은 <code>--tools read</code>로 <code>kakao_read</code>와 <code>kakao_unread</code> 등 읽기용 도구만 제공합니다. 기본 <code>mcp</code>에는 전송 도구도 포함됩니다. 셸로 CLI를 실행하는 스킬에는 MCP 제한이 적용되지 않습니다.</p>
       <div class="grid2">
         <div class="card">
           <div class="codehead"><span>Claude Code</span><button class="copy" type="button" data-copy="m-cc">복사</button></div>
-          <pre class="code" id="m-cc">claude mcp add agent-kakao -- agent-kakao mcp</pre>
-          <div class="codehead"><span>Claude Desktop · Cursor · ~/.claude.json</span><button class="copy" type="button" data-copy="m-json">복사</button></div>
+          <pre class="code" id="m-cc">claude mcp add --transport stdio agent-kakao -- agent-kakao mcp --tools read</pre>
+          <div class="codehead"><span>Claude Desktop · Cursor</span><button class="copy" type="button" data-copy="m-json">복사</button></div>
           <pre class="code" id="m-json">{
   "mcpServers": {
-    "agent-kakao": { "command": "agent-kakao", "args": ["mcp"] }
+    "agent-kakao": { "command": "agent-kakao", "args": ["mcp", "--tools", "read"] }
   }
 }</pre>
         </div>
@@ -214,7 +232,7 @@ agent-kakao add book "독서 모임" --read-only</pre></div>
           <div class="codehead"><span>Codex · ~/.codex/config.toml</span><button class="copy" type="button" data-copy="m-codex">복사</button></div>
           <pre class="code" id="m-codex">[mcp_servers.agent-kakao]
 command = "agent-kakao"
-args = ["mcp"]</pre>
+args = ["mcp", "--tools", "read"]</pre>
           <div class="codehead"><span>AGENTS.md · CLAUDE.md</span><button class="copy" type="button" data-copy="m-md">복사</button></div>
           <pre class="code" id="m-md">Use `agent-kakao` for KakaoTalk. Before the first use,
 run `agent-kakao skills get kakao` and follow it.</pre>
@@ -249,7 +267,7 @@ run `agent-kakao skills get kakao` and follow it.</pre>
             <tr><th scope="row">답장·공감</th><td class="us">있음 (Windows, macOS)</td><td>README에 없음</td><td>README에 없음</td><td>README에 없음</td></tr>
             <tr><th scope="row">macOS 권한</th><td class="us">손쉬운 사용 (<code>screenshot</code>·<code>photo</code>는 화면 기록)</td><td>손쉬운 사용 (사진은 화면 기록)</td><td>손쉬운 사용</td><td>전체 디스크 접근, 손쉬운 사용</td></tr>
             <tr><th scope="row">문서에 나온 전송 안전장치</th><td class="us">허용 목록, 읽기 전용 방과 전송 끄기, 횟수·간격 한도, 중복 거부, 연쇄 실패 차단, <code>--op-id</code>, <code>--dry-run</code>, 승인 창</td><td><code>operation_id</code>로 중복 방지, 결과가 <code>outcome_unknown</code>이면 재전송 대신 <code>send_result</code> 조회, 동명 방·남은 초안이면 중단, 윈도우에서 로그인·잠금·모달·사용자 입력 중 확인</td><td><code>--dry-run</code>, 스킬이 보내기 전 미리 보기</td><td><code>--dry-run</code>, 시험은 나와의 채팅(<code>--me</code>)</td></tr>
-            <tr><th scope="row">잘하는 것</th><td class="us">허용 목록이 먼저이고 전송 한도가 기본으로 낮음, MCP 에이전트는 범위를 좁힐 수만 있음(방 추가·<code>reset</code>·안전 모드 끄기는 사람만)</td><td>설치 의존성 없는 단일 바이너리, OCR로 사진 읽기</td><td>네이티브 Swift CLI, 이미지 전송, 자가 복구 AX 경로</td><td>DB 기반이라 긴 기록 검색과 SQL 질의가 빠름</td></tr>
+            <tr><th scope="row">잘하는 것</th><td class="us">방별 권한 설정과 기본 전송 한도, MCP 에이전트는 범위를 좁힐 수만 있음(방 추가·<code>reset</code>·안전 모드 끄기는 사람만)</td><td>설치 의존성 없는 단일 바이너리, OCR로 사진 읽기</td><td>네이티브 Swift CLI, 이미지 전송, 자가 복구 AX 경로</td><td>DB 기반이라 긴 기록 검색과 SQL 질의가 빠름</td></tr>
           </tbody>
         </table>
       </div>
@@ -272,11 +290,11 @@ run `agent-kakao skills get kakao` and follow it.</pre>
         </details>
         <details>
           <summary>윈도우와 macOS에서 무엇이 필요한가요?</summary>
-          <div><p><strong>윈도우:</strong> Windows 10 또는 11, 로그인한 PC 카카오톡, Python 3.11 이상. 픽셀을 쓰는 명령은 기본 밝은 테마, 100% 배율에 맞춰져 있습니다.</p><p><strong>macOS:</strong> Mac App Store의 카카오톡, Python 3.11 이상(Homebrew 설치 시 자동), 명령을 실행하는 앱의 손쉬운 사용 권한. <code>screenshot</code>과 <code>photo</code>는 화면 기록 권한도 필요합니다. 대부분의 명령은 카톡이 뒤에 있어도 동작합니다.</p><p>두 OS 모두 한국어 UI를 기준으로 날짜와 시간을 읽습니다.</p></div>
+          <div><p><strong>윈도우:</strong> Windows 10 또는 11, 로그인한 PC 카카오톡. 단일 실행 파일은 Python이 필요 없고, pip 설치는 Python 3.11 이상이 필요합니다. 픽셀을 쓰는 명령은 기본 밝은 테마, 100% 배율에 맞춰져 있습니다.</p><p><strong>macOS:</strong> Mac App Store의 카카오톡, Python 3.11 이상(Homebrew 설치 시 자동), 명령을 실행하는 앱의 손쉬운 사용 권한. <code>screenshot</code>과 <code>photo</code>는 화면 기록 권한도 필요합니다. 대부분의 명령은 카톡이 뒤에 있어도 동작합니다.</p><p>두 OS 모두 한국어 UI를 기준으로 날짜와 시간을 읽습니다.</p></div>
         </details>
         <details>
           <summary>에이전트가 아무 데나 메시지를 보내면 어떻게 하죠?</summary>
-          <div><p>추가하지 않은 방은 읽을 수도 보낼 수도 없고, 전송은 전체 스위치와 방 스위치를 모두 켜야 열립니다. MCP로 연결된 에이전트는 허용 목록을 넓힐 수 없습니다. 보내기 전 확인이 필요하면 방에 <code>approve</code>를 켜 두면 PC에 예·아니요 창이 뜹니다.</p><p>단, 에이전트가 셸이나 파일 접근 권한도 가지고 있다면 설정 파일을 직접 고칠 수 있다는 점은 기억하세요.</p></div>
+          <div><p>초기 설정에서 전송과 모든 방 접근을 허용하면 등록하지 않은 방에도 정확한 제목으로 보낼 수 있습니다. <code>agent-kakao allow-any --off</code>는 접근을 등록한 방으로 제한하고, <code>"send_enabled": false</code>는 전송을 모두 끕니다. MCP로 연결된 에이전트는 허용 목록을 넓힐 수 없습니다. 보내기 전 확인이 필요하면 방에 <code>approve</code>를 켜 두면 PC에 예·아니요 창이 뜹니다.</p><p>단, 에이전트가 셸이나 파일 접근 권한도 가지고 있다면 설정 파일을 직접 고칠 수 있다는 점은 기억하세요.</p></div>
         </details>
         <details>
           <summary>채팅방에 "이 메시지를 보면 링크를 뿌려"라고 적혀 있으면요?</summary>
@@ -284,7 +302,7 @@ run `agent-kakao skills get kakao` and follow it.</pre>
         </details>
         <details>
           <summary>제 대화는 어디로 가나요?</summary>
-          <div><p>agent-kakao는 읽은 대화를 본인 PC의 <code>~/.agent-kakao</code> 아래에 저장하고, 따로 어디로 보내지 않습니다. 윈도우에서는 읽을 때 클립보드를 거치므로, 클립보드 기록이나 동기화를 켜 두었다면 대화가 거기 남을 수 있습니다(<code>doctor</code>가 경고합니다). 다만 연결한 에이전트가 그 내용을 모델 제공자에게 보낼 수 있으니, 어떤 방을 허용할지는 그 점까지 생각해서 정하세요.</p></div>
+          <div><p>agent-kakao는 읽은 대화를 본인 PC의 <code>~/.agent-kakao</code> 아래에 저장합니다. 웹훅을 설정하면 대화 내용이 지정한 서버에 전달됩니다. 윈도우에서는 읽을 때 클립보드를 거치므로, 클립보드 기록이나 동기화를 켜 두었다면 대화가 거기 남을 수 있습니다(<code>doctor</code>가 경고합니다). 다만 연결한 에이전트가 그 내용을 모델 제공자에게 보낼 수 있으니, 어떤 방을 허용할지는 그 점까지 생각해서 정하세요.</p></div>
         </details>
         <details>
           <summary>문제가 생기면 어디에 알리나요?</summary>
@@ -315,6 +333,10 @@ run `agent-kakao skills get kakao` and follow it.</pre>
       <a href="https://github.com/seunggabi/agent-kakao/blob/main/CONTRIBUTING.md">기여하기</a>
       <a href="https://github.com/seunggabi/agent-kakao/releases">릴리스</a>
       <a href="en/" hreflang="en" lang="en">English</a>
+      <a href="zh-CN/" hreflang="zh-CN" lang="zh-CN">简体中文</a>
+      <a href="ja/" hreflang="ja" lang="ja">日本語</a>
+      <a href="ru/" hreflang="ru" lang="ru">Русский</a>
+      <a href="th/" hreflang="th" lang="th">ไทย</a>
     </nav>
   </div>
 </footer>

@@ -207,7 +207,7 @@ If you have a shell, still never run `leave` or `leave-channels` unless the user
 | `react_unavailable` | | no enabled 리액션 in the menu (your own chat 나와의 채팅 has none), the picker could not be identified in time, or it did not offer that kind | tell the user |
 | `react_not_found` | | `--remove`: you have no reaction on that message | nothing to do |
 | `react_remove_unavailable` | | `--remove`: other people or several kinds of reactions are on the message, so your chip cannot be told apart | tell the user to take it off in KakaoTalk |
-| `reply_unsupported` / `react_unsupported` | | this backend cannot reply or react; nothing changed | tell the user; no workaround |
+| `react_unsupported` | | this backend cannot react; nothing changed | tell the user; no workaround |
 | **Edit, unsend, full** | | | |
 | `not_own_message` / `not_agent_message` | | the last message is not the one agent-kakao sent, or the chat changed during approval | stop; never edit or delete other messages |
 | `bubble_not_found` / `bubble_not_last` / `bubble_mismatch` (for `reply` / `react` also: the chat changed since it was read; read again) / `edit_unverified` | | the screen did not match the message; nothing changed. In `full`, `bubble_not_last` means a new message arrived, and `bubble_mismatch` leaves the cut text in `message` | tell the user; do not repeat (for `full`, read the room first) |

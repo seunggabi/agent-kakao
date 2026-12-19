@@ -4,10 +4,54 @@
     <loc>https://seunggabi.github.io/agent-kakao/</loc>
     <xhtml:link rel="alternate" hreflang="ko" href="https://seunggabi.github.io/agent-kakao/"/>
     <xhtml:link rel="alternate" hreflang="en" href="https://seunggabi.github.io/agent-kakao/en/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://seunggabi.github.io/agent-kakao/zh-CN/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://seunggabi.github.io/agent-kakao/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://seunggabi.github.io/agent-kakao/ru/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://seunggabi.github.io/agent-kakao/th/"/>
   </url>
   <url>
     <loc>https://seunggabi.github.io/agent-kakao/en/</loc>
     <xhtml:link rel="alternate" hreflang="ko" href="https://seunggabi.github.io/agent-kakao/"/>
     <xhtml:link rel="alternate" hreflang="en" href="https://seunggabi.github.io/agent-kakao/en/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://seunggabi.github.io/agent-kakao/zh-CN/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://seunggabi.github.io/agent-kakao/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://seunggabi.github.io/agent-kakao/ru/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://seunggabi.github.io/agent-kakao/th/"/>
+  </url>
+  <url>
+    <loc>https://seunggabi.github.io/agent-kakao/zh-CN/</loc>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://seunggabi.github.io/agent-kakao/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://seunggabi.github.io/agent-kakao/en/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://seunggabi.github.io/agent-kakao/zh-CN/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://seunggabi.github.io/agent-kakao/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://seunggabi.github.io/agent-kakao/ru/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://seunggabi.github.io/agent-kakao/th/"/>
+  </url>
+  <url>
+    <loc>https://seunggabi.github.io/agent-kakao/ja/</loc>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://seunggabi.github.io/agent-kakao/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://seunggabi.github.io/agent-kakao/en/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://seunggabi.github.io/agent-kakao/zh-CN/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://seunggabi.github.io/agent-kakao/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://seunggabi.github.io/agent-kakao/ru/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://seunggabi.github.io/agent-kakao/th/"/>
+  </url>
+  <url>
+    <loc>https://seunggabi.github.io/agent-kakao/ru/</loc>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://seunggabi.github.io/agent-kakao/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://seunggabi.github.io/agent-kakao/en/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://seunggabi.github.io/agent-kakao/zh-CN/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://seunggabi.github.io/agent-kakao/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://seunggabi.github.io/agent-kakao/ru/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://seunggabi.github.io/agent-kakao/th/"/>
+  </url>
+  <url>
+    <loc>https://seunggabi.github.io/agent-kakao/th/</loc>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://seunggabi.github.io/agent-kakao/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://seunggabi.github.io/agent-kakao/en/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://seunggabi.github.io/agent-kakao/zh-CN/"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://seunggabi.github.io/agent-kakao/ja/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://seunggabi.github.io/agent-kakao/ru/"/>
+    <xhtml:link rel="alternate" hreflang="th" href="https://seunggabi.github.io/agent-kakao/th/"/>
   </url>
 </urlset>

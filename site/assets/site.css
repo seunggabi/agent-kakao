@@ -115,7 +115,12 @@ code, pre, kbd { font-family: var(--font-mono); font-size: .92em; }
 .nav { display: flex; gap: 18px; margin-left: auto; font-size: 14px; color: var(--muted); }
 .nav a { text-decoration: none; }
 .nav a:hover { color: var(--text); }
-.lang { font-family: var(--font-mono); font-size: 13px; border: 1px solid var(--line); border-radius: 999px; padding: 5px 14px; text-decoration: none; }
+.lang { position: relative; font-family: var(--font-mono); font-size: 13px; }
+.lang summary { cursor: pointer; list-style: none; border: 1px solid var(--line); border-radius: 999px; padding: 5px 14px; }
+.lang summary::-webkit-details-marker { display: none; }
+.lang .menu { position: absolute; right: 0; top: calc(100% + 6px); display: flex; flex-direction: column; min-width: 120px; padding: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.lang .menu a { padding: 6px 10px; border-radius: 6px; text-decoration: none; }
+.lang .menu a:hover { background: var(--bg-deep); }
 @media (max-width: 760px) { .nav { display: none; } .lang { margin-left: auto; } }
 
 /* Hero */
@@ -267,7 +272,7 @@ pre.code .c { color: var(--term-muted); }
 
 /* Steps after install */
 .after { margin-top: 18px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-.after div { border-top: 2px solid var(--text); padding-top: 12px; }
+.after div { min-width: 0; border-top: 2px solid var(--text); padding-top: 12px; }
 .after p { margin: 0 0 8px; color: var(--muted); font-size: 15px; }
 @media (max-width: 820px) { .after { grid-template-columns: 1fr; } }
 

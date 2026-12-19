@@ -10,11 +10,12 @@ installs `releases/latest`, and the site deploys from the release tag.
 
 1. On a branch from main, bump the four version fields: `version` in `pyproject.toml`, `__version__` in
    `agent_kakao/__init__.py`, and `version` and `packages[0].version` in `server.json` (also the example JSON
-   `"version"` in both READMEs).
-2. In the same change, point every install URL in `README.md`, `README.en.md`, `site/index.html` and
-   `site/en/index.html` at the new tag: `.../archive/refs/tags/vX.Y.Z.tar.gz` (pip, pipx, uvx) and
+   `"version"` in `docs/EXAMPLES.md` and `docs/EXAMPLES.en.md`).
+2. In the same change, point every install URL in every `README*.md` (six languages), `docs/INSTALLATION.md`,
+   `docs/INSTALLATION.en.md`, every `site/*index.html` (six languages) at the new tag: `.../archive/refs/tags/vX.Y.Z.tar.gz` (pip, pipx, uvx) and
    `https://raw.githubusercontent.com/seunggabi/agent-kakao/vX.Y.Z/install.sh` (and `install.ps1`).
    `tests/docs_check.py` fails until all of them equal `pyproject.toml`, so neither can be forgotten.
+   Update the version labels in every README.
 3. Open a pull request to main and wait for every CI job to be green, then merge it.
 4. Optional, for a change that touches the macOS or Windows UI: mark the merge commit as a release candidate,
    `git tag vX.Y.Z-rc1 && git push origin vX.Y.Z-rc1`, check it out on a real Mac with KakaoTalk signed in, and run
