@@ -53,18 +53,18 @@ On macOS, open System Settings → Privacy & Security → Accessibility and enab
 With Python 3.11 or later and pipx, install the release tag directly.
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.7.0.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz
 ```
 
 Download an installer script and review it before you run it. It installs the latest stable release.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.sh
 sh install.sh
 ```
 
@@ -208,12 +208,10 @@ Chat content the agent reads goes to your AI service. Messages are text written 
 | Catch up and find plans | `unread`, `recent`, `missed`, `digest`, `todos` | [Catch up](docs/EXAMPLES.en.md#catch-up) |
 | Work with saved messages | `search`, `stats`, `style`, `export` | [Search and summarize](docs/EXAMPLES.en.md#search-and-summarize) |
 | Send and manage messages | `send`, `reply`, `react`, `edit`, `unsend` | [Preview and send](docs/EXAMPLES.en.md#send-and-fix-messages) |
-| Schedule and automate | `schedule`, `watch`, `autoreply`, `listen` (next release) | [Queues, webhooks, replies and alerts](docs/AUTOMATION.en.md) |
-| Sign back in (experimental, next release) | `login` | [Sign in with your saved account](docs/AUTOMATION.en.md#sign-back-in-after-using-another-computer-experimental) |
+| Schedule and automate | `schedule`, `watch`, `autoreply`, `listen` | [Queues, webhooks, replies and alerts](docs/AUTOMATION.en.md) |
+| Sign back in (experimental) | `login` | [Sign in with your saved account](docs/AUTOMATION.en.md#sign-back-in-after-using-another-computer-experimental) |
 | Work with files and images | `files`, `send-file`, `photo`, `screenshot`, `ocr` | [Files and photos](docs/EXAMPLES.en.md#files-and-photos) |
 | Manage rooms | `room`, `leave`, `leave-channels` | [Organize rooms](docs/EXAMPLES.en.md#organize-rooms) |
-
-`listen` and `login` are in the next release; install from source for now ([development setup](CONTRIBUTING.md#development-setup)).
 
 The [command reference](docs/COMMANDS.md) lists every command, flag and MCP tool name.
 
@@ -261,7 +259,7 @@ To send over MCP, change `--tools read` to `--tools send` in your client configu
 | Leave rooms and clean up channels | Yes, channel cleanup is experimental | No |
 | Environment | Some UI actions expect the light theme and 100% scaling | Accessibility required, plus Screen Recording for captures |
 
-Applies to `v1.7.0`. [Focus and clipboard behavior](docs/TROUBLESHOOTING.en.md#how-it-works) · [Comparison with other KakaoTalk tools](https://seunggabi.github.io/agent-kakao/en/#compare)
+Applies to `v1.8.0`. [Focus and clipboard behavior](docs/TROUBLESHOOTING.en.md#how-it-works) · [Comparison with other KakaoTalk tools](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 ## Documentation
 
@@ -270,7 +268,7 @@ Applies to `v1.7.0`. [Focus and clipboard behavior](docs/TROUBLESHOOTING.en.md#h
 | [Installation](docs/INSTALLATION.en.md) | Installers, checksums, updates and permissions |
 | [Configuration](docs/CONFIGURATION.en.md) | Aliases, `config.json` and MCP tool profiles |
 | [Examples](docs/EXAMPLES.en.md) | Prompts, commands and sample JSON |
-| [Automation](docs/AUTOMATION.en.md) | Scheduling, queues, event streams, webhooks, notification listening and signing back in (these two in the next release) |
+| [Automation](docs/AUTOMATION.en.md) | Scheduling, queues, event streams, webhooks, notification listening and signing back in |
 | [Safety](docs/SAFETY.en.md) | Send limits, approvals and personal data |
 | [Troubleshooting](docs/TROUBLESHOOTING.en.md) | Error codes, retries and platform limitations |
 | [Command reference](docs/COMMANDS.md) | All flags and MCP names |

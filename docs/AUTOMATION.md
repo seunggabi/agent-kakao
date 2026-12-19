@@ -127,8 +127,6 @@ agent-kakao autoreply --rooms me --mention --hook "python reply.py"
 
 ## 알림만 감지하기 (실험 기능)
 
-`listen`은 다음 릴리스에 포함되며, 지금은 소스에서 설치해야 합니다([개발 환경 설정](../CONTRIBUTING.md#development-setup)).
-
 `listen`은 채팅방을 열지 않고 카카오톡 알림 창이 뜬 것만 알려 줍니다. 방 이름, 보낸 사람, 본문은 읽지 않습니다. 윈도우와 리눅스(X11의 Wine)에서 동작하고 CLI 전용입니다. 출력 형식과 한계는 [알림 감지](WINE.md)에 있습니다.
 
 ```sh
@@ -136,8 +134,6 @@ agent-kakao listen --duration 60
 ```
 
 ## 다른 PC에서 로그인한 뒤 이 컴퓨터에서 다시 로그인하기 (실험 기능)
-
-`login`은 다음 릴리스에 포함되며, 지금은 소스에서 설치해야 합니다([개발 환경 설정](../CONTRIBUTING.md#development-setup)).
 
 카카오톡이 로그아웃됐을 때 쓸 **본인 계정 하나**를 이 컴퓨터에 저장해 두고, 로그인 화면에 채워 넣습니다.
 

@@ -39,7 +39,7 @@ scoop install agent-kakao
 ### PowerShell 설치 스크립트
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
@@ -67,7 +67,7 @@ brew install seunggabi/tap/agent-kakao
 설치 스크립트를 써도 됩니다. 내려받아 내용을 확인한 뒤 실행하세요. Homebrew가 있으면 Homebrew로, 없으면 pipx로, pipx도 없으면 `pip install --user`로 설치하고 `doctor`를 실행합니다.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.sh
 sh install.sh
 ```
 
@@ -96,8 +96,8 @@ pipx install agent-kakao
 GitHub 릴리스 태그에서 직접 설치할 수도 있습니다. main이 아니라 태그를 설치합니다.
 
 ```sh
-pip install "agent-kakao @ https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.7.0.tar.gz"
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.7.0.tar.gz
+pip install "agent-kakao @ https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz"
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz
 ```
 
 ### 설치 없이 uvx로 실행
@@ -106,7 +106,7 @@ pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.7.0.t
 
 ```sh
 uvx agent-kakao mcp --tools read
-uvx --from https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.7.0.tar.gz agent-kakao mcp --tools read
+uvx --from https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz agent-kakao mcp --tools read
 ```
 
 둘째 줄은 PyPI 대신 릴리스 태그에서 받습니다.

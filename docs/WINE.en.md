@@ -4,7 +4,7 @@
 
 This guide covers detecting alert pop-ups of KakaoTalk running under Wine on Linux with `listen`.
 
-`listen` is an experimental feature in the next release; install from source for now. Run the commands below from a repository checkout. `listen` never opens KakaoTalk or sends keys; it only reports new pop-up candidates. It does not change focus or the clipboard, and it stores no chats or login details. If KakaoTalk is not running, it waits until it starts.
+`listen` is an experimental feature. Run the commands below from a repository checkout. `listen` never opens KakaoTalk or sends keys; it only reports new pop-up candidates. It does not change focus or the clipboard, and it stores no chats or login details. If KakaoTalk is not running, it waits until it starts.
 
 ## Output
 
