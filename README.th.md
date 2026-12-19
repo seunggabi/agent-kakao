@@ -7,6 +7,10 @@ agent-kakao เป็น CLI และ MCP server ที่ควบคุมแ
 [![tests](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml/badge.svg)](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/seunggabi/agent-kakao)](https://github.com/seunggabi/agent-kakao/releases)
 [![license: MIT](https://img.shields.io/github/license/seunggabi/agent-kakao)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/agent-kakao)](https://pypi.org/project/agent-kakao/)
+[![Homebrew](https://img.shields.io/badge/homebrew-seunggabi%2Ftap-orange)](https://github.com/seunggabi/homebrew-tap)
+[![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.seunggabi%2Fagent--kakao-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.seunggabi/agent-kakao)
+[![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
 
 [เริ่มต้นใช้งาน](#quick-start) · [เชื่อม AI agent](#connect-an-ai-agent) · [สิทธิ์และค่าเริ่มต้น](#permissions-and-defaults) · [เอกสาร](#documentation) · [เว็บไซต์](https://seunggabi.github.io/agent-kakao/en/)
 
@@ -288,7 +292,6 @@ agent ที่เข้าถึง shell ได้สามารถรัน 
 
 [การมีส่วนร่วม](CONTRIBUTING.md) · [ขอบเขตของโมดูล](CONTRIBUTING.md#module-boundaries) · [Live tests](docs/LIVE_TESTS.md) · [Releases](https://github.com/seunggabi/agent-kakao/releases)
 
-[![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
 [![M8ven Score](https://m8ven.ai/badge/mcp/seunggabi-agent-kakao-9aqmn7?v=5d9d4f8e0237eb42f7a00c2017954f36)](https://m8ven.ai/mcp/seunggabi-agent-kakao-9aqmn7?s=readme)
 
 ## ประวัติดาว

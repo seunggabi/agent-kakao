@@ -7,6 +7,10 @@ agent-kakao は、Windows と macOS の KakaoTalk デスクトップアプリを
 [![tests](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml/badge.svg)](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/seunggabi/agent-kakao)](https://github.com/seunggabi/agent-kakao/releases)
 [![license: MIT](https://img.shields.io/github/license/seunggabi/agent-kakao)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/agent-kakao)](https://pypi.org/project/agent-kakao/)
+[![Homebrew](https://img.shields.io/badge/homebrew-seunggabi%2Ftap-orange)](https://github.com/seunggabi/homebrew-tap)
+[![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.seunggabi%2Fagent--kakao-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.seunggabi/agent-kakao)
+[![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
 
 [クイックスタート](#quick-start) · [AI エージェントの接続](#connect-an-ai-agent) · [権限と既定値](#permissions-and-defaults) · [ドキュメント](#documentation) · [Web サイト](https://seunggabi.github.io/agent-kakao/en/)
 
@@ -293,7 +297,6 @@ MCP で送信するには、クライアント設定の `--tools read` を `--to
 
 [コントリビュートガイド](CONTRIBUTING.md) · [モジュールの境界](CONTRIBUTING.md#module-boundaries) · [実機テスト](docs/LIVE_TESTS.md) · [リリース](https://github.com/seunggabi/agent-kakao/releases)
 
-[![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
 [![M8ven Score](https://m8ven.ai/badge/mcp/seunggabi-agent-kakao-9aqmn7?v=5d9d4f8e0237eb42f7a00c2017954f36)](https://m8ven.ai/mcp/seunggabi-agent-kakao-9aqmn7?s=readme)
 
 ## スター履歴
