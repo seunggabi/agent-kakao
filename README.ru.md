@@ -54,18 +54,18 @@ brew install seunggabi/tap/agent-kakao
 Если у вас есть Python 3.11 или новее и pipx, установите тег релиза напрямую.
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.7.0.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz
 ```
 
 Скачайте скрипт установки и просмотрите его перед запуском. Он устанавливает последний стабильный релиз.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.sh
 sh install.sh
 ```
 
@@ -210,12 +210,10 @@ Use agent-kakao for KakaoTalk. Before the first use, run agent-kakao skills get 
 | Наверстать пропущенное и найти планы | `unread`, `recent`, `missed`, `digest`, `todos` | [Как наверстать пропущенное](docs/EXAMPLES.en.md#catch-up) |
 | Работать с сохранёнными сообщениями | `search`, `stats`, `style`, `export` | [Поиск и пересказ](docs/EXAMPLES.en.md#search-and-summarize) |
 | Отправлять сообщения и управлять ими | `send`, `reply`, `react`, `edit`, `unsend` | [Предпросмотр и отправка](docs/EXAMPLES.en.md#send-and-fix-messages) |
-| Планировать и автоматизировать | `schedule`, `watch`, `autoreply`, `listen` (в следующем релизе) | [Очереди, вебхуки, ответы и оповещения](docs/AUTOMATION.en.md) |
-| Снова войти в аккаунт (экспериментально, в следующем релизе) | `login` | [Вход с сохранённым аккаунтом](docs/AUTOMATION.en.md#sign-back-in-after-using-another-computer-experimental) |
+| Планировать и автоматизировать | `schedule`, `watch`, `autoreply`, `listen` | [Очереди, вебхуки, ответы и оповещения](docs/AUTOMATION.en.md) |
+| Снова войти в аккаунт (экспериментально) | `login` | [Вход с сохранённым аккаунтом](docs/AUTOMATION.en.md#sign-back-in-after-using-another-computer-experimental) |
 | Работать с файлами и изображениями | `files`, `send-file`, `photo`, `screenshot`, `ocr` | [Файлы и фото](docs/EXAMPLES.en.md#files-and-photos) |
 | Управлять чатами | `room`, `leave`, `leave-channels` | [Наведение порядка в чатах](docs/EXAMPLES.en.md#organize-rooms) |
-
-`listen` и `login` войдут в следующий релиз; пока их нужно устанавливать из исходного кода ([настройка среды разработки](CONTRIBUTING.md#development-setup)).
 
 В [справочнике команд](docs/COMMANDS.md) перечислены все команды, флаги и имена MCP-инструментов.
 
@@ -264,7 +262,7 @@ Use agent-kakao for KakaoTalk. Before the first use, run agent-kakao skills get 
 | Выход из чатов и очистка каналов | Да, очистка каналов экспериментальная | Нет |
 | Окружение | Некоторые действия в интерфейсе рассчитаны на светлую тему и масштаб 100% | Нужен «Универсальный доступ», а для снимков экрана ещё и «Запись экрана» |
 
-Относится к `v1.7.0`. [Фокус и работа с буфером обмена](docs/TROUBLESHOOTING.en.md#how-it-works) · [Сравнение с другими инструментами для KakaoTalk](https://seunggabi.github.io/agent-kakao/en/#compare)
+Относится к `v1.8.0`. [Фокус и работа с буфером обмена](docs/TROUBLESHOOTING.en.md#how-it-works) · [Сравнение с другими инструментами для KakaoTalk](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 ## Документация
@@ -274,7 +272,7 @@ Use agent-kakao for KakaoTalk. Before the first use, run agent-kakao skills get 
 | [Установка](docs/INSTALLATION.en.md) | Установщики, контрольные суммы, обновления и разрешения |
 | [Конфигурация](docs/CONFIGURATION.en.md) | Алиасы, `config.json` и профили MCP-инструментов |
 | [Примеры](docs/EXAMPLES.en.md) | Запросы, команды и примеры JSON |
-| [Автоматизация](docs/AUTOMATION.en.md) | Планирование, очереди, потоки событий, вебхуки, отслеживание уведомлений и повторный вход (последние два — в следующем релизе) |
+| [Автоматизация](docs/AUTOMATION.en.md) | Планирование, очереди, потоки событий, вебхуки, отслеживание уведомлений и повторный вход |
 | [Безопасность](docs/SAFETY.en.md) | Лимиты отправки, подтверждения и личные данные |
 | [Устранение неполадок](docs/TROUBLESHOOTING.en.md) | Коды ошибок, повторные попытки и ограничения платформ |
 | [Справочник команд](docs/COMMANDS.md) | Все флаги и имена MCP |

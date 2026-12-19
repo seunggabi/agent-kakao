@@ -55,18 +55,18 @@ macOS では、システム設定 → プライバシーとセキュリティ �
 Python 3.11 以降と pipx があれば、リリースタグを直接インストールできます。
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.7.0.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz
 ```
 
 インストーラースクリプトはダウンロードして中身を確認してから実行してください。最新の安定版をインストールします。
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.sh
 sh install.sh
 ```
 
@@ -212,12 +212,10 @@ Use agent-kakao for KakaoTalk. Before the first use, run agent-kakao skills get 
 | たまった会話の確認と予定の把握 | `unread`, `recent`, `missed`, `digest`, `todos` | [キャッチアップ](docs/EXAMPLES.en.md#catch-up) |
 | 保存済みメッセージの活用 | `search`, `stats`, `style`, `export` | [検索と要約](docs/EXAMPLES.en.md#search-and-summarize) |
 | メッセージの送信と管理 | `send`, `reply`, `react`, `edit`, `unsend` | [プレビューと送信](docs/EXAMPLES.en.md#send-and-fix-messages) |
-| 予約と自動化 | `schedule`, `watch`, `autoreply`, `listen`（次のリリース） | [キュー、Webhook、自動返信、通知](docs/AUTOMATION.en.md) |
-| 再サインイン（実験的、次のリリース） | `login` | [保存したアカウントでサインイン](docs/AUTOMATION.en.md#sign-back-in-after-using-another-computer-experimental) |
+| 予約と自動化 | `schedule`, `watch`, `autoreply`, `listen` | [キュー、Webhook、自動返信、通知](docs/AUTOMATION.en.md) |
+| 再サインイン（実験的） | `login` | [保存したアカウントでサインイン](docs/AUTOMATION.en.md#sign-back-in-after-using-another-computer-experimental) |
 | ファイルと画像 | `files`, `send-file`, `photo`, `screenshot`, `ocr` | [ファイルと写真](docs/EXAMPLES.en.md#files-and-photos) |
 | ルームの管理 | `room`, `leave`, `leave-channels` | [ルームの整理](docs/EXAMPLES.en.md#organize-rooms) |
-
-`listen` と `login` は次のリリースに含まれます。現時点ではソースからインストールする必要があります（[開発環境のセットアップ](CONTRIBUTING.md#development-setup)）。
 
 すべてのコマンド、フラグ、MCP ツール名は[コマンドリファレンス](docs/COMMANDS.md)にあります。
 
@@ -267,7 +265,7 @@ MCP で送信するには、クライアント設定の `--tools read` を `--to
 | ルームの退出とチャンネルの整理 | 対応（チャンネルの整理は実験的） | 非対応 |
 | 動作環境 | 一部の UI 操作はライトテーマと 100% のスケーリングが前提 | アクセシビリティの許可が必要、キャプチャには画面収録の許可も必要 |
 
-`v1.7.0` 時点の情報です。[フォーカスとクリップボードの動作](docs/TROUBLESHOOTING.en.md#how-it-works) · [ほかの KakaoTalk ツールとの比較](https://seunggabi.github.io/agent-kakao/en/#compare)
+`v1.8.0` 時点の情報です。[フォーカスとクリップボードの動作](docs/TROUBLESHOOTING.en.md#how-it-works) · [ほかの KakaoTalk ツールとの比較](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 
@@ -278,7 +276,7 @@ MCP で送信するには、クライアント設定の `--tools read` を `--to
 | [インストール](docs/INSTALLATION.en.md) | インストーラー、チェックサム、アップデート、権限 |
 | [設定](docs/CONFIGURATION.en.md) | エイリアス、`config.json`、MCP ツールプロファイル |
 | [使用例](docs/EXAMPLES.en.md) | プロンプト、コマンド、JSON の例 |
-| [自動化](docs/AUTOMATION.en.md) | 予約、キュー、イベントストリーム、Webhook、通知の監視、再サインイン（この 2 つは次のリリース） |
+| [自動化](docs/AUTOMATION.en.md) | 予約、キュー、イベントストリーム、Webhook、通知の監視、再サインイン |
 | [安全性](docs/SAFETY.en.md) | 送信制限、承認、個人データ |
 | [トラブルシューティング](docs/TROUBLESHOOTING.en.md) | エラーコード、再試行、プラットフォームの制限 |
 | [コマンドリファレンス](docs/COMMANDS.md) | すべてのフラグと MCP 名 |

@@ -70,20 +70,20 @@
 | `screen_locked` | 화면이 잠겼거나 GUI 세션이 없음(macOS: SSH 로그인, 로그인 창. 윈도우: 보안 데스크톱). 아무것도 하지 않음 | 잠금을 풀고(또는 데스크톱 세션에서) 다시 |
 | `background_unavailable` | `--background-only`: 방에 `approve`가 켜져 있거나, 채팅창이 맨 앞이거나 최소화됨, macOS에서 카톡이 맨 앞 등 뒤에서 할 수 없음 | 메시지의 이유를 고치거나 `--background-only` 없이 실행 |
 | `background_unsupported` | 이 플랫폼에는 `--background-only`가 없음 | `--background-only` 없이 실행 |
-| `webhook_refused` | `watch --webhook`: 원격 주소로 가는 http이거나 URL이 아님. 다음 릴리스의 `listen --webhook`은 주소 속 아이디·비밀번호도 거부 | HTTPS 주소나 이 PC(localhost)로 가는 http를 씀 |
+| `webhook_refused` | `watch --webhook`: 원격 주소로 가는 http이거나 URL이 아님. `listen --webhook`은 주소 속 아이디·비밀번호도 거부 | HTTPS 주소나 이 PC(localhost)로 가는 http를 씀 |
 | `no_accessibility` | 명령을 실행하는 앱에 손쉬운 사용 권한이 없음 | 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 켜고 앱을 다시 시작 |
 | `no_screen_recording` | macOS `screenshot`·`photo`: 화면 기록 권한이 없음 | 시스템 설정 → 개인정보 보호 및 보안 → 화면 기록에서 켬 |
-| `terminal_required` (다음 릴리스) | `login save`: 비밀번호를 가릴 수 있는 터미널이 아님 | 개인 터미널에서 실행하거나 `login save --stdin`에 두 줄을 넘김 |
-| `invalid_credentials` (다음 릴리스) | 아이디나 비밀번호가 비었거나 제어 문자가 있음 | 다시 입력 |
-| `credentials_missing` (다음 릴리스) | 저장한 계정이 없음 | 먼저 개인 터미널에서 `agent-kakao login save` |
-| `credential_store` (다음 릴리스) | 윈도우 자격 증명 관리자나 macOS 키체인에 접근하지 못함 | 같은 OS 사용자로 실행했는지 확인하고 다시 |
-| `login_cancelled` (다음 릴리스) | Ctrl+C나 입력 종료로 멈춤 | 필요하면 다시 실행 |
-| `login_unavailable` (다음 릴리스) | 입력할 수 있는 계정 로그인 화면을 찾지 못함 | 카톡의 계정 로그인 화면을 연 뒤 다시. 기다리려면 `login wait` |
-| `login_untrusted` (다음 릴리스) | 카톡의 서명을 확인하지 못함. 채운 것 없음 | 공식 카톡인지 확인하고 직접 로그인 |
-| `login_changed` (다음 릴리스) | 채우는 동안 로그인 화면이 바뀜 | 카톡을 확인하고 다시 |
-| `login_button_unavailable` (다음 릴리스) | 채웠지만 누를 로그인 버튼 하나를 가려내지 못함 | 카톡에서 직접 로그인 |
-| `login_submit_unknown` (다음 릴리스) | 로그인 버튼이 눌렸는지 확인하지 못함 | 다시 누르지 말고 카톡에서 확인 |
-| `login_failed` (다음 릴리스) | 로그인 화면을 채우지 못함 | 카톡을 확인하고 직접 로그인 |
+| `terminal_required` | `login save`: 비밀번호를 가릴 수 있는 터미널이 아님 | 개인 터미널에서 실행하거나 `login save --stdin`에 두 줄을 넘김 |
+| `invalid_credentials` | 아이디나 비밀번호가 비었거나 제어 문자가 있음 | 다시 입력 |
+| `credentials_missing` | 저장한 계정이 없음 | 먼저 개인 터미널에서 `agent-kakao login save` |
+| `credential_store` | 윈도우 자격 증명 관리자나 macOS 키체인에 접근하지 못함 | 같은 OS 사용자로 실행했는지 확인하고 다시 |
+| `login_cancelled` | Ctrl+C나 입력 종료로 멈춤 | 필요하면 다시 실행 |
+| `login_unavailable` | 입력할 수 있는 계정 로그인 화면을 찾지 못함 | 카톡의 계정 로그인 화면을 연 뒤 다시. 기다리려면 `login wait` |
+| `login_untrusted` | 카톡의 서명을 확인하지 못함. 채운 것 없음 | 공식 카톡인지 확인하고 직접 로그인 |
+| `login_changed` | 채우는 동안 로그인 화면이 바뀜 | 카톡을 확인하고 다시 |
+| `login_button_unavailable` | 채웠지만 누를 로그인 버튼 하나를 가려내지 못함 | 카톡에서 직접 로그인 |
+| `login_submit_unknown` | 로그인 버튼이 눌렸는지 확인하지 못함 | 다시 누르지 말고 카톡에서 확인 |
+| `login_failed` | 로그인 화면을 채우지 못함 | 카톡을 확인하고 직접 로그인 |
 | `sent: "unknown"` | 보냈는지 확인하지 못함 | 다시 보내지 않음. [전송 한도와 결과](SAFETY.md#전송-한도와-결과) 참고 |
 | `status`의 selftest `warning` | 마지막으로 통과한 selftest 뒤로 카톡이 바뀌었거나 selftest를 한 적이 없음 | 사람이 화면을 보며 `agent-kakao selftest me` |
 

@@ -53,18 +53,18 @@ macOS에서는 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운
 Python 3.11 이상과 pipx가 있으면 릴리스 태그를 바로 설치합니다.
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.7.0.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz
 ```
 
 설치 스크립트는 받아서 내용을 확인한 뒤 실행하세요. 최신 정식 릴리스를 설치합니다.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.sh
 sh install.sh
 ```
 
@@ -208,12 +208,10 @@ npx skills add https://github.com/seunggabi/agent-kakao --skill agent-kakao
 | 놓친 대화와 일정 | `unread`, `recent`, `missed`, `digest`, `todos` | [따라잡기](docs/EXAMPLES.md#따라잡기와-요약) |
 | 저장된 기록 활용 | `search`, `stats`, `style`, `export` | [검색과 로그](docs/EXAMPLES.md#검색과-로그) |
 | 메시지 전송과 관리 | `send`, `reply`, `react`, `edit`, `unsend` | [전송 전 확인](docs/EXAMPLES.md#전송-전-확인) |
-| 예약 및 자동화 | `schedule`, `watch`, `autoreply`, `listen`(다음 릴리스) | [예약, 웹훅, 자동 답장, 알림 감지](docs/AUTOMATION.md) |
-| 다시 로그인 (실험 기능, 다음 릴리스) | `login` | [저장한 본인 계정으로 로그인](docs/AUTOMATION.md#다른-pc에서-로그인한-뒤-이-컴퓨터에서-다시-로그인하기-실험-기능) |
+| 예약 및 자동화 | `schedule`, `watch`, `autoreply`, `listen` | [예약, 웹훅, 자동 답장, 알림 감지](docs/AUTOMATION.md) |
+| 다시 로그인 (실험 기능) | `login` | [저장한 본인 계정으로 로그인](docs/AUTOMATION.md#다른-pc에서-로그인한-뒤-이-컴퓨터에서-다시-로그인하기-실험-기능) |
 | 파일과 이미지 | `files`, `send-file`, `photo`, `screenshot`, `ocr` | [사진과 파일](docs/EXAMPLES.md#사진과-파일) |
 | 방 관리 | `room`, `leave`, `leave-channels` | [방 정리](docs/EXAMPLES.md#방-정리) |
-
-`listen`과 `login`은 다음 릴리스에 포함되며, 지금은 소스에서 설치해야 합니다([개발 환경 설정](CONTRIBUTING.md#development-setup)).
 
 모든 명령, 옵션, MCP 도구 이름은 [명령어 레퍼런스](docs/COMMANDS.md)에 있습니다.
 
@@ -261,7 +259,7 @@ MCP로 보내려면 클라이언트 설정의 `--tools read`를 `--tools send`�
 | 방 나가기, 채널 정리 | 지원, 채널은 실험 기능 | 미지원 |
 | 실행 환경 | 일부 화면 조작은 밝은 테마와 100% 배율 기준 | 손쉬운 사용 권한 필요, 캡처에는 화면 기록 권한도 필요 |
 
-`v1.7.0` 기준입니다. [포커스와 클립보드 사용](docs/TROUBLESHOOTING.md#동작-원리) · [다른 카카오톡 도구와 비교](https://seunggabi.github.io/agent-kakao/#compare)
+`v1.8.0` 기준입니다. [포커스와 클립보드 사용](docs/TROUBLESHOOTING.md#동작-원리) · [다른 카카오톡 도구와 비교](https://seunggabi.github.io/agent-kakao/#compare)
 
 ## 문서
 
@@ -270,7 +268,7 @@ MCP로 보내려면 클라이언트 설정의 `--tools read`를 `--tools send`�
 | [설치](docs/INSTALLATION.md) | 설치 방식, 체크섬, 업데이트, 권한 |
 | [설정](docs/CONFIGURATION.md) | 방 별칭, `config.json`, MCP 도구 묶음 |
 | [활용 예시](docs/EXAMPLES.md) | 자연어 요청, 명령어, JSON 응답 |
-| [자동화](docs/AUTOMATION.md) | 예약, 대기열, 이벤트 스트림, 웹훅, 알림 감지, 다시 로그인(이 두 가지는 다음 릴리스) |
+| [자동화](docs/AUTOMATION.md) | 예약, 대기열, 이벤트 스트림, 웹훅, 알림 감지, 다시 로그인 |
 | [안전한 사용](docs/SAFETY.md) | 전송 제한, 승인, 개인 데이터 관리 |
 | [문제 해결](docs/TROUBLESHOOTING.md) | 오류 코드, 재시도, OS별 제약 |
 | [명령어 레퍼런스](docs/COMMANDS.md) | 모든 옵션과 MCP 도구 이름 |

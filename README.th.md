@@ -54,18 +54,18 @@ brew install seunggabi/tap/agent-kakao
 ถ้ามี Python 3.11 ขึ้นไปและ pipx ให้ติดตั้งจาก release tag ได้โดยตรง
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.7.0.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz
 ```
 
 ดาวน์โหลดสคริปต์ติดตั้งและตรวจดูเนื้อหาก่อนรัน สคริปต์จะติดตั้งรุ่นเสถียรล่าสุด
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.sh
 sh install.sh
 ```
 
@@ -210,12 +210,10 @@ agent ที่เข้าถึง shell ได้สามารถรัน 
 | ตามแชตที่พลาดและหานัดหมาย | `unread`, `recent`, `missed`, `digest`, `todos` | [ตามแชต](docs/EXAMPLES.en.md#catch-up) |
 | จัดการข้อความที่บันทึกไว้ | `search`, `stats`, `style`, `export` | [ค้นหาและสรุป](docs/EXAMPLES.en.md#search-and-summarize) |
 | ส่งและจัดการข้อความ | `send`, `reply`, `react`, `edit`, `unsend` | [ดูตัวอย่างก่อนส่งและส่ง](docs/EXAMPLES.en.md#send-and-fix-messages) |
-| ตั้งเวลาและทำงานอัตโนมัติ | `schedule`, `watch`, `autoreply`, `listen` (รุ่นถัดไป) | [คิว, webhook, การตอบกลับ และการแจ้งเตือน](docs/AUTOMATION.en.md) |
-| ลงชื่อเข้าใช้อีกครั้ง (ทดลอง, รุ่นถัดไป) | `login` | [ลงชื่อเข้าใช้ด้วยบัญชีที่บันทึกไว้](docs/AUTOMATION.en.md#sign-back-in-after-using-another-computer-experimental) |
+| ตั้งเวลาและทำงานอัตโนมัติ | `schedule`, `watch`, `autoreply`, `listen` | [คิว, webhook, การตอบกลับ และการแจ้งเตือน](docs/AUTOMATION.en.md) |
+| ลงชื่อเข้าใช้อีกครั้ง (ทดลอง) | `login` | [ลงชื่อเข้าใช้ด้วยบัญชีที่บันทึกไว้](docs/AUTOMATION.en.md#sign-back-in-after-using-another-computer-experimental) |
 | จัดการไฟล์และรูปภาพ | `files`, `send-file`, `photo`, `screenshot`, `ocr` | [ไฟล์และรูปภาพ](docs/EXAMPLES.en.md#files-and-photos) |
 | จัดการห้อง | `room`, `leave`, `leave-channels` | [จัดระเบียบห้อง](docs/EXAMPLES.en.md#organize-rooms) |
-
-`listen` และ `login` จะมีในรุ่นถัดไป ตอนนี้ต้องติดตั้งจากซอร์สโค้ดก่อน ([การตั้งค่าสำหรับการพัฒนา](CONTRIBUTING.md#development-setup))
 
 [คู่มืออ้างอิงคำสั่ง](docs/COMMANDS.md) รวมทุกคำสั่ง ทุก flag และชื่อเครื่องมือ MCP
 
@@ -264,7 +262,7 @@ agent ที่เข้าถึง shell ได้สามารถรัน 
 | ออกจากห้องและล้างช่อง (channel) | ได้ การล้างช่องยังเป็นฟีเจอร์ทดลอง | ไม่ได้ |
 | สภาพแวดล้อม | การทำงานกับ UI บางอย่างต้องใช้ธีมสว่างและสเกล 100% | ต้องให้สิทธิ์ Accessibility และต้องให้สิทธิ์ Screen Recording เพิ่มเมื่อจับภาพหน้าจอ |
 
-ใช้กับ `v1.7.0` [การทำงานของโฟกัสและคลิปบอร์ด](docs/TROUBLESHOOTING.en.md#how-it-works) · [เปรียบเทียบกับเครื่องมือ KakaoTalk อื่นๆ](https://seunggabi.github.io/agent-kakao/en/#compare)
+ใช้กับ `v1.8.0` [การทำงานของโฟกัสและคลิปบอร์ด](docs/TROUBLESHOOTING.en.md#how-it-works) · [เปรียบเทียบกับเครื่องมือ KakaoTalk อื่นๆ](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 ## เอกสาร
@@ -274,7 +272,7 @@ agent ที่เข้าถึง shell ได้สามารถรัน 
 | [การติดตั้ง](docs/INSTALLATION.en.md) | ตัวติดตั้ง, checksum, การอัปเดต และสิทธิ์ |
 | [การตั้งค่า](docs/CONFIGURATION.en.md) | alias, `config.json` และโปรไฟล์เครื่องมือ MCP |
 | [ตัวอย่าง](docs/EXAMPLES.en.md) | พรอมต์, คำสั่ง CLI และตัวอย่าง JSON |
-| [ระบบอัตโนมัติ](docs/AUTOMATION.en.md) | การตั้งเวลา, คิว, event stream, webhook, การฟังการแจ้งเตือน และการลงชื่อเข้าใช้อีกครั้ง (สองอย่างหลังมีในรุ่นถัดไป) |
+| [ระบบอัตโนมัติ](docs/AUTOMATION.en.md) | การตั้งเวลา, คิว, event stream, webhook, การฟังการแจ้งเตือน และการลงชื่อเข้าใช้อีกครั้ง |
 | [ความปลอดภัย](docs/SAFETY.en.md) | ขีดจำกัดการส่ง, การอนุมัติ และข้อมูลส่วนบุคคล |
 | [การแก้ปัญหา](docs/TROUBLESHOOTING.en.md) | รหัสข้อผิดพลาด, การลองใหม่ และข้อจำกัดของแพลตฟอร์ม |
 | [คู่มืออ้างอิงคำสั่ง](docs/COMMANDS.md) | ทุก flag และชื่อ MCP |

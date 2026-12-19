@@ -127,8 +127,6 @@ agent-kakao autoreply --rooms me --mention --hook "python reply.py"
 
 ## Notice alerts only (experimental)
 
-`listen` is in the next release; install from source for now ([development setup](../CONTRIBUTING.md#development-setup)).
-
 `listen` reports that a KakaoTalk alert window appeared, without opening a chat. It reads no room name, sender or text. It works on Windows and on Linux (Wine on X11) and is CLI only. The output format and limits are in [the alert listener guide](WINE.en.md).
 
 ```sh
@@ -136,8 +134,6 @@ agent-kakao listen --duration 60
 ```
 
 ## Sign back in after using another computer (experimental)
-
-`login` is in the next release; install from source for now ([development setup](../CONTRIBUTING.md#development-setup)).
 
 Save **one account of your own** on this computer for when KakaoTalk signs you out, and fill it into the login form.
 

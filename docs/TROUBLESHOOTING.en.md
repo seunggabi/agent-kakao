@@ -70,20 +70,20 @@ For an issue, paste the output of `agent-kakao doctor`. It leaves out room title
 | `screen_locked` | the screen is locked or there is no GUI session (macOS: SSH login, login window; Windows: secure desktop); nothing was done | unlock (or use the desktop session), run again |
 | `background_unavailable` | `--background-only` cannot work from behind: the room has `approve` on, the chat window is in front or minimized, KakaoTalk is in front on macOS, and so on | fix the reason in the message, or run without `--background-only` |
 | `background_unsupported` | this platform has no `--background-only` | run without `--background-only` |
-| `webhook_refused` | `watch --webhook`: plain http to a remote host, or not a URL. `listen --webhook` in the next release also refuses credentials in the URL | use an HTTPS URL, or http to this PC (localhost) |
+| `webhook_refused` | `watch --webhook`: plain http to a remote host, or not a URL. `listen --webhook` also refuses credentials in the URL | use an HTTPS URL, or http to this PC (localhost) |
 | `no_accessibility` | the app that runs the command lacks Accessibility | turn it on in System Settings → Privacy & Security → Accessibility, then restart the app |
 | `no_screen_recording` | macOS `screenshot` / `photo`: no Screen Recording permission | turn it on in System Settings → Privacy & Security → Screen Recording |
-| `terminal_required` (next release) | `login save`: the terminal cannot hide the password | run it in a private terminal, or pipe two lines to `login save --stdin` |
-| `invalid_credentials` (next release) | the account or password is empty or has control characters | enter them again |
-| `credentials_missing` (next release) | no account is saved | first run `agent-kakao login save` in a private terminal |
-| `credential_store` (next release) | Windows Credential Manager or the macOS keychain could not be reached | check that you run it as the same OS user, then try again |
-| `login_cancelled` (next release) | stopped by Ctrl+C or closed input | run again if needed |
-| `login_unavailable` (next release) | no editable account login form was found | open KakaoTalk's account login form, then run again. Use `login wait` to wait for it |
-| `login_untrusted` (next release) | KakaoTalk's signature could not be verified; nothing was filled | check that it is the official KakaoTalk and sign in by hand |
-| `login_changed` (next release) | the login form changed while it was being filled | check KakaoTalk, then run again |
-| `login_button_unavailable` (next release) | the form was filled but no single login button could be identified | finish signing in in KakaoTalk |
-| `login_submit_unknown` (next release) | the login press could not be confirmed | do not press again; check KakaoTalk |
-| `login_failed` (next release) | the login form could not be filled | check KakaoTalk and sign in by hand |
+| `terminal_required` | `login save`: the terminal cannot hide the password | run it in a private terminal, or pipe two lines to `login save --stdin` |
+| `invalid_credentials` | the account or password is empty or has control characters | enter them again |
+| `credentials_missing` | no account is saved | first run `agent-kakao login save` in a private terminal |
+| `credential_store` | Windows Credential Manager or the macOS keychain could not be reached | check that you run it as the same OS user, then try again |
+| `login_cancelled` | stopped by Ctrl+C or closed input | run again if needed |
+| `login_unavailable` | no editable account login form was found | open KakaoTalk's account login form, then run again. Use `login wait` to wait for it |
+| `login_untrusted` | KakaoTalk's signature could not be verified; nothing was filled | check that it is the official KakaoTalk and sign in by hand |
+| `login_changed` | the login form changed while it was being filled | check KakaoTalk, then run again |
+| `login_button_unavailable` | the form was filled but no single login button could be identified | finish signing in in KakaoTalk |
+| `login_submit_unknown` | the login press could not be confirmed | do not press again; check KakaoTalk |
+| `login_failed` | the login form could not be filled | check KakaoTalk and sign in by hand |
 | `sent: "unknown"` | the send could not be confirmed | do not resend; see [Send limits and results](SAFETY.en.md#send-limits-and-results) |
 | a selftest `warning` in `status` | KakaoTalk changed since the last passing selftest, or it never ran | a person runs `agent-kakao selftest me` and watches it |
 

@@ -54,18 +54,18 @@ brew install seunggabi/tap/agent-kakao
 如果有 Python 3.11 或更高版本和 pipx，可以直接安装发布标签。
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.7.0.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz
 ```
 
 先下载安装脚本，检查内容后再运行。它会安装最新的稳定版本。
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.7.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.sh
 sh install.sh
 ```
 
@@ -210,12 +210,10 @@ Use agent-kakao for KakaoTalk. Before the first use, run agent-kakao skills get 
 | 补看消息、找出约定 | `unread`, `recent`, `missed`, `digest`, `todos` | [补看消息](docs/EXAMPLES.en.md#catch-up) |
 | 处理已保存的消息 | `search`, `stats`, `style`, `export` | [搜索与总结](docs/EXAMPLES.en.md#search-and-summarize) |
 | 发送和管理消息 | `send`, `reply`, `react`, `edit`, `unsend` | [预览与发送](docs/EXAMPLES.en.md#send-and-fix-messages) |
-| 定时与自动化 | `schedule`, `watch`, `autoreply`, `listen`（下一版本） | [队列、webhook、回复与提醒](docs/AUTOMATION.en.md) |
-| 重新登录（实验性，下一版本） | `login` | [用已保存的账号登录](docs/AUTOMATION.en.md#sign-back-in-after-using-another-computer-experimental) |
+| 定时与自动化 | `schedule`, `watch`, `autoreply`, `listen` | [队列、webhook、回复与提醒](docs/AUTOMATION.en.md) |
+| 重新登录（实验性） | `login` | [用已保存的账号登录](docs/AUTOMATION.en.md#sign-back-in-after-using-another-computer-experimental) |
 | 处理文件和图片 | `files`, `send-file`, `photo`, `screenshot`, `ocr` | [文件与照片](docs/EXAMPLES.en.md#files-and-photos) |
 | 管理聊天室 | `room`, `leave`, `leave-channels` | [整理聊天室](docs/EXAMPLES.en.md#organize-rooms) |
-
-`listen` 和 `login` 将包含在下一版本中，目前需要从源码安装（[开发环境设置](CONTRIBUTING.md#development-setup)）。
 
 [命令参考](docs/COMMANDS.md)列出了所有命令、参数和 MCP 工具名称。
 
@@ -264,7 +262,7 @@ Use agent-kakao for KakaoTalk. Before the first use, run agent-kakao skills get 
 | 退出聊天室和清理频道 | 支持，频道清理为实验性功能 | 不支持 |
 | 运行环境 | 部分界面操作要求浅色主题和 100% 缩放 | 需要辅助功能权限，截图还需要屏幕录制权限 |
 
-适用于 `v1.7.0`。[焦点与剪贴板行为](docs/TROUBLESHOOTING.en.md#how-it-works) · [与其他 KakaoTalk 工具的比较](https://seunggabi.github.io/agent-kakao/en/#compare)
+适用于 `v1.8.0`。[焦点与剪贴板行为](docs/TROUBLESHOOTING.en.md#how-it-works) · [与其他 KakaoTalk 工具的比较](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 ## 文档
@@ -274,7 +272,7 @@ Use agent-kakao for KakaoTalk. Before the first use, run agent-kakao skills get 
 | [安装](docs/INSTALLATION.en.md) | 安装程序、校验和、更新与权限 |
 | [配置](docs/CONFIGURATION.en.md) | 别名、`config.json` 和 MCP 工具配置集 |
 | [示例](docs/EXAMPLES.en.md) | 提示、命令和 JSON 示例 |
-| [自动化](docs/AUTOMATION.en.md) | 定时、队列、事件流、webhook、通知监听和重新登录（这两项在下一版本中） |
+| [自动化](docs/AUTOMATION.en.md) | 定时、队列、事件流、webhook、通知监听和重新登录 |
 | [安全](docs/SAFETY.en.md) | 发送限制、审批和个人数据 |
 | [故障排除](docs/TROUBLESHOOTING.en.md) | 错误代码、重试和平台限制 |
 | [命令参考](docs/COMMANDS.md) | 所有参数和 MCP 名称 |
