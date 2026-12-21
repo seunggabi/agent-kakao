@@ -240,7 +240,7 @@ class Room:
                 box = El("AXCheckBox", AXValue=0)
                 box.on["AXPress"] = self._tick
                 new = El("AXRow", El("AXCell", area, *[text(k.a["AXValue"]) for k in cell.kids[1:]
-                                                       if k.a["AXRole"] == "AXStaticText"], box))
+                                                       if k.a["AXRole"] == "AXStaticText"], box, frame=cell.pos))
                 self.row_map[id(new)] = r
                 self.checks.append(box)
                 rebuilt.append(new)
@@ -395,7 +395,27 @@ emo = mac.parse_cell([("AXImage", None, (60, 410, 110, 110), "이모티콘"), ("
 assert not emo["reply"] and emo["quote_box"] is None, "emoticon + text is not a reply"
 # An own plain bubble with a realistic frame (about 10 pt under its cell's top) stays one area: edit and unsend work.
 mine = mac.parse_cell([("AXTextArea", "내 말", (300, 410, 60, 16), None)], W380, cell_frame=(0, 400, 380, 30))
-assert not mine["reply"] and mine["areas"] == 1, "a plain own bubble is still an edit target"
+assert not mine["reply"] and mine["areas"] == 1 and mine["own"] is True, "a plain own bubble is still an edit target"
+# When macOS shows a legacy scrollbar (external mouse / Always), AXCell narrows by 17 px (363 in a 380 px window,
+# 383 in a 400 px window): an own bubble stays 18 px from its cell's right edge (35 px from the window's right edge).
+scroll_own = mac.parse_cell([("AXTextArea", "내 말", (169, 410, 176, 16), None)], W380, cell_frame=(0, 400, 363, 30))
+assert scroll_own["own"] is True and scroll_own["sender"] == mac.OWN_SENDER and not scroll_own["reply"], scroll_own
+scroll_wide_own = mac.parse_cell([("AXTextArea", "긴 내 말", (78, 410, 267, 40), None)], W380, cell_frame=(0, 400, 363, 60))
+assert scroll_wide_own["own"] is True, "a max-width own bubble in a 363 px cell (left 78, right 18) is still own"
+scroll_own_img = mac.parse_cell([("AXImage", None, (139, 410, 212, 140), "사진")], W380, cell_frame=(0, 400, 363, 160))
+assert scroll_own_img["own"] is True, "an own photo ends 12 px from its 363 px cell (29 px from the window)"
+scroll_400 = mac.parse_cell([("AXTextArea", "내 말", (305, 410, 60, 16), None)], (0, 400), cell_frame=(0, 400, 383, 30))
+assert scroll_400["own"] is True, scroll_400
+scroll_in = mac.parse_cell([("AXTextArea", "상대 말", (60, 410, 238, 16), None)], W380, cell_frame=(0, 400, 363, 30))
+assert scroll_in["own"] is False, "incoming without profile stays incoming against the 363 px cell"
+scroll_img_in = mac.parse_cell([("AXImage", None, (54, 410, 110, 110), "사진")], W380, cell_frame=(0, 400, 363, 130))
+assert scroll_img_in["own"] is False, "incoming image at left 54 stays incoming"
+assert mac.parse_cell([("AXTextArea", "가운데", (120, 410, 120, 16), None)], W380, cell_frame=(0, 400, 363, 30))["own"] is None
+# Fail closed: missing window bounds or a narrow/displaced cell never turns an ambiguous box into an own message.
+assert mac.parse_cell([("AXTextArea", "내 말", (285, 410, 60, 16), None)], None, cell_frame=(0, 400, 363, 30))["own"] is None
+assert mac.parse_cell([("AXTextArea", "카드", (80, 410, 160, 16), None)], W380, cell_frame=(0, 400, 250, 30))["own"] is None
+assert mac.parse_cell([("AXTextArea", "카드", (120, 410, 225, 16), None)], W380, cell_frame=(40, 400, 323, 30))["own"] is None
+assert mac.parse_cell([("AXTextArea", "카드", (335, 410, 60, 16), None)], W380, cell_frame=(0, 400, 410, 30))["own"] is None
 assert m["quote_box"] == (0, 428, 363, 195), "below the name line (413 + 15) down to the body, the cell's width"
 m = incoming(647, 148, 773)
 assert m["reply"] and m["areas"] == 2 and m["quote_box"] == (0, 647, 363, 126), "dy 126 without profile: a reply"
@@ -1089,6 +1109,33 @@ assert droom.ok.done == ["AXPress"] and droom.cancel.done == ["AXPress"] and dro
 droom.no_sheet = False
 dwin.unsend_last(dh, False, "지울 글")  # rows drawn anew in selection mode: the target is found again
 assert droom.delete.done == ["AXPress"] and "지울 글" not in [x["text"] for x in parse(dwin.read_raw(dh))]
+
+
+class ScrollbarRoom(Room):
+    """A 380 px window whose legacy scrollbar narrows every AXCell to 363 px (own bubble 35 px from window right)."""
+    W = 380
+
+    def message(self, body, own=True, clock=None, edited=False):
+        cell_w = self.W - 17
+        x = 100 + (cell_w - 18 - 100 if own else 60)
+        area = El("AXTextArea", AXValue=body, frame=(x, 10, 100, 20), fail={"AXDescription": -25200},
+                  on={"AXShowMenu": self._show_menu})
+        statics = ([text("수정됨")] if edited else []) + ([text(clock)] if clock else [])
+        return El("AXRow", El("AXCell", area, *statics, frame=(100, 0, cell_w, 40)))
+
+
+sroom = ScrollbarRoom("스크롤", [("상대 글", False, "오전 9:00"), ("내 글", True, "오전 9:01")], clock=Clock())
+swin = backend(App(sroom), sroom.clock_)
+sh = swin.chat_windows()["스크롤"][0]
+assert [(m["sender"], m["text"]) for m in parse(swin.read_raw(sh))] == [("(알 수 없음)", "상대 글"), ("(나)", "내 글")]
+assert swin.last_meta["sender_source"] == [None, "self_position"]
+swin.edit_last(sh, "내 글", "고친 글")
+assert [(m["sender"], m["text"]) for m in parse(swin.read_raw(sh))] == [("(알 수 없음)", "상대 글"), ("(나)", "고친 글")]
+swin.unsend_last(sh, False, "고친 글")
+assert [m["text"] for m in parse(swin.read_raw(sh))] == ["상대 글"]
+sroom.add("모두 삭제할 글")
+swin.unsend_last(sh, True, "모두 삭제할 글")
+assert [m["text"] for m in parse(swin.read_raw(sh))] == ["상대 글"]
 
 # Low-confidence: the side is two-sided and fails closed; a reply reads its last text area.
 assert mac.side((150, 0, 150, 20), (0, 380)) is None, "neither measured gap: unknown"

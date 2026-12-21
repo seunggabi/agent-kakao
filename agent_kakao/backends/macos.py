@@ -79,8 +79,9 @@ VIEWER_MORE, VIEWER_WAIT_S, VIEWER_DRAW_S, CLOSE_WAIT_S = "더보기", 3.0, 0.8,
 # The "view all" strip answers a hit-test 15% or 85% down, not at its centre (live); its viewer's caption ends so.
 STRIP_POINTS, FULL_CAPTION = [(0.5, 0.5), (0.5, 0.15), (0.5, 0.85)], "님의 메시지"
 MAX_DEPTH, MAX_NODES = 12, 3000
-# Measured on a 380 px window: an own body's right gap is always 18 px, an incoming body's left gap always 60 px.
-OWN_RIGHT_MAX, OWN_LEFT_MIN, IN_LEFT = 30, 70, (50, 70)
+# Measured on a 380 px window: an own body's right gap to its cell is always 18 px (35 px to the window when a
+# scrollbar reserves a 17 px gutter on the right), and an incoming body's left gap is 60 px (54 px for images).
+OWN_RIGHT_MAX, OWN_LEFT_MIN, IN_LEFT, SCROLLBAR_MAX = 30, 70, (50, 70), 24
 # A reply (인용 답장) draws its quote header (~에게 답장 and the quoted preview) above the body without AX text, so
 # KakaoTalk 26.10.0 shows one text area, pushed down: body.y - cell.y was 42 for a plain bubble with profile and
 # name, about 10 for one without, 219 (4-line quote) and 126 (3-line quote) for replies (#63). Own replies were
@@ -165,10 +166,11 @@ def parse_cell(items, bounds, depths=None, cell_frame=None):
     h) between the name line (or the cell's top) and the body, the cell's width, where the quote is drawn; None
     without a cell frame or a body frame. Only a text body is checked: a photo or emoticon reply keeps its count.
     A sender's first message in a run carries a 프로필 button and the name right after it; such a cell is incoming.
-    Otherwise the side comes from the body's gaps to the window's edges, both sides checked (measured: own right gap
-    18 px, incoming left gap 60 px): own when the right gap is at most 30 and the left gap over 70, incoming when the
-    left gap is 50-70; anything else, or no frame or bounds, is unknown (None) and never own. name is None on a
-    nameless message: build_transcript carries the sender over."""
+    Otherwise the side comes from the body's gaps to the row's edges (cell_frame when it spans the window up to a
+    scrollbar gutter, else bounds), both sides checked (measured: own right gap 18 px, incoming left gap 60 px): own
+    when the right gap is at most 30 and the left gap over 70, incoming when the left gap is 50-70; anything else, or
+    no frame or bounds, is unknown (None) and never own. name is None on a nameless message: build_transcript carries
+    the sender over."""
     if not items:
         return {"kind": "end"}
     texts_ = [i for i, it in enumerate(items) if it[0] == "AXTextArea"]
@@ -207,7 +209,7 @@ def parse_cell(items, bounds, depths=None, cell_frame=None):
                 clock = m[1]
             else:
                 extra.append(t)
-        own = False if profile is not None else side(frame, bounds)
+        own = False if profile is not None else side(frame, _row_bounds(bounds, cell_frame))
         image = role == "AXImage"
         # A file name is emitted composed, the form a path on disk compares equal to (see _nfc).
         body = PHOTO if image else FILE_PREFIX + _nfc(file_name) if role == "AXGroup" else (value if isinstance(value, str) else "")
@@ -250,12 +252,22 @@ def parse_cell(items, bounds, depths=None, cell_frame=None):
     return {"kind": "other"}
 
 
+def _row_bounds(bounds, cell_frame):
+    """The row's (left, right) inside the window: cell_frame when it spans the window up to a scrollbar, else bounds."""
+    if not bounds or not cell_frame or cell_frame[2] <= 0:
+        return bounds
+    left, right = cell_frame[0], cell_frame[0] + cell_frame[2]
+    if -2 <= left - bounds[0] <= 2 and 0 <= bounds[1] - right <= SCROLLBAR_MAX:
+        return (left, right)
+    return bounds
+
+
 def side(frame, bounds):
-    """True (own), False (incoming) or None (cannot tell) from a body's frame and the window's (left, right)."""
+    """True (own), False (incoming) or None (cannot tell) from a body's frame and the row's (left, right)."""
     if not frame or not bounds:
         return None
     left, right = frame[0] - bounds[0], bounds[1] - (frame[0] + frame[2])
-    if right <= OWN_RIGHT_MAX and left > OWN_LEFT_MIN:
+    if 0 <= right <= OWN_RIGHT_MAX and left > OWN_LEFT_MIN:
         return True
     if IN_LEFT[0] <= left <= IN_LEFT[1]:
         return False

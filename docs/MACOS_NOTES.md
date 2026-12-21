@@ -161,9 +161,13 @@ Everything below works while KakaoTalk is in the background or on another Space,
 - A gap older than what the server keeps cannot be loaded. Pressing its button opens an `AXPopover` in that cell
   whose first text is `대화를 불러올 수 없습니다.`, with a button `톡클라우드 알아보기` that must not be pressed. `AXCancel`
   on the popover closes it. `read_all` presses a gap, and stops at the first one that answers this way.
-- **Whose message.** Measured in a 380 px wide window: an incoming text area always starts 60 px from the window's
-  left edge, and an own text area always ends 18 px from its right edge. So a message is own when its right gap is
-  smaller than its left gap. The bubble's midpoint is a weaker test, and the time text can sit on either side.
+- **Whose message.** Measured in a 380 px wide window: an incoming text area starts 60 px from the cell's left edge
+  (54 px for a photo or emoticon), and an own text area always ends 18 px from the cell's right edge (12 px for an own
+  photo). Without a scrollbar gutter the cell spans the full window; when macOS reserves a scrollbar gutter (with an
+  external mouse or "Show scroll bars: Always"), `AXCell` narrows by 17 px (`363 px` in a `380 px` window, `383 px` in
+  a `400 px` window), putting an own text area 35 px from the window's right edge (left gap 78 px at its 267 px maximum
+  width) while keeping the 18 px gap to its cell. Compare against the cell's edges when the cell spans the window up to
+  that gutter. The bubble's midpoint is a weaker test, and the time text can sit on either side.
 - **Sender.** The first message of a sender's run is `프로필` button, static text with the name, text area. The
   messages that follow have no name and belong to the same sender. Own messages never have the button.
 - **Reply (인용 답장)** (26.10.0, #63). A reply bubble shows its quote above the body: `<name>에게 답장` and a preview
