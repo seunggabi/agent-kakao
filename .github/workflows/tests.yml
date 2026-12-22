@@ -30,6 +30,12 @@ jobs:
       contents: read
     uses: ./.github/workflows/windows-exe.yml
 
+  # The Docker image, built and checked exactly as release.yml builds it, without pushing.
+  docker:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/docker.yml
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:

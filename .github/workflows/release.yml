@@ -1,7 +1,8 @@
 name: release
 
 # On a version tag: builds the sdist and wheel, uploads them to PyPI with trusted publishing, builds the standalone
-# Windows agent-kakao.exe and attaches it (with its SHA-256) to the GitHub Release, publishes server.json to the MCP
+# Windows agent-kakao.exe and attaches it (with its SHA-256) to the GitHub Release, pushes the Docker image to Docker
+# Hub, publishes server.json to the MCP
 # Registry, and bumps the Homebrew tap formula and the Scoop manifest. PyPI, Homebrew and Scoop each need a one-time setup by the maintainer; see docs/PUBLISHING.md.
 # Only a plain vX.Y.Z tag is stable: a pre-release tag (v1.2.0rc1, v1.2.0-rc1, v1.2.0.dev1, ...) still gets the exe on
 # a GitHub pre-release, but Homebrew and Scoop are left alone.
@@ -186,6 +187,17 @@ jobs:
     uses: ./.github/workflows/windows-exe.yml
     with:
       version: ${{ needs.build.outputs.version }}
+
+  # Pushes the Docker image to Docker Hub as seunggabi/agent-kakao:X.Y.Z, and as :latest only for the newest stable
+  # tag, so a backport or pre-release does not move latest. Logs in with the DOCKERHUB_TOKEN secret.
+  docker:
+    needs: build
+    uses: ./.github/workflows/docker.yml
+    with:
+      version: ${{ needs.build.outputs.version }}
+      latest: ${{ needs.build.outputs.newest == 'true' }}
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
   # Attaches agent-kakao.exe and agent-kakao.exe.sha256 to the tag's GitHub Release, creating the release when it
   # does not exist yet. The only job that can write to this repository.
