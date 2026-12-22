@@ -57,18 +57,18 @@ macOS에서는 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운
 Python 3.11 이상과 pipx가 있으면 릴리스 태그를 바로 설치합니다.
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.1.tar.gz
 ```
 
 설치 스크립트는 받아서 내용을 확인한 뒤 실행하세요. 최신 정식 릴리스를 설치합니다.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.sh
 sh install.sh
 ```
 
@@ -263,7 +263,7 @@ MCP로 보내려면 클라이언트 설정의 `--tools read`를 `--tools send`�
 | 방 나가기, 채널 정리 | 지원, 채널은 실험 기능 | 미지원 |
 | 실행 환경 | 일부 화면 조작은 밝은 테마와 100% 배율 기준 | 손쉬운 사용 권한 필요, 캡처에는 화면 기록 권한도 필요 |
 
-`v1.8.0` 기준입니다. [포커스와 클립보드 사용](docs/TROUBLESHOOTING.md#동작-원리) · [다른 카카오톡 도구와 비교](https://seunggabi.github.io/agent-kakao/#compare)
+`v1.8.1` 기준입니다. [포커스와 클립보드 사용](docs/TROUBLESHOOTING.md#동작-원리) · [다른 카카오톡 도구와 비교](https://seunggabi.github.io/agent-kakao/#compare)
 
 ## 문서
 

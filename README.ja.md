@@ -59,18 +59,18 @@ macOS では、システム設定 → プライバシーとセキュリティ �
 Python 3.11 以降と pipx があれば、リリースタグを直接インストールできます。
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.1.tar.gz
 ```
 
 インストーラースクリプトはダウンロードして中身を確認してから実行してください。最新の安定版をインストールします。
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.sh
 sh install.sh
 ```
 
@@ -269,7 +269,7 @@ MCP で送信するには、クライアント設定の `--tools read` を `--to
 | ルームの退出とチャンネルの整理 | 対応（チャンネルの整理は実験的） | 非対応 |
 | 動作環境 | 一部の UI 操作はライトテーマと 100% のスケーリングが前提 | アクセシビリティの許可が必要、キャプチャには画面収録の許可も必要 |
 
-`v1.8.0` 時点の情報です。[フォーカスとクリップボードの動作](docs/TROUBLESHOOTING.en.md#how-it-works) · [ほかの KakaoTalk ツールとの比較](https://seunggabi.github.io/agent-kakao/en/#compare)
+`v1.8.1` 時点の情報です。[フォーカスとクリップボードの動作](docs/TROUBLESHOOTING.en.md#how-it-works) · [ほかの KakaoTalk ツールとの比較](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 

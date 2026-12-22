@@ -39,7 +39,7 @@ Every [release](https://github.com/seunggabi/agent-kakao/releases) has a 64-bit 
 ### PowerShell installer
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
@@ -67,7 +67,7 @@ brew install seunggabi/tap/agent-kakao
 You can also use the installer script. Download it and review it before you run it. It installs with Homebrew when present, otherwise with pipx, otherwise with `pip install --user`, and then runs `doctor`.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.sh
 sh install.sh
 ```
 
@@ -96,8 +96,8 @@ pipx install agent-kakao
 You can also install a GitHub release tag directly. These install a tag, never main.
 
 ```sh
-pip install "agent-kakao @ https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz"
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz
+pip install "agent-kakao @ https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.1.tar.gz"
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.1.tar.gz
 ```
 
 ### Run with uvx, without installing
@@ -106,7 +106,7 @@ Prefix each [quick start](../README.en.md#quick-start) command with `uvx`. Start
 
 ```sh
 uvx agent-kakao mcp --tools read
-uvx --from https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz agent-kakao mcp --tools read
+uvx --from https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.1.tar.gz agent-kakao mcp --tools read
 ```
 
 The second line fetches the release tag instead of the PyPI package.
