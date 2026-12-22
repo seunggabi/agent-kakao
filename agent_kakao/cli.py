@@ -479,9 +479,10 @@ COMMANDS = {
               lambda b, a: b.watch([r.strip() for r in a["rooms"].split(",")] if a.get("rooms") else None,
                                    [k.strip() for k in a["keywords"].split(",")] if a.get("keywords")
                                    else b.config().get("keywords", []),
-                                   a.get("interval") or 15, a.get("duration") or (None if a.get("_cli") else 60),
+                                   a.get("interval") or (60 if a.get("_on_signal") else 15),
+                                   a.get("duration") or (None if a.get("_cli") else 60),
                                    a.get("_on_event"), bool(a.get("since_last")), a.get("_on_error"), a.get("cursor"),
-                                   a.get("_checkpoint"))),
+                                   a.get("_checkpoint"), **({"on_signal": True} if a.get("_on_signal") else {}))),
     "full": ("full text of the room's last message when KakaoTalk cut it at ~500 characters (전체보기)",
              f"Get the full text of the room's last message. KakaoTalk copies only about 500 characters of a long "
              f"message (read shows them ending in \"...\"); this opens its view-all window, copies it and closes it. "
@@ -653,10 +654,10 @@ def run_watch(bridge, a):
     import os
     import signal
     from . import stream
-    ndjson = bool(a.get("ndjson"))
+    ndjson, on_signal = bool(a.get("ndjson")), bool(a.get("on_signal"))
 
     def diagnose(entry):
-        if ndjson:  # stdout stays events only
+        if ndjson or on_signal:  # ndjson: stdout stays events only; on_signal: a closed room and the summary are told
             print(json.dumps(entry, ensure_ascii=False), file=sys.stderr, flush=True)
 
     webhook, secret = None, a.get("webhook_secret")
@@ -675,6 +676,7 @@ def run_watch(bridge, a):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), stop)
     a["_cli"] = True
+    a["_on_signal"] = on_signal
     a["_on_event"] = lambda event: on_watch_event(event, a.get("hook"), ndjson, webhook)
     a["_on_error"] = diagnose
     try:
@@ -909,6 +911,11 @@ def parser():
     sub.choices["watch"].add_argument("--webhook-secret", help="sign each POST: X-Agent-Kakao-Signature is sha256=<hex "
                                                                "HMAC-SHA256 of \"<X-Agent-Kakao-Timestamp>.<body>\">; env "
                                                                "AGENT_KAKAO_WEBHOOK_SECRET keeps it out of the process list")
+    sub.choices["watch"].add_argument("--on-signal", action="store_true",
+                                      help="experimental, Windows, CLI only: wait without touching KakaoTalk or the "
+                                           "clipboard and read a room only when its own open window flashes on the "
+                                           "taskbar; never opens a room (auto_open is ignored); --interval becomes the "
+                                           "backup read interval (default 60, at least 5)")
     sub.add_parser("init", help="interactive first-run setup")
     p = sub.add_parser("listen", allow_abbrev=False,
                        help="passively observe popup signals; NDJSON events on stdout, diagnostics on stderr (CLI only)")
@@ -986,8 +993,9 @@ def main(argv=None):
     a = vars(args)
     if args.cmd == "safe-mode":  # watch sets its own in run_watch
         a["_cli"] = True
-    if args.cmd == "watch" and args.ndjson:
-        sys.stdout.reconfigure(newline="\n")
+    if args.cmd == "watch" and (args.ndjson or args.on_signal):
+        if args.ndjson:
+            sys.stdout.reconfigure(newline="\n")
         sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     if a.get("stdin") and args.cmd != "login":  # login reads its own stdin: an account never becomes a["text"]
         if a.get("text") is not None:

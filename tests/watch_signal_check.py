@@ -253,4 +253,68 @@ def test_a_room_that_cannot_be_read_gets_one_retry_and_then_only_its_backup_turn
             assert texts(r) == [("a", "클립보드에 그림이 있을 때 온 글")] and r["errors"] == {}
 
 
+# --- the CLI ---
+
+def run_cli(c, *argv, stderr_encoding="utf-8"):
+    """cli.main() on the fake bridge with both streams captured: (exit code, envelope, stderr lines as JSON)."""
+    old_stderr, old_bridge = sys.stderr, cli.Bridge
+    sys.stderr = err = io.TextIOWrapper(io.BytesIO(), encoding=stderr_encoding)
+    cli.Bridge = lambda data, config: c.b
+    try:
+        exit_code, out = capture(lambda: cli.main(list(argv)))
+    finally:
+        sys.stderr, cli.Bridge = old_stderr, old_bridge
+    err.flush()
+    notes = [json.loads(line) for line in err.buffer.getvalue().decode("utf-8").splitlines()]
+    return exit_code, json_values(out)[-1], notes
+
+
+def test_the_flag_reaches_the_bridge_and_the_backup_interval_defaults_to_sixty():
+    with signal_room(A, {1: "방"}) as c:
+        seen = []
+        c.b.watch = lambda *args, **kw: seen.append((args[2], len(args), kw)) or {"untrusted": True, "events": []}
+        run_cli(c, "watch", "--rooms", "a", "--on-signal", "--duration", "5")
+        run_cli(c, "watch", "--rooms", "a", "--on-signal", "--interval", "7", "--duration", "5")
+        run_cli(c, "watch", "--rooms", "a", "--duration", "5")
+        assert seen == [(60, 9, {"on_signal": True}), (7, 9, {"on_signal": True}), (15, 9, {})]
+
+
+def test_the_flag_is_cli_only():
+    flags = {flag for flag, _, _ in cli.COMMANDS["watch"][2]}
+    options = cli.parser()._subparsers._group_actions[0].choices["watch"]._option_string_actions
+    assert "--on-signal" not in flags and "--on-signal" in options
+
+
+def test_a_closed_room_and_the_summary_reach_stderr_without_ndjson():
+    with signal_room(AB, {1: "방"}) as c:
+        exit_code, envelope, notes = run_cli(c, "watch", "--rooms", "a,b", "--on-signal", "--duration", "6")
+        assert exit_code == 0 and envelope["data"]["errors"] == {"b": "room_not_open"}
+        assert notes == [{"type": "error", "room": "b", "code": "room_not_open"},
+                         {"type": "summary", "reads": counts(start=1), "stopped": "duration"}]
+
+
+def test_ctrl_c_ends_with_the_summary_and_exit_code_zero():
+    with signal_room(A, {1: "방"}) as c:
+        def interrupt():
+            raise KeyboardInterrupt
+        c.win.at(1030, interrupt)
+        exit_code, envelope, notes = run_cli(c, "watch", "--rooms", "a", "--on-signal")
+        assert exit_code == 0 and envelope["data"]["stopped"] == "signal"
+        assert notes == [{"type": "summary", "reads": counts(start=1), "stopped": "signal"}]
+
+
+def test_without_the_flag_nothing_new_is_printed():
+    with signal_room(AB, {1: "방"}) as c:
+        exit_code, envelope, notes = run_cli(c, "watch", "--rooms", "a,b", "--duration", "6")
+        assert exit_code == 0 and notes == [] and c.win.attached == 0
+        assert set(envelope["data"]) == {"untrusted", "rooms", "events", "errors"}
+
+
+def test_an_alias_the_console_cannot_encode_does_not_end_the_watch():       # Review Focus 5
+    with signal_room({"a": {"title": "방"}, "가족🙂": {"title": "다른방"}}, {1: "방"}) as c:
+        exit_code, _, notes = run_cli(c, "watch", "--rooms", "a,가족🙂", "--on-signal", "--duration", "6",
+                                      stderr_encoding="ascii")
+        assert exit_code == 0 and notes[0] == {"type": "error", "room": "가족🙂", "code": "room_not_open"}
+
+
 run_all(globals(), "watch signal")
