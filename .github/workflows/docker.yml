@@ -1,0 +1,71 @@
+name: docker
+
+# Builds the Docker image from the Dockerfile and checks that `mcp` answers initialize and tools/list inside it.
+# Called by tests.yml on every pull request (build only) and by release.yml on a tag, which also pushes the image to
+# Docker Hub as seunggabi/agent-kakao:X.Y.Z, and as :latest for the newest stable tag only.
+#
+# The image only lets MCP directories and clients start the server and list its tools. The tools that drive KakaoTalk
+# need the Windows or macOS desktop app, so inside the container they report that it is missing.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: the X.Y.Z tag to push (empty means build and check only)
+        type: string
+        default: ""
+      latest:
+        description: also push :latest
+        type: boolean
+        default: false
+    secrets:
+      DOCKERHUB_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: seunggabi/agent-kakao
+      VERSION: ${{ inputs.version }}
+      LATEST: ${{ inputs.latest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: docker build -t agent-kakao:check .
+      - name: mcp answers initialize and tools/list in the container
+        run: |
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            | docker run --rm -i agent-kakao:check > out.jsonl
+          python3 - <<'EOF'
+          import json, os
+          replies = {m.get("id"): m for m in map(json.loads, open("out.jsonl", encoding="utf-8")) if "id" in m}
+          info = replies[1]["result"]["serverInfo"]
+          tools = [t["name"] for t in replies[2]["result"]["tools"]]
+          assert info["name"] == "agent-kakao", info
+          want = os.environ["VERSION"]
+          assert not want or info["version"] == want, (info["version"], want)
+          assert "kakao_doctor" in tools and "kakao_send" in tools, tools
+          print(f"agent-kakao {info['version']}: {len(tools)} tools")
+          EOF
+      - name: push to Docker Hub
+        if: inputs.version != ''
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$DOCKERHUB_TOKEN" | docker login -u seunggabi --password-stdin
+          tags=("$VERSION")
+          [ "$LATEST" = true ] && tags+=(latest)
+          for tag in "${tags[@]}"; do
+            docker tag agent-kakao:check "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+          docker logout

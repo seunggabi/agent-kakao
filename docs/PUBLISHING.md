@@ -174,6 +174,14 @@ Later versions, once the package is in winget-pkgs:
 wingetcreate update seunggabi.agent-kakao --version 1.4.0 --urls https://github.com/seunggabi/agent-kakao/releases/download/v1.4.0/agent-kakao.exe --submit --token <token>
 ```
 
+## Docker Hub
+
+`.github/workflows/docker.yml` builds the image from the `Dockerfile` and checks that `mcp` answers `initialize` and `tools/list` inside it. `tests.yml` runs it on every pull request without pushing. On a `v*` tag, the `docker` job in `release.yml` pushes `seunggabi/agent-kakao:X.Y.Z`, and `:latest` only for the newest stable tag, so a backport or pre-release does not move it.
+
+It logs in as `seunggabi` with the `DOCKERHUB_TOKEN` repository secret: a Docker Hub access token with Read & Write scope. Create it under Docker Hub, Account settings, Personal access tokens, and store it with `gh secret set DOCKERHUB_TOKEN`.
+
+The image only lets MCP directories and clients start the server and list its tools. The tools that drive KakaoTalk need the Windows or macOS desktop app, so inside the container they report that it is missing. Say so in the repository description on Docker Hub, which the workflow does not set.
+
 ## Official MCP Registry
 
 `server.json` at the repository root describes the server. The registry checks that the PyPI package belongs to this repository through the `mcp-name` line in README.md.
