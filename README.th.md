@@ -58,18 +58,18 @@ brew install seunggabi/tap/agent-kakao
 ถ้ามี Python 3.11 ขึ้นไปและ pipx ให้ติดตั้งจาก release tag ได้โดยตรง
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.0.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.1.tar.gz
 ```
 
 ดาวน์โหลดสคริปต์ติดตั้งและตรวจดูเนื้อหาก่อนรัน สคริปต์จะติดตั้งรุ่นเสถียรล่าสุด
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.sh
 sh install.sh
 ```
 
@@ -266,7 +266,7 @@ agent ที่เข้าถึง shell ได้สามารถรัน 
 | ออกจากห้องและล้างช่อง (channel) | ได้ การล้างช่องยังเป็นฟีเจอร์ทดลอง | ไม่ได้ |
 | สภาพแวดล้อม | การทำงานกับ UI บางอย่างต้องใช้ธีมสว่างและสเกล 100% | ต้องให้สิทธิ์ Accessibility และต้องให้สิทธิ์ Screen Recording เพิ่มเมื่อจับภาพหน้าจอ |
 
-ใช้กับ `v1.8.0` [การทำงานของโฟกัสและคลิปบอร์ด](docs/TROUBLESHOOTING.en.md#how-it-works) · [เปรียบเทียบกับเครื่องมือ KakaoTalk อื่นๆ](https://seunggabi.github.io/agent-kakao/en/#compare)
+ใช้กับ `v1.8.1` [การทำงานของโฟกัสและคลิปบอร์ด](docs/TROUBLESHOOTING.en.md#how-it-works) · [เปรียบเทียบกับเครื่องมือ KakaoTalk อื่นๆ](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 ## เอกสาร
