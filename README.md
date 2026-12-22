@@ -4,6 +4,8 @@
 
 agent-kakao는 Windows와 macOS의 카카오톡 앱을 조작하는 CLI이자 MCP 서버입니다. 터미널에서 직접 쓰거나 AI 에이전트에게 맡길 수 있습니다.
 
+![허용 목록을 켠 상태에서 메시지를 읽고 답장과 공감을 보낸 뒤 등록하지 않은 방에서 거절되는 터미널 데모](https://raw.githubusercontent.com/seunggabi/agent-kakao/main/site/assets/demo.gif)
+
 [![tests](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml/badge.svg)](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/seunggabi/agent-kakao)](https://github.com/seunggabi/agent-kakao/releases)
 [![license: MIT](https://img.shields.io/github/license/seunggabi/agent-kakao)](LICENSE)
@@ -15,8 +17,6 @@ agent-kakao는 Windows와 macOS의 카카오톡 앱을 조작하는 CLI이자 MC
 [빠른 시작](#빠른-시작) · [AI 에이전트 연결](#ai-에이전트-연결) · [권한과 기본값](#권한과-기본값) · [문서](#문서) · [홈페이지](https://seunggabi.github.io/agent-kakao/)
 
 [English](README.en.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [ไทย](README.th.md)
-
-![허용 목록을 켠 상태에서 메시지를 읽고 답장과 공감을 보낸 뒤 등록하지 않은 방에서 거절되는 터미널 데모](https://raw.githubusercontent.com/seunggabi/agent-kakao/main/site/assets/demo.gif)
 
 > **비공식 도구입니다.** 카카오가 제공하거나 보증하지 않습니다. 자동화로 계정 이용이 제한될 수 있습니다. [책임 있는 사용](#책임-있는-사용)을 읽고 본인 계정에서만 사용하세요.
 
@@ -94,7 +94,7 @@ agent-kakao init
 | 안전 모드 | `y` |
 | GitHub 스타 추가 (질문이 나올 때만) | Enter로 건너뛰기 |
 
-### 3. 방 등록과 점검
+**방 등록과 점검**
 
 `family`는 별칭입니다. `"가족"`을 카카오톡 채팅창의 **정확한 제목**으로 바꾸세요.
 
@@ -108,7 +108,7 @@ agent-kakao doctor
 
 `doctor` 결과에서 두 가지를 확인하세요. `data.ok`가 `true`여야 합니다. `data.checks`의 `config` 항목 `detail`에 `send_enabled=False`, `read_any=False`, `send_any=False`가 보여야 합니다. [점검이 실패하면](docs/TROUBLESHOOTING.md)
 
-### 4. 최근 메시지 확인
+### 3. 최근 메시지 확인
 
 ```sh
 agent-kakao read family -n 5

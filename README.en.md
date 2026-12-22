@@ -4,6 +4,8 @@
 
 agent-kakao is a CLI and MCP server that controls the KakaoTalk desktop app on Windows and macOS. Run commands in a terminal or ask an AI agent to run them.
 
+![Terminal demo with the allowlist enabled. Read a chat, reply, react and see an unlisted room rejected.](https://raw.githubusercontent.com/seunggabi/agent-kakao/main/site/assets/demo.gif)
+
 [![tests](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml/badge.svg)](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/seunggabi/agent-kakao)](https://github.com/seunggabi/agent-kakao/releases)
 [![license: MIT](https://img.shields.io/github/license/seunggabi/agent-kakao)](LICENSE)
@@ -15,8 +17,6 @@ agent-kakao is a CLI and MCP server that controls the KakaoTalk desktop app on W
 [Quick start](#quick-start) · [Connect an AI agent](#connect-an-ai-agent) · [Permissions and defaults](#permissions-and-defaults) · [Documentation](#documentation) · [Website](https://seunggabi.github.io/agent-kakao/en/)
 
 [한국어](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [ไทย](README.th.md)
-
-![Terminal demo with the allowlist enabled. Read a chat, reply, react and see an unlisted room rejected.](https://raw.githubusercontent.com/seunggabi/agent-kakao/main/site/assets/demo.gif)
 
 > **Unofficial project.** Kakao does not provide or endorse this tool. Automation may get your account restricted. Read [Responsible use](#responsible-use) and use only your own account.
 
@@ -94,7 +94,7 @@ On a new configuration, pressing Enter at the sending and any-room prompts **all
 | Safe mode | `y` |
 | Star the repository on GitHub (if offered) | Press Enter to skip |
 
-### 3. Register a chat and check the setup
+**Register a chat and check the setup**
 
 `family` is an alias. Replace `"가족"` with the **exact title** of your KakaoTalk chat window.
 
@@ -108,7 +108,7 @@ agent-kakao doctor
 
 Check two things in the `doctor` output. `data.ok` must be `true`. In `data.checks`, the `config` check's `detail` must show `send_enabled=False`, `read_any=False` and `send_any=False`. [If a check fails](docs/TROUBLESHOOTING.en.md)
 
-### 4. Read recent messages
+### 3. Read recent messages
 
 ```sh
 agent-kakao read family -n 5

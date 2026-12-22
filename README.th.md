@@ -4,6 +4,8 @@
 
 agent-kakao เป็น CLI และ MCP server ที่ควบคุมแอป KakaoTalk บนเดสก์ท็อปทั้ง Windows และ macOS สั่งงานจาก terminal เองได้ หรือให้ AI agent สั่งแทนก็ได้
 
+![เดโมใน terminal ที่เปิดใช้ allowlist อ่านแชต ตอบกลับ ส่งรีแอ็กชัน และเห็นห้องที่ไม่ได้ลงทะเบียนถูกปฏิเสธ](https://raw.githubusercontent.com/seunggabi/agent-kakao/main/site/assets/demo.gif)
+
 [![tests](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml/badge.svg)](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/seunggabi/agent-kakao)](https://github.com/seunggabi/agent-kakao/releases)
 [![license: MIT](https://img.shields.io/github/license/seunggabi/agent-kakao)](LICENSE)
@@ -15,8 +17,6 @@ agent-kakao เป็น CLI และ MCP server ที่ควบคุมแ
 [เริ่มต้นใช้งาน](#quick-start) · [เชื่อม AI agent](#connect-an-ai-agent) · [สิทธิ์และค่าเริ่มต้น](#permissions-and-defaults) · [เอกสาร](#documentation) · [เว็บไซต์](https://seunggabi.github.io/agent-kakao/en/)
 
 [한국어](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Русский](README.ru.md)
-
-![เดโมใน terminal ที่เปิดใช้ allowlist อ่านแชต ตอบกลับ ส่งรีแอ็กชัน และเห็นห้องที่ไม่ได้ลงทะเบียนถูกปฏิเสธ](https://raw.githubusercontent.com/seunggabi/agent-kakao/main/site/assets/demo.gif)
 
 > **โปรเจกต์ไม่เป็นทางการ** Kakao ไม่ได้จัดทำหรือรับรองเครื่องมือนี้ การใช้ระบบอัตโนมัติอาจทำให้บัญชีของคุณถูกจำกัดการใช้งาน โปรดอ่าน[การใช้งานอย่างรับผิดชอบ](#responsible-use) และใช้กับบัญชีของคุณเองเท่านั้น
 
@@ -95,7 +95,7 @@ agent-kakao init
 | Safe mode | `y` |
 | กดดาวให้ repository บน GitHub (ถ้ามีถาม) | กด Enter เพื่อข้าม |
 
-### 3. ลงทะเบียนแชตและตรวจการตั้งค่า
+**ลงทะเบียนแชตและตรวจการตั้งค่า**
 
 `family` คือ alias ให้แทน `"가족"` ด้วย**ชื่อที่ตรงทุกตัวอักษร**ของหน้าต่างแชตใน KakaoTalk
 
@@ -109,7 +109,7 @@ agent-kakao doctor
 
 ตรวจสองอย่างในผลลัพธ์ของ `doctor` คือ `data.ok` ต้องเป็น `true` และ `detail` ของรายการตรวจ `config` ใน `data.checks` ต้องแสดง `send_enabled=False`, `read_any=False` และ `send_any=False` [ถ้าการตรวจไม่ผ่าน](docs/TROUBLESHOOTING.en.md)
 
-### 4. อ่านข้อความล่าสุด
+### 3. อ่านข้อความล่าสุด
 
 ```sh
 agent-kakao read family -n 5

@@ -4,6 +4,8 @@
 
 agent-kakao は、Windows と macOS の KakaoTalk デスクトップアプリを操作する CLI 兼 MCP サーバーです。ターミナルでコマンドを実行することも、AI エージェントに実行を任せることもできます。
 
+![許可リストを有効にしたターミナルのデモ。チャットを読み、返信とリアクションをし、登録していないルームが拒否される様子。](https://raw.githubusercontent.com/seunggabi/agent-kakao/main/site/assets/demo.gif)
+
 [![tests](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml/badge.svg)](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/seunggabi/agent-kakao)](https://github.com/seunggabi/agent-kakao/releases)
 [![license: MIT](https://img.shields.io/github/license/seunggabi/agent-kakao)](LICENSE)
@@ -15,8 +17,6 @@ agent-kakao は、Windows と macOS の KakaoTalk デスクトップアプリを
 [クイックスタート](#quick-start) · [AI エージェントの接続](#connect-an-ai-agent) · [権限と既定値](#permissions-and-defaults) · [ドキュメント](#documentation) · [Web サイト](https://seunggabi.github.io/agent-kakao/en/)
 
 [한국어](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md) · [Русский](README.ru.md) · [ไทย](README.th.md)
-
-![許可リストを有効にしたターミナルのデモ。チャットを読み、返信とリアクションをし、登録していないルームが拒否される様子。](https://raw.githubusercontent.com/seunggabi/agent-kakao/main/site/assets/demo.gif)
 
 > **非公式プロジェクトです。** Kakao はこのツールを提供も推奨もしていません。自動化によってアカウントが制限されることがあります。[責任ある利用](#responsible-use)を読み、自分のアカウントだけで使ってください。
 
@@ -96,7 +96,7 @@ agent-kakao init
 | セーフモード | `y` |
 | GitHub でリポジトリにスターを付ける（表示された場合） | Enter でスキップ |
 
-### 3. チャットを登録して設定を確認する
+**チャットを登録して設定を確認する**
 
 `family` はエイリアスです。`"가족"` を KakaoTalk のチャットウィンドウの**正確なタイトル**に置き換えてください。
 
@@ -110,7 +110,7 @@ agent-kakao doctor
 
 `doctor` の出力で 2 点を確認します。`data.ok` は `true` である必要があります。`data.checks` の `config` 項目の `detail` に `send_enabled=False`、`read_any=False`、`send_any=False` と表示される必要があります。[確認に失敗した場合](docs/TROUBLESHOOTING.en.md)
 
-### 4. 最近のメッセージを読む
+### 3. 最近のメッセージを読む
 
 ```sh
 agent-kakao read family -n 5
