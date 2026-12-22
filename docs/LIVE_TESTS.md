@@ -226,6 +226,27 @@ What differs, and why:
 - **The scratch home.** Windows has no 0700 mode. The temp scratch home sits in your own `%TEMP%`, which only your
   account can open; a `--home` you name keeps that folder's own permissions, so pick one inside your profile.
 
+## watch --on-signal on Windows
+
+Test this by hand: the live suite skips it. Use an allowlisted room with a consenting tester. Open that room in its own
+window (not minimized), bring another app to the front and copy a line of text of your own, so that the clipboard
+holds something to compare. In PowerShell, substitute the room's alias for `club`:
+
+```powershell
+agent-kakao watch --rooms club --on-signal --ndjson
+```
+
+Ask the tester to send one line to that room, then check five things:
+
+1. The event comes out within 2 to 3 seconds of the message.
+2. The app that was in front stays in front, and the clipboard still holds the line you copied.
+3. The room keeps its unread badge in the chat list.
+4. With a closed room named as well (`--rooms club,other`), stderr reports `room_not_open` for it once and no window
+   opens.
+5. Ctrl+C ends the watch with exit code 0 and one summary line on stderr.
+
+Note the KakaoTalk and Windows versions with the result. Never put a real room title or message in a report.
+
 ## With a tester
 
 Some features need a second person: `ask`, `wait`, a watch event from someone else, `autoreply`, `missed` and `unread`
