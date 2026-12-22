@@ -4,6 +4,8 @@
 
 agent-kakao 是一个 CLI 和 MCP 服务器，用来操作 Windows 和 macOS 上的 KakaoTalk 桌面应用。你可以在终端里运行命令，也可以让 AI 代理替你运行。
 
+![开启允许列表后的终端演示：读取聊天、回复、添加表情回应，未登记的聊天室被拒绝。](https://raw.githubusercontent.com/seunggabi/agent-kakao/main/site/assets/demo.gif)
+
 [![tests](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml/badge.svg)](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/seunggabi/agent-kakao)](https://github.com/seunggabi/agent-kakao/releases)
 [![license: MIT](https://img.shields.io/github/license/seunggabi/agent-kakao)](LICENSE)
@@ -15,8 +17,6 @@ agent-kakao 是一个 CLI 和 MCP 服务器，用来操作 Windows 和 macOS 上
 [快速开始](#quick-start) · [连接 AI 代理](#connect-an-ai-agent) · [权限与默认值](#permissions-and-defaults) · [文档](#documentation) · [网站](https://seunggabi.github.io/agent-kakao/en/)
 
 [한국어](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [ไทย](README.th.md)
-
-![开启允许列表后的终端演示：读取聊天、回复、添加表情回应，未登记的聊天室被拒绝。](https://raw.githubusercontent.com/seunggabi/agent-kakao/main/site/assets/demo.gif)
 
 > **非官方项目。** 本工具并非由 Kakao 提供，也未获其认可。自动化操作可能导致你的账号受限。请先阅读[负责任地使用](#responsible-use)，并且只在你自己的账号上使用。
 
@@ -95,7 +95,7 @@ agent-kakao init
 | 安全模式 | `y` |
 | 在 GitHub 上为仓库加星（如果出现） | 按 Enter 跳过 |
 
-### 3. 登记聊天并检查设置
+**登记聊天并检查设置**
 
 `family` 是别名。把 `"가족"` 换成你的 KakaoTalk 聊天窗口的**准确标题**。
 
@@ -109,7 +109,7 @@ agent-kakao doctor
 
 在 `doctor` 的输出中检查两点：`data.ok` 必须是 `true`；`data.checks` 中 `config` 检查项的 `detail` 必须显示 `send_enabled=False`、`read_any=False` 和 `send_any=False`。[检查失败时](docs/TROUBLESHOOTING.en.md)
 
-### 4. 读取最近的消息
+### 3. 读取最近的消息
 
 ```sh
 agent-kakao read family -n 5

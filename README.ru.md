@@ -4,6 +4,8 @@
 
 agent-kakao — это CLI и MCP-сервер, который управляет настольным приложением KakaoTalk в Windows и macOS. Запускайте команды в терминале или поручите это AI-агенту.
 
+![Демо в терминале с включённым списком разрешённых чатов. Чтение чата, ответ, реакция и отказ для чата не из списка.](https://raw.githubusercontent.com/seunggabi/agent-kakao/main/site/assets/demo.gif)
+
 [![tests](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml/badge.svg)](https://github.com/seunggabi/agent-kakao/actions/workflows/tests.yml)
 [![release](https://img.shields.io/github/v/release/seunggabi/agent-kakao)](https://github.com/seunggabi/agent-kakao/releases)
 [![license: MIT](https://img.shields.io/github/license/seunggabi/agent-kakao)](LICENSE)
@@ -15,8 +17,6 @@ agent-kakao — это CLI и MCP-сервер, который управляе�
 [Быстрый старт](#quick-start) · [Подключение AI-агента](#connect-an-ai-agent) · [Разрешения и значения по умолчанию](#permissions-and-defaults) · [Документация](#documentation) · [Сайт](https://seunggabi.github.io/agent-kakao/en/)
 
 [한국어](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [ไทย](README.th.md)
-
-![Демо в терминале с включённым списком разрешённых чатов. Чтение чата, ответ, реакция и отказ для чата не из списка.](https://raw.githubusercontent.com/seunggabi/agent-kakao/main/site/assets/demo.gif)
 
 > **Неофициальный проект.** Kakao не предоставляет и не одобряет этот инструмент. Из-за автоматизации ваш аккаунт могут ограничить. Прочитайте раздел [Ответственное использование](#responsible-use) и используйте только свой аккаунт.
 
@@ -95,7 +95,7 @@ agent-kakao init
 | Безопасный режим | `y` |
 | Поставить звезду репозиторию на GitHub (если предложат) | Нажмите Enter, чтобы пропустить |
 
-### 3. Регистрация чата и проверка настройки
+**Регистрация чата и проверка настройки**
 
 `family` — это алиас. Замените `"가족"` на **точное название** окна чата в KakaoTalk.
 
@@ -109,7 +109,7 @@ agent-kakao doctor
 
 В выводе `doctor` проверьте две вещи. `data.ok` должно быть `true`. В `data.checks` поле `detail` проверки `config` должно показывать `send_enabled=False`, `read_any=False` и `send_any=False`. [Если проверка не прошла](docs/TROUBLESHOOTING.en.md)
 
-### 4. Чтение последних сообщений
+### 3. Чтение последних сообщений
 
 ```sh
 agent-kakao read family -n 5
