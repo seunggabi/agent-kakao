@@ -1545,11 +1545,25 @@ class Bridge:
         return {"untrusted": True, "rooms": list(seen), "events": events, "errors": errors}
 
     def _watch_signals(self, rooms, poll, failing, interval, duration, note):
-        """The --on-signal loop of watch. Reads go through poll(alias); time comes only from self.now() and waiting
-        only from signals.wait(), so a fake clock drives it. No room is opened, whatever auto_open says."""
+        """The --on-signal loop of watch. Reads go through poll(alias); time comes only from self.now(), as clock()
+        counts it, and waiting only from signals.wait(), so a fake clock drives it. No room is opened, whatever
+        auto_open says."""
         reads = {"start": 0, "signal": 0, "opened": 0, "backup": 0}
         last, stopped = {}, "error"          # last: when each room was last read, or last gave up a backup turn
         due, flashed, retried = {}, {}, set()  # due: when a flash wants a room read; flashed: its last flash
+        ahead, latest = 0.0, self.now()      # clock(): how far it runs ahead of self.now(), and what it last said
+
+        def clock(passed=0):
+            """self.now() as this loop counts it: never earlier than it last said, nor than `passed` seconds after
+            that. Every time kept here comes from it, so a system clock that is set back does not put the reads off
+            by the size of the step."""
+            nonlocal ahead, latest
+            at = self.now() + ahead
+            if at < latest + passed:
+                ahead += latest + passed - at
+                at = latest + passed
+            latest = at
+            return at
 
         def title(alias):                    # None for a room that is off the allowlist
             try:
@@ -1561,9 +1575,9 @@ class Bridge:
             return failing.get(alias, {}).get("code") == "room_not_open"
 
         def read(alias, cause):
-            wanted, began = due.pop(alias, None), self.now()
+            wanted, began = due.pop(alias, None), clock()
             poll(alias)
-            last[alias] = self.now()
+            last[alias] = clock()
             for room in flashed:   # no flash is handed over during a read, so a burst is told by listening time
                 flashed[room] += last[alias] - began
             if wanted is not None and cause == "backup":   # the flash keeps its own read: no sooner than this
@@ -1587,10 +1601,10 @@ class Bridge:
             with self.win.attention() as signals:
                 for alias in rooms:
                     read(alias, "start")
-                deadline = self.now() + duration if duration else None
-                looked = self.now()          # when the windows of closed rooms were last looked for
-                while deadline is None or self.now() < deadline:
-                    now = self.now()
+                deadline = clock() + duration if duration else None
+                looked = clock()             # when the windows of closed rooms were last looked for
+                while deadline is None or clock() < deadline:
+                    now = clock()
                     shut = [alias for alias in rooms if closed(alias)]
                     if shut and now - looked >= SIGNAL_GAP:   # no clipboard: only the list of open chat windows
                         looked, shown = now, self.win.chat_windows()
@@ -1605,7 +1619,7 @@ class Bridge:
                             if not read(alias, "signal") and alias not in retried \
                                     and failing[alias]["code"] not in ("room_not_open", "room_not_allowed"):
                                 retried.add(alias)   # one retry; after it, the backup turns and their skip rule
-                                due[alias] = self.now() + SIGNAL_REPEAT
+                                due[alias] = clock() + SIGNAL_REPEAT
                             continue
                         fail = failing.get(alias)
                         if fail and (fail["code"] == "room_not_allowed" or fail["skip"]):  # the polling watch's rule
@@ -1616,9 +1630,11 @@ class Bridge:
                     times = [min(due.get(alias, math.inf), last[alias] + interval) for alias in rooms if not closed(alias)]
                     times += [looked + SIGNAL_GAP] if any(closed(alias) for alias in rooms) else []
                     times += [deadline] if deadline is not None else []
-                    handles = signals.wait(max(0, min(times) - self.now()))
+                    timeout = max(0, min(times) - clock())
+                    handles = signals.wait(timeout)
+                    now = clock(0 if handles else timeout)   # an empty wait took all of its time
                     if handles:              # matched afresh each time: no handle is kept between waits
-                        now, shown = self.now(), self.win.chat_windows()
+                        shown = self.win.chat_windows()
                         for alias in rooms:
                             if set(shown.get(title(alias), ())) & set(handles):
                                 flash(alias, now)

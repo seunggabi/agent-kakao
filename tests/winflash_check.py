@@ -113,6 +113,7 @@ class Signals(unittest.TestCase):
     def test_a_wait_ends_on_time_and_zero_seconds_still_looks_once(self):
         with flash.Flashes() as signals:
             self.assertEqual(signals.wait(0.127), [])
+            self.assertGreaterEqual(self.clock.now, 0.127)    # Bridge.watch counts an empty wait as all of its time
             self.assertLessEqual(self.clock.now, 0.127001)
             before = len(self.shell.pumps)
             self.shell.at(self.clock.now, FLASH, CHAT)

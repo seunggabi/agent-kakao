@@ -39,6 +39,14 @@ def summary(notes):
     return notes[-1]["reads"], notes[-1]["stopped"]
 
 
+def set_back(c, when, seconds):
+    """The system clock is set back by `seconds` at `when`. c.clock goes on as the time that really passes (the script
+    and the signal wait run on it); only the Bridge's own clock shows the step."""
+    back = []
+    c.b.now = lambda: c.clock.t - sum(back)
+    c.win.at(when, lambda: back.append(seconds))
+
+
 # --- when nothing flashes ---
 
 def test_without_a_flash_a_room_is_read_only_every_interval():
@@ -251,6 +259,34 @@ def test_a_room_that_cannot_be_read_gets_one_retry_and_then_only_its_backup_turn
             assert [n for n in notes if n["type"] != "summary"] == [
                 {"type": "error", "room": "a", "code": "clipboard_has_non_text"}, {"type": "recovered", "room": "a"}]
             assert texts(r) == [("a", "클립보드에 그림이 있을 때 온 글")] and r["errors"] == {}
+
+
+def test_a_system_clock_set_back_does_not_put_off_the_reads():
+    with signal_room(A, {1: "방"}) as c:                          # set back during a quiet wait
+        c.win.room_lines[1] = [OLD]
+        set_back(c, 1020, 600)
+        c.win.flash(1070, 1)
+        say(c, 1070, 1, "시계가 뒤로 간 뒤 온 글")
+        r, notes = watch(c, interval=60, duration=190)
+        assert c.win.reads == [(1000.0, 1), (1060.0, 1), (1071.5, 1), (1131.5, 1)], c.win.reads
+        assert texts(r) == [("a", "시계가 뒤로 간 뒤 온 글")] and c.clock.t == 1190
+        assert summary(notes) == (counts(start=1, signal=1, backup=2), "duration")
+    with signal_room(A, {1: "방"}) as c:                          # after it a burst, a failed read and its retry keep time
+        c.win.room_lines[1] = [OLD]
+        set_back(c, 1020, 600)
+        c.win.at(1065, lambda: c.win.read_error.update({1: KakaoError("clipboard_has_non_text", "an image")}))
+        c.win.flash(1070, 1, times=11)
+        c.win.at(1080, lambda: c.win.read_error.clear())
+        c.win.flash(1110, 1)
+        watch(c, interval=60, duration=130)
+        assert [t for t, _ in c.win.attempts] == [1000.0, 1060.0, 1071.5, 1086.5, 1111.5], c.win.attempts
+    with signal_room(A, {1: "방"}) as c:                          # set back during the very wait that a flash ends
+        c.win.room_lines[1] = [OLD]
+        set_back(c, 1020, 600)
+        c.win.flash(1025, 1)
+        watch(c, interval=60, duration=100)
+        assert c.win.reads[1][0] <= 1025 + 5, f"the flash was read at {c.win.reads[1][0]}"
+        assert c.clock.t <= 1100 + 60, f"a watch of 100 seconds ended at {c.clock.t}"
 
 
 # --- the CLI ---

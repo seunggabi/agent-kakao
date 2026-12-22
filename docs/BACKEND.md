@@ -30,7 +30,7 @@ The backend knows nothing of allowlists, limits, approvals or logs. `tests/modul
 | `chat_windows()` | `{title: [hwnd, ...]}` for open chat windows; the main window is not listed | none |
 | `open_room(title)` | hwnd of the chat window whose title is exactly `title` | `kakao_not_running`, `chat_tab_unavailable`, `search_unavailable`, `focus_failed`, `room_not_found` |
 | `close_window(hwnd, wait=0.0)` | nothing; with `wait`, blocks up to that many seconds until the window is gone | none |
-| `attention()` | Windows only, optional and experimental: a context manager. Inside it, `wait(seconds)` waits up to that long and returns the hwnds, as `chat_windows()` gives them, of KakaoTalk windows whose taskbar button flashed, or `[]` | entering: `signal_unsupported`, `signal_hook_failed`; `wait`: `signal_pump_failed` |
+| `attention()` | Windows only, optional and experimental: a context manager. Inside it, `wait(seconds)` waits up to that long and returns the hwnds, as `chat_windows()` gives them, of KakaoTalk windows whose taskbar button flashed, or `[]` once that long has passed (never sooner: `Bridge.watch` counts an empty wait as all of its time) | entering: `signal_unsupported`, `signal_hook_failed`; `wait`: `signal_pump_failed` |
 
 `open_room` searches the chat list and opens the match, which marks its messages read. A row with another title is closed again. It never walks the whole list.
 
