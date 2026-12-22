@@ -164,7 +164,12 @@ def kind_of(path):
 
 
 RETRY_SKIP_MAX = 7  # watch: a room that keeps failing is tried at least every 8th poll
-SIGNAL_GAP = 5  # watch --on-signal: never two reads of a room closer than this, and how often a closed room's window is looked for
+# watch --on-signal, in seconds. A room is read SIGNAL_SETTLE after its window starts to flash (measured: a copy about
+# 2 s after the first flash had the new message) and, while the flashing goes on, once more SIGNAL_REPEAT after that
+# read (the polling watch's default interval). A flash within SIGNAL_BURST of the last one belongs to the same burst
+# (measured: 1.06 s apart). Never two reads of a room closer than SIGNAL_GAP, which is also how often the window of
+# a closed room is looked for.
+SIGNAL_SETTLE, SIGNAL_REPEAT, SIGNAL_BURST, SIGNAL_GAP = 1.5, 15, 3, 5
 # unread and rooms --folder, by whether the backend can tell channel rooms apart (channelsDetected).
 CHANNELS_NOTE = {True: "channel rooms are counted, not named",
                  False: "channel rooms cannot be told apart here yet and are listed like any room"}
@@ -1544,6 +1549,7 @@ class Bridge:
         only from signals.wait(), so a fake clock drives it. No room is opened, whatever auto_open says."""
         reads = {"start": 0, "signal": 0, "opened": 0, "backup": 0}
         last, stopped = {}, "error"          # last: when each room was last read, or last gave up a backup turn
+        due, flashed, retried = {}, {}, set()  # due: when a flash wants a room read; flashed: its last flash
 
         def title(alias):                    # None for a room that is off the allowlist
             try:
@@ -1555,11 +1561,26 @@ class Bridge:
             return failing.get(alias, {}).get("code") == "room_not_open"
 
         def read(alias, cause):
+            wanted, began = due.pop(alias, None), self.now()
             poll(alias)
             last[alias] = self.now()
+            for room in flashed:   # no flash is handed over during a read, so a burst is told by listening time
+                flashed[room] += last[alias] - began
+            if wanted is not None and cause == "backup":   # the flash keeps its own read: no sooner than this
+                due[alias] = max(wanted, last[alias] + SIGNAL_GAP)
             ok = alias not in failing
             reads[cause] += ok
+            if ok:
+                retried.discard(alias)
             return ok
+
+        def flash(alias, now):
+            again = alias in flashed and now - flashed[alias] <= SIGNAL_BURST
+            flashed[alias] = now
+            if not again:        # a new burst: soon, but never within SIGNAL_GAP of the last read
+                due[alias] = min(due.get(alias, math.inf), max(now + SIGNAL_SETTLE, last[alias] + SIGNAL_GAP))
+            elif alias not in due:   # still flashing after its read: once more, later
+                due[alias] = last[alias] + SIGNAL_REPEAT
 
         self._never_open = True
         try:
@@ -1577,7 +1598,14 @@ class Bridge:
                             if title(alias) in shown:
                                 read(alias, "opened")
                     for alias in rooms:
-                        if closed(alias) or now < last[alias] + interval:
+                        wanted = due.get(alias, math.inf)
+                        if closed(alias) or now < min(wanted, last[alias] + interval):
+                            continue
+                        if wanted <= now:
+                            if not read(alias, "signal") and alias not in retried \
+                                    and failing[alias]["code"] not in ("room_not_open", "room_not_allowed"):
+                                retried.add(alias)   # one retry; after it, the backup turns and their skip rule
+                                due[alias] = self.now() + SIGNAL_REPEAT
                             continue
                         fail = failing.get(alias)
                         if fail and (fail["code"] == "room_not_allowed" or fail["skip"]):  # the polling watch's rule
@@ -1585,10 +1613,15 @@ class Bridge:
                             last[alias] = now
                             continue
                         read(alias, "backup")
-                    times = [last[alias] + interval for alias in rooms if not closed(alias)]
+                    times = [min(due.get(alias, math.inf), last[alias] + interval) for alias in rooms if not closed(alias)]
                     times += [looked + SIGNAL_GAP] if any(closed(alias) for alias in rooms) else []
                     times += [deadline] if deadline is not None else []
-                    signals.wait(max(0, min(times) - self.now()))
+                    handles = signals.wait(max(0, min(times) - self.now()))
+                    if handles:              # matched afresh each time: no handle is kept between waits
+                        now, shown = self.now(), self.win.chat_windows()
+                        for alias in rooms:
+                            if set(shown.get(title(alias), ())) & set(handles):
+                                flash(alias, now)
                 stopped = "duration"
         except KeyboardInterrupt:
             stopped = "signal"

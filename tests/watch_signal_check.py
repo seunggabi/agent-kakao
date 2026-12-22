@@ -146,4 +146,111 @@ def test_the_polling_watch_is_untouched():
         assert c.win.attached == 0 and ("open_room", "다른방") in c.win.calls, "auto_open still opens a closed room there"
 
 
+# --- when a window flashes ---
+
+def test_a_flash_reads_only_that_room_a_second_and_a_half_later():
+    with signal_room(AB, {1: "방", 2: "다른방"}) as c:
+        c.win.room_lines[1] = [OLD]
+        c.win.flash(1010, 1)
+        say(c, 1010, 1, "깜빡이며 온 글")
+        r, notes = watch(c, "a", "b", duration=20)
+        assert c.win.reads == [(1000.0, 1), (1000.0, 2), (1011.5, 1)]
+        assert texts(r) == [("a", "깜빡이며 온 글")] and summary(notes) == (counts(start=2, signal=1), "duration")
+
+
+def test_one_message_costs_two_reads_and_the_second_catches_what_the_first_could_not():
+    with signal_room(A, {1: "방"}) as c:
+        c.win.room_lines[1] = [OLD]
+        c.win.flash(1010, 1, times=11)                       # one arrival: 1010 to 1020.6, 1.06 s apart
+        say(c, 1012, 1, "첫 읽기보다 늦게 보인 글")
+        say(c, 1018, 1, "깜빡이는 중에 온 글")
+        r, notes = watch(c, duration=60)
+        assert c.win.reads == [(1000.0, 1), (1011.5, 1), (1026.5, 1)]
+        assert texts(r) == [("a", "첫 읽기보다 늦게 보인 글"), ("a", "깜빡이는 중에 온 글")]
+        assert summary(notes) == (counts(start=1, signal=2), "duration")
+
+
+def test_flashing_that_never_stops_is_read_once_every_fifteen_seconds():
+    with signal_room(A, {1: "방"}) as c:
+        c.win.flash(1010, 1, times=57)                       # a minute of it
+        watch(c, duration=75)
+        assert [t for t, _ in c.win.reads] == [1000.0, 1011.5, 1026.5, 1041.5, 1056.5, 1071.5]
+
+
+def test_two_reads_of_a_room_are_never_closer_than_five_seconds():
+    with signal_room(A, {1: "방"}) as c:
+        c.win.flash(1001, 1)                                 # one second after the first read
+        watch(c, duration=20)
+        assert [t for t, _ in c.win.reads] == [1000.0, 1005.0]
+    with signal_room(A, {1: "방"}) as c:
+        c.win.flash(1059.5, 1)                               # half a second before a backup read
+        r, notes = watch(c, interval=60, duration=80)
+        assert [t for t, _ in c.win.reads] == [1000.0, 1060.0, 1065.0], "the flash keeps its own read, 5 s on"
+        assert summary(notes) == (counts(start=1, signal=1, backup=1), "duration")
+
+
+def test_a_slow_read_does_not_turn_one_burst_into_several():           # Review Focus 1
+    with signal_room(A, {1: "방"}) as c:
+        c.win.read_takes = 4                                 # another command holds the UI lock, or the copy is slow
+        c.win.flash(1010, 1, times=57)
+        watch(c, duration=75)
+        assert [t for t, _ in c.win.attempts] == [1000.0, 1011.5, 1030.5, 1049.5, 1068.5], "15 s after each read ends"
+
+
+def test_a_flash_after_three_quiet_seconds_starts_a_new_burst():
+    with signal_room(A, {1: "방"}) as c:
+        c.win.flash(1010, 1, times=11)                       # ends at 1020.6
+        c.win.flash(1024, 1, times=3)                        # 3.4 s later
+        watch(c, duration=60)
+        assert [t for t, _ in c.win.reads] == [1000.0, 1011.5, 1025.5, 1040.5]
+
+
+def test_other_windows_and_a_flash_at_the_very_end_cause_no_read():
+    with signal_room(AB, {1: "방", 2: "다른방"}) as c:
+        c.win.flash(1010, 99, times=11)                      # the main window: no chat window has this handle
+        c.win.flash(1012, 2, times=11)                       # an open room that is not being watched
+        c.win.flash(1029, 1)                                 # its read would be due at 1030.5
+        watch(c, "a", duration=30)
+        assert c.win.reads == [(1000.0, 1)] and c.clock.t == 1030
+
+
+def test_two_rooms_that_flash_together_are_both_read():      # Review Focus 3
+    with signal_room(AB, {1: "방", 2: "다른방"}) as c:
+        c.win.flash(1010, 1)
+        c.win.flash(1010, 2)
+        watch(c, "a", "b", duration=20)
+        assert c.win.reads == [(1000.0, 1), (1000.0, 2), (1011.5, 1), (1011.5, 2)]
+
+
+def test_a_window_closed_before_its_read_is_not_opened_and_is_heard_again_under_a_new_handle():   # Review Focus 4
+    with signal_room(A, {1: "방"}) as c:
+        c.win.openable = {"방"}
+        c.win.room_lines[1] = [OLD]
+        c.win.flash(1010, 1)
+        c.win.at(1011, lambda: c.win.windows.pop(1))
+        c.win.at(1013, lambda: (c.win.windows.update({7: "방"}),
+                                c.win.room_lines.update({7: [OLD, "[상대] [09:01] 닫혀 있던 동안 온 글"]})))
+        c.win.flash(1030, 7)
+        say(c, 1030, 7, "다시 열린 뒤 온 글")
+        r, notes = watch(c, duration=45)
+        assert c.win.calls == [] and c.win.reads == [(1000.0, 1), (1016.5, 7), (1031.5, 7)]
+        assert texts(r) == [("a", "닫혀 있던 동안 온 글"), ("a", "다시 열린 뒤 온 글")]
+        assert [n["type"] for n in notes] == ["error", "recovered", "summary"]
+
+
+def test_a_room_that_cannot_be_read_gets_one_retry_and_then_only_its_backup_turns():           # Review Focus 2
+    for times in (11, 1):                                    # a whole arrival, and a single flash
+        with signal_room(A, {1: "방"}) as c:
+            c.win.room_lines[1] = [OLD]
+            c.win.at(1005, lambda: c.win.read_error.update({1: KakaoError("clipboard_has_non_text", "an image")}))
+            c.win.flash(1010, 1, times=times)
+            say(c, 1010, 1, "클립보드에 그림이 있을 때 온 글")
+            c.win.at(1100, lambda: c.win.read_error.clear())
+            r, notes = watch(c, interval=60, duration=200)
+            assert [t for t, _ in c.win.attempts] == [1000.0, 1011.5, 1026.5, 1146.5], "no retry storm while it flashes"
+            assert [n for n in notes if n["type"] != "summary"] == [
+                {"type": "error", "room": "a", "code": "clipboard_has_non_text"}, {"type": "recovered", "room": "a"}]
+            assert texts(r) == [("a", "클립보드에 그림이 있을 때 온 글")] and r["errors"] == {}
+
+
 run_all(globals(), "watch signal")
