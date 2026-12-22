@@ -65,6 +65,7 @@ python tests/stream_check.py
 python tests/ocr_check.py
 python tests/login_check.py
 python tests/followups_check.py
+python tests/watch_signal_check.py
 python tests/coverage_check.py
 python tests/reply_react_check.py
 python tests/windows_check.py
