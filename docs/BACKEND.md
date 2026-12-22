@@ -30,8 +30,11 @@ The backend knows nothing of allowlists, limits, approvals or logs. `tests/modul
 | `chat_windows()` | `{title: [hwnd, ...]}` for open chat windows; the main window is not listed | none |
 | `open_room(title)` | hwnd of the chat window whose title is exactly `title` | `kakao_not_running`, `chat_tab_unavailable`, `search_unavailable`, `focus_failed`, `room_not_found` |
 | `close_window(hwnd, wait=0.0)` | nothing; with `wait`, blocks up to that many seconds until the window is gone | none |
+| `attention()` | Windows only, optional and experimental: a context manager. Inside it, `wait(seconds)` waits up to that long and returns the hwnds, as `chat_windows()` gives them, of KakaoTalk windows whose taskbar button flashed, or `[]` | entering: `signal_unsupported`, `signal_hook_failed`; `wait`: `signal_pump_failed` |
 
 `open_room` searches the chat list and opens the match, which marks its messages read. A row with another title is closed again. It never walks the whole list.
+
+`attention` is what `Bridge.watch` waits on when `on_signal` is set; for a backend without it `Bridge` raises `signal_unsupported` before anything is read. Waiting sends nothing to KakaoTalk and does not use the clipboard. What it registers with Windows is in "Windows: arrival signals" below.
 
 `cli status` and `cli doctor` use `chat_windows`, `kakao_version` and `kakao_exe`; `status` reports any `KakaoError` from them as `windows_error` instead of failing.
 
@@ -149,5 +152,20 @@ Checked on KakaoTalk 26.10.0.5364, Windows 11 Pro, with a browser in front, in ë
 - A posted right-click on the list opens the same `EVA_Menu` as a real one, without taking the front, but KakaoTalk places it where the real cursor is. `PrintWindow` reads the list, the menu, the picker and the who-reacted list while other windows cover them. Posted left clicks on a menu item, the picker and the strip work like real ones; a posted Escape to the input box leaves reply mode, but with no reply bar it closes the chat window, so `Posted` never posts it then.
 - `background_chat(title, guard)` pins the one open chat window that is neither minimized nor in front (`room_not_open`, `room_ambiguous`, `background_unavailable`, `screen_locked`) and swaps the screen for `Posted`: grabs crop a `PrintWindow` capture of the topmost KakaoTalk window holding the area, clicks go to the deepest control under the point, and keys go to an open menu or popup of the chat, else the input box while the reply bar shows, never the chat window (Escape closes it). Every click and Enter first rechecks the pinned window, the lock and the configuration. If KakaoTalk took the front anyway, it is handed back; failing that sets `background_restore_failed`.
 - The pixel offsets are for 100% display scale and the default theme; elsewhere the checks fail and nothing is clicked.
+
+### Windows: arrival signals (#117)
+
+Measured on KakaoTalk 26.10.0.5364, Windows 11 Pro 10.0.26300, with two chat windows open behind another app. Window text was not read: only classes, sizes and handles were recorded.
+
+- Idle KakaoTalk sends nothing: no WinEvent and no shell hook message in 22 minutes.
+- A message to a room that is not open flashes the main window's taskbar button (14 arrivals). A message to a room that is open but not in front flashes that room's own window and not the main one (1 arrival). The alert window shows in both cases. The main window's flash comes with no WinEvent on that window, so the hook of `backends/winsignals.py` does not see it.
+- One arrival flashes 11 times, about 1.06 s apart. A further message during that time extends the run without a break.
+- `read_raw` on the flashing room about 2 s after its first flash had the new message, left the foreground window as it was, and left the room's unread badge in the chat list (seen for one arrival).
+- `attention()` (`backends/winflash.py`) registers one message-only window of this process with `RegisterShellHookWindow`. That registration is desktop-wide: Windows then posts `SHELLHOOK` notifications (a code and a window handle) about every app's top-level windows to it. They are posted messages and a message-only window gets them, so there is no window procedure: `wait` takes them off the queue with `PeekMessageW`. Only `HSHELL_FLASH` (`0x8006`) is used, and only for a window of a verified `KakaoTalk.exe` (the check `winsignals` has, asked again on every wait). Other codes are dropped unseen, and a flash of another app's window is dropped after one look at the process that owns it. No window text, class or size is read. This is not the per-process hook that `listen` uses, which stays as it is.
+- `read_raw` does not pump this thread's messages, so a notification that arrives during a read stays queued and comes out at the next `wait`.
+- Microsoft documents `RegisterShellHookWindow` as "not intended for general use" and says it "may be altered or unavailable in subsequent versions of Windows". When the window cannot be registered, entering `attention()` raises `signal_hook_failed`; when user32 lacks the functions, `signal_unsupported`. Nothing falls back to polling.
+- A flash is a hint that a window is worth reading, not evidence of a message: KakaoTalk also flashes when Windows keeps it from taking the front.
+- Signals can be absent: the chat list changed 6 times in 80 s with no alert and no flash (probably that conversation was being read on the phone). So `Bridge.watch` keeps a slow backup read.
+- Not measured: a message while the room's window is in front, a muted room, a minimized chat window, whether a WinEvent comes with a chat window's flash, Windows 10, Wine.
 
 Findings about KakaoTalk for Mac that the macOS backend builds on are in [MACOS_NOTES.md](MACOS_NOTES.md).

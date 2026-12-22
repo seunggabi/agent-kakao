@@ -73,6 +73,7 @@ python tests/macos_check.py
 python tests/maclists_check.py
 python tests/macinput_check.py
 python tests/winsignals_check.py
+python tests/winflash_check.py
 python tests/listen_check.py
 python tests/install_check.py
 python tests/release_check.py
