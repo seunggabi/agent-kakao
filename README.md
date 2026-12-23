@@ -76,6 +76,8 @@ sh install.sh
 
 단일 exe, uvx, 체크섬 확인, 업데이트는 [설치 문서](docs/INSTALLATION.md)에 있습니다.
 
+써 보고 마음에 들면 [GitHub 스타](https://github.com/seunggabi/agent-kakao)를 눌러 주세요. 다른 카카오톡 사용자가 이 프로젝트를 찾는 데 도움이 됩니다.
+
 ### 2. 초기 권한 설정
 
 이미 설정이 있으면 [권한과 기본값](#권한과-기본값)을 먼저 확인하세요. `init`이 그 설정을 고치고, `add`는 같은 별칭을 덮어씁니다.
