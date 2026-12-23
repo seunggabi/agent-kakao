@@ -77,6 +77,8 @@ sh install.sh
 
 [คู่มือการติดตั้ง](docs/INSTALLATION.en.md) อธิบายเรื่อง exe แบบ standalone, uvx, checksum และการอัปเดต
 
+หาก agent-kakao มีประโยชน์กับคุณ [กดดาวบน GitHub](https://github.com/seunggabi/agent-kakao) ได้เลย เพื่อช่วยให้ผู้ใช้ KakaoTalk คนอื่นพบโปรเจกต์นี้
+
 ### 2. เลือกสิทธิ์
 
 ถ้ามีการตั้งค่าอยู่แล้ว โปรดดู[สิทธิ์และค่าเริ่มต้น](#permissions-and-defaults)ก่อน `init` จะแก้ไขค่าเดิม และ `add` จะเขียนทับ alias ที่ชื่อเดียวกัน

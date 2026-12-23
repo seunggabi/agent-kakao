@@ -77,6 +77,8 @@ sh install.sh
 
 独立 exe、uvx、校验和与更新方法见[安装指南](docs/INSTALLATION.en.md)。
 
+如果觉得好用，请[在 GitHub 上点个 Star](https://github.com/seunggabi/agent-kakao)，这能帮助更多 KakaoTalk 用户找到这个项目。
+
 ### 2. 选择权限
 
 如果已有配置，请先查看[权限与默认值](#permissions-and-defaults)。`init` 会修改它，`add` 会覆盖同名别名。

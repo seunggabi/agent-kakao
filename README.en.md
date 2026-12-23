@@ -76,6 +76,8 @@ sh install.sh
 
 The [installation guide](docs/INSTALLATION.en.md) covers the standalone exe, uvx, checksums and updates.
 
+If agent-kakao is useful to you, please [star it on GitHub](https://github.com/seunggabi/agent-kakao). It helps other KakaoTalk users find the project.
+
 ### 2. Choose permissions
 
 If you already have a configuration, check [Permissions and defaults](#permissions-and-defaults) first. `init` changes it and `add` overwrites an alias of the same name.

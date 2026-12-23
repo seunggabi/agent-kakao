@@ -78,6 +78,8 @@ sh install.sh
 
 単体の exe、uvx、チェックサム、アップデートについては[インストールガイド](docs/INSTALLATION.en.md)を参照してください。
 
+役に立ったら [GitHub でスター](https://github.com/seunggabi/agent-kakao)を付けてください。ほかの KakaoTalk ユーザーがこのプロジェクトを見つけやすくなります。
+
 ### 2. 権限を選ぶ
 
 すでに設定がある場合は、先に[権限と既定値](#permissions-and-defaults)を確認してください。`init` はその設定を変更し、`add` は同じ名前のエイリアスを上書きします。
