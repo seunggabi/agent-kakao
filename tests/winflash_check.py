@@ -2,8 +2,13 @@
 
 Only made-up window handles and process ids are used; no desktop is touched.
 """
+import _thread
 import ctypes
 from pathlib import Path
+import queue
+import signal
+import threading
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -14,28 +19,22 @@ from agent_kakao.errors import KakaoError
 KAKAO, OTHER = 42, 99                              # process ids
 CHAT, MAIN, FOREIGN, GONE = 100, 101, 200, 300     # window handles
 FLASH = flash.HSHELL_FLASH
-
-
-class Clock:
-    now = 0.0
-
-    def __call__(self):
-        return self.now
+LONG, SOON = 30, 10                                # seconds: a wait nobody should sit out, and "well before its end"
 
 
 class Shell:
-    """Stands in for winflash._Shell: scripted shell hook messages, and a record of what was asked about windows."""
+    """Stands in for winflash._Shell: a message queue with no window behind it, and a record of what was asked about
+    windows. As on Windows, what is posted stays in the queue until some thread is in listen()."""
 
-    def __init__(self, clock):
-        self.clock, self.receive, self.scheduled = clock, None, []
+    def __init__(self):
+        self.messages, self.receive = queue.Queue(), None
         self.owners, self.kakao = {CHAT: KAKAO, MAIN: KAKAO, FOREIGN: OTHER}, {KAKAO: 123}
         self.opened = self.closed = 0
-        self.asked, self.pumps = [], []
-        self.open_error = self.pump_error = None
-        self.quit = False
+        self.asked, self.open_error = [], None
 
     def open(self, receive):
         if self.open_error:
+            time.sleep(0.1)                         # by then a caller that does not wait for it would be reading rooms
             raise self.open_error
         self.opened, self.receive = self.opened + 1, receive
 
@@ -50,109 +49,175 @@ class Shell:
         self.asked.append(("identity", pid))
         return self.kakao.get(pid)
 
-    def at(self, when, code, hwnd):
-        self.scheduled.append((when, len(self.scheduled), code, hwnd))
-        self.scheduled.sort()
+    def post(self, *messages):
+        """(code, hwnd) is a shell notification, None a quit request, an exception a wait that fails with it."""
+        for message in messages:
+            self.messages.put(message)
 
-    def pump(self, seconds):
-        self.pumps.append(seconds)
-        if self.pump_error:
-            raise self.pump_error
-        self.clock.now += seconds
-        while self.scheduled and self.scheduled[0][0] <= self.clock.now + 1e-9:
-            _, _, code, hwnd = self.scheduled.pop(0)
-            self.receive(code, hwnd)
-        return not self.quit
+    def quit(self):
+        if self.opened:                             # a thread has no queue before it has made a window
+            self.post(None)
+
+    def listen(self):
+        while (message := self.messages.get()) is not None:
+            if isinstance(message, threading.Event):
+                message.set()
+            elif isinstance(message, Exception):
+                raise message
+            else:
+                self.receive(*message)
+
+    def handled(self):
+        """True once everything posted so far has been taken from the queue; False when nobody takes it."""
+        reached = threading.Event()
+        self.post(reached)
+        return reached.wait(SOON)
+
+
+def later(seconds, do, *args):
+    timer = threading.Timer(seconds, do, args)
+    timer.daemon = True
+    timer.start()
 
 
 class Signals(unittest.TestCase):
     def setUp(self):
-        self.clock = Clock()
-        self.shell = Shell(self.clock)
-        for patcher in (patch.object(flash, "_Shell", return_value=self.shell),
-                        patch.object(flash.time, "monotonic", self.clock)):
+        self.shell, self.before = Shell(), set(threading.enumerate())
+        for patcher in (patch.object(flash, "_Shell", return_value=self.shell), patch.object(flash, "_LET_GO", LONG)):
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
 
-    def test_a_flash_of_a_kakaotalk_window_comes_up_at_once(self):
-        self.shell.at(0.05, FLASH, CHAT)
+    def left(self):
+        """The threads that a Flashes started and that are still there."""
+        return [t for t in threading.enumerate() if t not in self.before and not isinstance(t, threading.Timer)]
+
+    def flashed(self, signals, *hwnds):
+        """What the next wait() gives when these windows flashed while the caller did something else."""
+        self.shell.post(*((FLASH, hwnd) for hwnd in hwnds))
+        self.assertTrue(self.shell.handled(), "nobody took the window's messages")
+        return signals.wait(0)
+
+    def test_the_windows_messages_are_taken_while_the_caller_is_busy(self):
+        with flash.Flashes() as signals:                                # no wait() yet: a read, or a --hook command
+            self.assertEqual(self.flashed(signals, CHAT, MAIN, CHAT), [CHAT, MAIN])  # none lost, each window once
+            self.assertEqual(signals.wait(0), [], "handed over a second time")
+
+    def test_a_flash_of_a_kakaotalk_window_ends_the_wait_at_once(self):
         with flash.Flashes() as signals:
-            self.assertEqual(signals.wait(10), [CHAT])
-        self.assertLessEqual(self.clock.now, 0.050001)
-        self.assertEqual((self.shell.opened, self.shell.closed), (1, 1))
+            later(0.1, self.shell.post, (FLASH, CHAT))
+            began = time.monotonic()
+            self.assertEqual(signals.wait(LONG), [CHAT])
+            self.assertLess(time.monotonic() - began, SOON)
+        self.assertEqual((self.shell.opened, self.shell.closed, self.left()), (1, 1, []))
 
     def test_other_codes_are_dropped_without_a_look_at_the_window(self):
-        for code in (1, 2, 4, 6, 0x8004, 16):  # created, destroyed, activated, redraw, rude activation, monitor changed
-            self.shell.at(0.05, code, CHAT)
         with flash.Flashes() as signals:
-            self.assertEqual(signals.wait(0.3), [])
+            for code in (1, 2, 4, 6, 0x8004, 16):   # created, destroyed, activated, redraw, rude activation, monitor
+                self.shell.post((code, CHAT))
+            self.assertEqual(self.flashed(signals), [])
         self.assertEqual(self.shell.asked, [])
 
     def test_another_apps_window_is_dropped_after_the_process_check_alone(self):
-        self.shell.at(0.05, FLASH, FOREIGN)
-        self.shell.at(0.05, FLASH, GONE)
         with flash.Flashes() as signals:
-            self.assertEqual(signals.wait(0.3), [])
+            self.assertEqual(self.flashed(signals, FOREIGN, GONE), [])
         self.assertEqual(self.shell.asked, [("owner", FOREIGN), ("identity", OTHER), ("owner", GONE)])
 
-    def test_a_burst_is_one_handle_and_two_windows_keep_their_order(self):
-        for i in range(11):
-            self.shell.at(0.010 + i * 0.001, FLASH, CHAT)
-        self.shell.at(0.030, FLASH, MAIN)
+    def test_a_burst_is_one_handle_and_its_process_is_checked_once(self):
         with flash.Flashes() as signals:
-            self.assertEqual(signals.wait(1), [CHAT, MAIN])
-        self.assertEqual(self.shell.asked.count(("identity", KAKAO)), 1)
+            self.assertEqual(self.flashed(signals, *[CHAT] * 11, MAIN), [CHAT, MAIN])
+        self.assertEqual(self.shell.asked, [("owner", CHAT), ("identity", KAKAO), ("owner", MAIN)])
 
     def test_what_piles_up_between_two_waits_is_bounded(self):
-        for hwnd in range(1000, 1000 + flash._MAX_PENDING + 50):
-            self.shell.owners[hwnd] = KAKAO
-            self.shell.at(0.01, FLASH, hwnd)
+        many = range(1000, 1000 + flash._MAX_PENDING + 50)
+        self.shell.owners.update(dict.fromkeys(many, KAKAO))
         with flash.Flashes() as signals:
-            self.assertEqual(len(signals.wait(1)), flash._MAX_PENDING)
+            self.assertEqual(len(self.flashed(signals, *many)), flash._MAX_PENDING)
 
-    def test_a_wait_ends_on_time_and_zero_seconds_still_looks_once(self):
+    def test_an_empty_wait_takes_all_of_its_time(self):                 # Bridge.watch counts on it
         with flash.Flashes() as signals:
-            self.assertEqual(signals.wait(0.127), [])
-            self.assertGreaterEqual(self.clock.now, 0.127)    # Bridge.watch counts an empty wait as all of its time
-            self.assertLessEqual(self.clock.now, 0.127001)
-            before = len(self.shell.pumps)
-            self.shell.at(self.clock.now, FLASH, CHAT)
-            self.assertEqual(signals.wait(0), [CHAT])
-            self.assertEqual(self.shell.pumps[before:], [0])
+            for seconds in (0, 0.127):
+                began = time.monotonic()
+                self.assertEqual(signals.wait(seconds), [])
+                self.assertGreaterEqual(time.monotonic() - began, seconds)
 
-    def test_kakaotalk_that_started_again_is_still_heard(self):        # Review Focus 4
+    def test_a_process_is_asked_about_again_on_every_wait(self):        # Review Focus 4: KakaoTalk starts again
         with flash.Flashes() as signals:
-            self.shell.kakao = {}                                       # KakaoTalk exited
-            self.shell.at(0.05, FLASH, CHAT)
-            self.assertEqual(signals.wait(0.1), [])
-            self.shell.owners[500], self.shell.kakao = 77, {77: 456}    # a new process with a new window
-            self.shell.at(self.clock.now + 0.05, FLASH, 500)
-            self.assertEqual(signals.wait(0.1), [500])
+            self.assertEqual(self.flashed(signals, FOREIGN, CHAT), [CHAT])
+            self.shell.kakao = {OTHER: 456}                             # and pids are used again, the other way round
+            self.assertEqual(self.flashed(signals, FOREIGN, CHAT), [FOREIGN])
 
-    def test_a_quit_request_is_a_stop_and_a_failed_wait_an_error_and_both_let_go(self):
-        self.shell.quit = True
-        with self.assertRaises(KeyboardInterrupt), flash.Flashes() as signals:
-            signals.wait(1)
-        self.shell.quit, self.shell.pump_error = False, KakaoError("signal_pump_failed", "synthetic")
-        with self.assertRaises(KakaoError) as caught, flash.Flashes() as signals:
-            signals.wait(1)
-        self.assertEqual(caught.exception.code, "signal_pump_failed")
-        self.assertEqual((self.shell.opened, self.shell.closed), (2, 2))
+    def test_a_quit_request_is_a_stop_and_a_failure_an_error_whenever_it_comes(self):
+        failure = KakaoError("signal_pump_failed", "synthetic")
+        for message, raised in ((None, KeyboardInterrupt), (failure, KakaoError)):
+            for delay in (0, 0.15):                                     # before the wait, and in the middle of it
+                with self.subTest(raised=raised, delay=delay):
+                    with self.assertRaises(raised), flash.Flashes() as signals:
+                        later(delay, self.shell.post, message)
+                        time.sleep(0.05)
+                        began = time.monotonic()
+                        try:
+                            signals.wait(LONG)
+                        finally:
+                            self.assertLess(time.monotonic() - began, SOON)
+                    self.assertEqual(self.left(), [])
+                    self.assertTrue(self.shell.messages.empty(), "WM_QUIT for a thread that is gone")
+        self.assertEqual((self.shell.opened, self.shell.closed), (4, 4))
 
-    def test_a_refused_registration_is_an_error_before_any_wait(self):
+    def test_a_refused_registration_is_an_error_on_entering_and_leaves_no_thread(self):
         self.shell.open_error = KakaoError("signal_hook_failed", "synthetic")
-        with self.assertRaises(KakaoError) as caught:
+        with self.assertRaises(KakaoError) as caught, flash.Flashes():
+            self.fail("entered")
+        self.assertEqual((caught.exception.code, self.left()), ("signal_hook_failed", []))
+
+    def test_ctrl_c_is_heard_in_the_middle_of_a_long_wait(self):
+        with self.assertRaises(KeyboardInterrupt), flash.Flashes() as signals:
+            later(0.1, _thread.interrupt_main)
+            began = time.monotonic()
+            try:
+                signals.wait(LONG)
+            finally:
+                self.assertLess(time.monotonic() - began, SOON)
+        self.assertEqual(self.shell.closed, 1)
+
+    def test_ctrl_c_while_it_starts_lets_go_too(self):
+        opened = self.shell.open
+
+        def slow(receive):
+            _thread.interrupt_main()
+            time.sleep(0.2)
+            opened(receive)
+        self.shell.open = slow
+        with self.assertRaises(KeyboardInterrupt), flash.Flashes():
+            self.fail("entered")
+        self.assertEqual((self.shell.opened, self.shell.closed, self.left()), (1, 1, []))
+
+    def test_a_thread_that_cannot_start_is_told_as_it_is(self):         # no threads left, or Ctrl+C at that very moment
+        for reason in (RuntimeError("can't start new thread"), KeyboardInterrupt()):
+            with self.subTest(reason=reason), patch.object(flash, "_LET_GO", 0.05), \
+                    patch.object(threading.Thread, "start", side_effect=reason):
+                with self.assertRaises(type(reason)) as caught, flash.Flashes():
+                    self.fail("entered")
+                self.assertIs(caught.exception, reason)
+
+    def test_a_thread_that_does_not_stop_does_not_keep_the_program(self):
+        with patch.object(flash, "_LET_GO", 0.05), patch.object(self.shell, "quit", lambda: None):
+            began = time.monotonic()
             with flash.Flashes():
-                self.fail("entered")
-        self.assertEqual(caught.exception.code, "signal_hook_failed")
-        self.assertEqual(self.shell.pumps, [])
+                pass
+            self.assertLess(time.monotonic() - began, SOON)
+        stuck = self.left()
+        self.shell.quit()
+        for thread in stuck:
+            thread.join(SOON)
+        self.assertEqual([thread.daemon for thread in stuck], [True], "only a daemon thread lets the process end")
 
 
 def bare(**results):
     """A _Shell with no DLL behind it: user32 is a namespace that records each call and answers from `results`."""
     native, calls = object.__new__(flash._Shell), []
     answers = {"CreateWindowExW": 555, "RegisterWindowMessageW": 0xC0DE, "RegisterShellHookWindow": 1,
-               "DeregisterShellHookWindow": 1, "DestroyWindow": 1, **results}
+               "DeregisterShellHookWindow": 1, "DestroyWindow": 1, "PostThreadMessageW": 1, **results}
 
     def recorded(name):
         return lambda *args: calls.append((name, *args)) or answers[name]
@@ -160,17 +225,17 @@ def bare(**results):
     return native, calls
 
 
-def queued(native, *messages):
-    """Let pump() see these (hwnd, message, wParam, lParam) once; returns what it dispatched instead of handing over."""
+def queued(native, *messages, end=0):
+    """Let listen() get these (hwnd, message, wParam, lParam) and then `end`: 0 is WM_QUIT, -1 a failure.
+    Returns what it dispatched instead of handing over."""
     pending, dispatched = list(messages), []
 
-    def peek(pointer, *_):
+    def get(pointer, *_):
         if not pending:
-            return 0
+            return end
         pointer._obj.hWnd, pointer._obj.message, pointer._obj.wParam, pointer._obj.lParam = pending.pop(0)
         return 1
-    native.u.MsgWaitForMultipleObjectsEx = lambda *_: 0
-    native.u.PeekMessageW, native.u.TranslateMessage = peek, lambda *_: 0
+    native.u.GetMessageW, native.u.TranslateMessage = get, lambda *_: 0
     native.u.DispatchMessageW = lambda pointer: dispatched.append((pointer._obj.hWnd, pointer._obj.message))
     return dispatched
 
@@ -197,25 +262,39 @@ class Native(unittest.TestCase):
                 self.assertEqual(caught.exception.code, "signal_hook_failed")
                 self.assertEqual([c[0] for c in calls if c[0].startswith(("Deregister", "Destroy"))], undone)
 
-    def test_pump_hands_over_this_windows_shell_messages_and_dispatches_everything_else(self):
+    def test_listen_hands_over_this_windows_shell_messages_and_dispatches_everything_else(self):
         native, _ = bare()
         got = []
         native.open(lambda code, hwnd: got.append((code, hwnd)))
         dispatched = queued(native, (555, 0xC0DE, FLASH, CHAT), (555, 0xC0DE, 6, CHAT), (777, 0xC0DE, FLASH, CHAT),
                             (555, 0x0113, 1, 2))
-        self.assertTrue(native.pump(0.05))
+        native.listen()                                                 # comes back at WM_QUIT
         self.assertEqual(got, [(FLASH, CHAT), (6, CHAT)])
         self.assertEqual(dispatched, [(777, 0xC0DE), (555, 0x0113)])
 
-    def test_pump_reports_a_quit_request_and_a_failed_wait(self):
+    def test_a_handle_with_the_top_bit_set_comes_out_as_enumwindows_gives_it(self):
+        native, _ = bare()
+        got = []
+        native.open(lambda code, hwnd: got.append(hwnd))
+        queued(native, (555, 0xC0DE, FLASH, -8))                        # sign-extended, as LPARAM carries it
+        native.listen()
+        self.assertEqual(got, [ctypes.c_void_p(-8).value])
+
+    def test_a_failed_wait_for_messages_is_an_error(self):
         native, _ = bare()
         native.open(lambda *_: None)
-        queued(native, (0, 0x0012, 0, 0))                               # WM_QUIT
-        self.assertFalse(native.pump(0.05))
-        native.u.MsgWaitForMultipleObjectsEx = lambda *_: 0xFFFFFFFF    # WAIT_FAILED
+        queued(native, end=-1)
         with self.assertRaises(KakaoError) as caught:
-            native.pump(0.05)
+            native.listen()
         self.assertEqual(caught.exception.code, "signal_pump_failed")
+
+    def test_quit_goes_to_the_thread_that_opened_the_window(self):
+        native, calls = bare()
+        opener = threading.Thread(target=native.open, args=(lambda *_: None,))
+        opener.start()
+        opener.join()
+        native.quit()                                                   # from this thread
+        self.assertEqual(calls[-1], ("PostThreadMessageW", opener.native_id, 0x0012, 0, 0))  # WM_QUIT
 
     def test_owner_is_the_windows_process_or_zero(self):
         native, _ = bare()
