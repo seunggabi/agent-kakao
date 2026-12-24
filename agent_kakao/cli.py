@@ -654,11 +654,21 @@ def run_watch(bridge, a):
     import os
     import signal
     from . import stream
-    ndjson, on_signal = bool(a.get("ndjson")), bool(a.get("on_signal"))
+    ndjson, on_signal, summary = bool(a.get("ndjson")), bool(a.get("on_signal")), {}
+
+    def tell(entry):
+        print(json.dumps(entry, ensure_ascii=False), file=sys.stderr, flush=True)
 
     def diagnose(entry):
-        if ndjson or on_signal:  # ndjson: stdout stays events only; on_signal: a closed room and the summary are told
-            print(json.dumps(entry, ensure_ascii=False), file=sys.stderr, flush=True)
+        if entry["type"] == "summary":  # told at the end: only this function knows a closed stdout from an error
+            summary.update(entry)
+        elif ndjson or on_signal:  # ndjson: stdout stays events only; on_signal: a closed room is told as well
+            tell(entry)
+
+    def stopped(why):  # the same word in the result on stdout and in the summary on stderr
+        if summary:
+            summary["stopped"] = why
+        return {"untrusted": True, "stopped": why}
 
     webhook, secret = None, a.get("webhook_secret")
     if secret is not None and not secret.strip():
@@ -682,7 +692,7 @@ def run_watch(bridge, a):
     try:
         result = COMMANDS["watch"][3](bridge, a)
     except KeyboardInterrupt:
-        result = {"untrusted": True, "stopped": "signal"}
+        result = stopped("signal")
     except OSError as e:
         if not stdout_closed(e):
             raise
@@ -690,8 +700,13 @@ def run_watch(bridge, a):
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         os.close(devnull)
-        result = {"untrusted": True, "stopped": "stdout_closed"}
+        result = stopped("stdout_closed")
     finally:
+        if summary:
+            try:
+                tell(summary)
+            except OSError:  # nobody reads stderr any more; the events still queued for the webhook go out all the same
+                pass
         if webhook:
             a["_webhook"] = webhook.close()
     if webhook:

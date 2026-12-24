@@ -1,12 +1,15 @@
 """Run: python tests/watch_signal_check.py. watch --on-signal on a scripted fake: when each room is read and why,
 that no room is ever opened, and what the CLI prints. No KakaoTalk and no real clock."""
+import errno
 import io
 import json
+import os
 import sys
+import time
 
 from fakes import capture, code, json_values, room, run_all, signal_room
 
-from agent_kakao import cli
+from agent_kakao import cli, stream
 from agent_kakao.errors import KakaoError
 
 A = {"a": {"title": "방"}}
@@ -152,6 +155,15 @@ def test_the_polling_watch_is_untouched():
         c.win.openable = {"다른방"}
         c.b.watch(["a", "b"], interval=5, duration=5)
         assert c.win.attached == 0 and ("open_room", "다른방") in c.win.calls, "auto_open still opens a closed room there"
+
+
+def test_after_an_on_signal_watch_the_same_bridge_opens_rooms_again():
+    with signal_room(AB, {1: "방"}) as c:
+        c.win.openable = {"다른방"}
+        watch(c, "a", "b", duration=6)
+        assert c.win.calls == []
+        c.b.watch(["a", "b"], interval=5, duration=5)
+        assert ("open_room", "다른방") in c.win.calls, "never opening a room is for the on-signal watch only"
 
 
 # --- when a window flashes ---
@@ -339,11 +351,90 @@ def test_ctrl_c_ends_with_the_summary_and_exit_code_zero():
         assert notes == [{"type": "summary", "reads": counts(start=1), "stopped": "signal"}]
 
 
+def test_a_failed_signal_ends_the_watch_with_its_error_after_the_summary():
+    with signal_room(A, {1: "방"}) as c:
+        def fail():
+            raise KakaoError("signal_pump_failed", "synthetic")
+        c.win.at(1030, fail)
+        exit_code, envelope, notes = run_cli(c, "watch", "--rooms", "a", "--on-signal")
+        assert exit_code == 1 and envelope["error"]["code"] == "signal_pump_failed"
+        assert notes == [{"type": "summary", "reads": counts(start=1), "stopped": "error"}]
+
+
+def test_the_summary_agrees_with_the_result_when_the_reader_of_stdout_is_gone():      # ... --on-signal | head -1
+    class Gone(io.StringIO):
+        def write(self, text):
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def fileno(self):
+            return write_end
+    read_end, write_end = os.pipe()
+    old = sys.stdout, sys.stderr
+    try:
+        with signal_room(A, {1: "방"}) as c:
+            c.win.room_lines[1] = [OLD]
+            c.win.flash(1010, 1)
+            say(c, 1010, 1, "받을 곳이 없는 글")
+            sys.stdout, sys.stderr = Gone(), io.StringIO()
+            result = cli.run_watch(c.b, {"rooms": "a", "on_signal": True})
+            notes = [json.loads(line) for line in sys.stderr.getvalue().splitlines()]
+    finally:
+        sys.stdout, sys.stderr = old
+        os.close(read_end)
+        os.close(write_end)
+    assert result["stopped"] == "stdout_closed"
+    assert notes == [{"type": "summary", "reads": counts(start=1), "stopped": "stdout_closed"}], notes
+
+
+def test_a_stderr_nobody_reads_loses_no_webhook_event():     # ... --on-signal --webhook URL 2>&1 | tee log, then Ctrl+C
+    class Gone(io.StringIO):
+        def write(self, text):
+            raise OSError(errno.EINVAL, "Invalid argument")  # what Windows says of a pipe whose reader is gone
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    def slowly(self, body, *args, **kw):                      # still on its way when the watch ends: close() waits for it
+        time.sleep(0.2)
+        return sent.append(json.loads(body)["text"]) or True
+    sent, results, deliver, old = [], [], stream.Webhook._deliver, sys.stderr
+    with signal_room(A, {1: "방"}) as c:
+        c.win.room_lines[1] = [OLD]
+        c.win.flash(1010, 1)
+        say(c, 1010, 1, "웹훅으로 갈 글")
+        c.win.at(1030, interrupt)
+        stream.Webhook._deliver, sys.stderr = slowly, Gone()
+        try:
+            capture(lambda: results.append(cli.run_watch(c.b, {"rooms": "a", "on_signal": True,
+                                                               "webhook": "http://127.0.0.1/unused"})))
+        finally:
+            sys.stderr, stream.Webhook._deliver = old, deliver
+    assert sent == ["웹훅으로 갈 글"] and results[0]["stopped"] == "signal" and results[0]["webhook"]["pending"] == 0
+
+
+def test_the_summary_agrees_with_the_result_when_ctrl_c_comes_at_the_very_end():
+    with signal_room(A, {1: "방"}) as c:
+        watched = c.b.watch
+
+        def interrupted(*args, **kw):
+            watched(*args, **kw)
+            raise KeyboardInterrupt
+        c.b.watch = interrupted
+        _, envelope, notes = run_cli(c, "watch", "--rooms", "a", "--on-signal", "--duration", "6")
+        assert (envelope["data"]["stopped"], notes[-1]["stopped"]) == ("signal", "signal"), (envelope, notes)
+
+
 def test_without_the_flag_nothing_new_is_printed():
     with signal_room(AB, {1: "방"}) as c:
         exit_code, envelope, notes = run_cli(c, "watch", "--rooms", "a,b", "--duration", "6")
         assert exit_code == 0 and notes == [] and c.win.attached == 0
         assert set(envelope["data"]) == {"untrusted", "rooms", "events", "errors"}
+
+        def interrupted(*args, **kw):
+            raise KeyboardInterrupt
+        c.b.watch = interrupted
+        _, envelope, notes = run_cli(c, "watch", "--rooms", "a,b")
+        assert envelope["data"] == {"untrusted": True, "stopped": "signal"} and notes == [], (envelope, notes)
 
 
 def test_an_alias_the_console_cannot_encode_does_not_end_the_watch():       # Review Focus 5
