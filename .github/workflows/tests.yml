@@ -43,6 +43,11 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
         python: ["3.11", "3.14"]
+        # Hosted macOS runners are often too busy to pick up a second job, and the
+        # waiting job is cancelled before it starts. Windows still covers 3.14.
+        exclude:
+          - os: macos-latest
+            python: "3.14"
     env:
       PYTHONUTF8: "1"
     steps:
