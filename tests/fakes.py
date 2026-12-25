@@ -153,6 +153,75 @@ class FakeWin:
         return {"left": [], "preview": preview}
 
 
+class SignalWin(FakeWin):
+    """Chat windows by handle, each with its own lines, and a scripted stand-in for Win32.attention(): inside it,
+    wait() moves the fake clock to the next scripted moment within its timeout and returns the handles that flash
+    then. Only wait() and a read that takes time (read_takes) move the clock during an on-signal watch."""
+
+    def __init__(self, windows):
+        super().__init__(title=None)
+        self.windows = dict(windows)                              # hwnd -> title: the open chat windows
+        self.room_lines = {hwnd: [] for hwnd in windows}          # hwnd -> what a copy of that window gives back
+        self.reads, self.attempts, self.waits = [], [], []        # (clock time, hwnd) of reads that worked / were tried
+        self.read_error = {}                                      # hwnd -> the exception read_raw raises
+        self.read_takes = 0                                       # seconds one read takes (the UI lock, the copy)
+        self.attached = self.detached = 0
+        self.attach_error = None
+        self.script, self.clock = [], None                        # signal_room() gives it the Bridge's clock
+        self.idle = (None, 0)                                     # (clock, how many waits in a row ended there empty)
+
+    def at(self, when, action=None, flashing=()):
+        """When the clock reaches `when`: run action(), and let wait() return the handles in `flashing`."""
+        self.script.append((when, len(self.script), action, list(flashing)))
+        self.script.sort(key=lambda item: item[:2])
+
+    def flash(self, when, hwnd, times=1, every=1.06):
+        for i in range(times):
+            self.at(when + i * every, flashing=[hwnd])
+
+    def chat_windows(self):
+        found = {}
+        for hwnd, title in self.windows.items():
+            found.setdefault(title, []).append(hwnd)
+        return found
+
+    def read_raw(self, hwnd):
+        self.attempts.append((self.clock.t, hwnd))
+        self.clock.t += self.read_takes
+        if hwnd in self.read_error:
+            raise self.read_error[hwnd]
+        self.reads.append((self.clock.t, hwnd))
+        return "\n".join(self.room_lines[hwnd])
+
+    @contextlib.contextmanager
+    def attention(self):
+        if self.attach_error:
+            raise self.attach_error
+        self.attached += 1
+        try:
+            yield self
+        finally:
+            self.detached += 1
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        end, flashing = self.clock.t + seconds, []
+        # Everything that is already overdue (it came while a read took time) comes out at once, as from the real queue.
+        while self.script and self.script[0][0] <= end and (not flashing or self.script[0][0] <= self.clock.t):
+            when = self.script[0][0]
+            self.clock.t = max(self.clock.t, when)
+            while self.script and self.script[0][0] == when:
+                _, _, action, handles = self.script.pop(0)
+                if action:
+                    action()
+                flashing += [hwnd for hwnd in handles if hwnd not in flashing]
+        if not flashing:
+            self.clock.t = max(self.clock.t, end)
+        self.idle = (self.clock.t, self.idle[1] + 1 if not flashing and self.idle[0] == self.clock.t else 0)
+        assert self.idle[1] < 50, "the watch loop is spinning: wait() came back 50 times in a row with no time passing"
+        return flashing
+
+
 class Clock:
     """Time stands still unless a check or a sleep moves it."""
 
@@ -214,6 +283,14 @@ def code(fn):
 def room(rooms, **kw):
     with tempfile.TemporaryDirectory() as tmp:
         yield make(tmp, rooms, **kw)
+
+
+@contextlib.contextmanager
+def signal_room(rooms, windows, **kw):
+    """room() on a SignalWin that shares the Bridge's fake clock."""
+    with room(rooms, win=SignalWin(windows), **kw) as c:
+        c.win.clock = c.clock
+        yield c
 
 
 def capture(fn, stdin=""):

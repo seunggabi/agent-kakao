@@ -80,6 +80,7 @@ SKIPS = {
     "login --stdin": "would replace the account saved in the user's OS credential store",
     **{f"{cmd} --background-only": "needs a second macOS Space, or on Windows another app in front, and an observer for focus changes (docs/LIVE_TESTS.md)"
        for cmd in ("send", "reply", "react")},
+    "watch --on-signal": "needs a message from someone else into an open chat window behind another app, on Windows (docs/LIVE_TESTS.md)",
     "leave": "destructive: leaves a room for good",
     "leave --channel": "destructive", "leave --yes": "destructive", "leave --full-backup": "destructive",
     "leave-channels": "destructive: leaves channel rooms for good",

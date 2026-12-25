@@ -26,7 +26,7 @@ assert "ctypes" not in imports("logs"), "logs must stay pure"
 for backend in ("backends/__init__", "backends/windows", "backends/macos", "backends/ax", "backends/macos_probe",
                 "backends/macboard", "backends/macinput", "backends/maclists",
                 "backends/ocr", "backends/vision", "backends/winocr", "backends/winlogin", "backends/maclogin",
-                "backends/xsignals", "backends/winsignals"):
+                "backends/xsignals", "backends/winsignals", "backends/winflash"):
     assert not imports(backend) & {"..bridge", "..cli", "..core", "..win32"}, f"{backend} knows nothing of policy or the CLI"
 assert ".cli" not in imports("bridge"), "bridge does not depend on the CLI"
 assert not imports("bridge") & {".win32", ".backends.windows", ".backends.macos"}, "bridge picks its backend through backends"

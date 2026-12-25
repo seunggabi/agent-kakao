@@ -70,6 +70,10 @@ For an issue, paste the output of `agent-kakao doctor`. It leaves out room title
 | `screen_locked` | the screen is locked or there is no GUI session (macOS: SSH login, login window; Windows: secure desktop); nothing was done | unlock (or use the desktop session), run again |
 | `background_unavailable` | `--background-only` cannot work from behind: the room has `approve` on, the chat window is in front or minimized, KakaoTalk is in front on macOS, and so on | fix the reason in the message, or run without `--background-only` |
 | `background_unsupported` | this platform has no `--background-only` | run without `--background-only` |
+| `signal_unsupported` | `watch --on-signal`: this platform (or this Windows) has no window flash signal; nothing was read | run without `--on-signal` |
+| `signal_hook_failed` | `watch --on-signal`, `listen`: could not register with Windows to receive the signal. `watch` ends without reading anything | run again in a desktop session. For `watch`, run without `--on-signal` if it keeps happening |
+| `signal_pump_failed` | `watch --on-signal`, `listen`: waiting for the signal failed, so it stopped | run again. For `watch`, run without `--on-signal` if it keeps happening |
+| `room_not_open` | the room's window is not open and `auto_open` is off. `watch --on-signal` and `--background-only` never open a room, even with `auto_open` on | keep that room open in its own window |
 | `webhook_refused` | `watch --webhook`: plain http to a remote host, or not a URL. `listen --webhook` also refuses credentials in the URL | use an HTTPS URL, or http to this PC (localhost) |
 | `no_accessibility` | the app that runs the command lacks Accessibility | turn it on in System Settings → Privacy & Security → Accessibility, then restart the app |
 | `no_screen_recording` | macOS `screenshot` / `photo`: no Screen Recording permission | turn it on in System Settings → Privacy & Security → Screen Recording |

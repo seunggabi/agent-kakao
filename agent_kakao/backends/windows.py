@@ -221,6 +221,13 @@ class Win32:
         self.u.EnumWindows(self.enum_proc(collect), 0)
         return windows
 
+    def attention(self):
+        """Experimental: `with win.attention() as signals:` and then signals.wait(seconds) waits up to that long and
+        returns the handles (as chat_windows() gives them) of KakaoTalk windows whose taskbar button flashed, or [].
+        Nothing is sent to KakaoTalk and the clipboard is not used; see winflash.py for what it registers."""
+        from . import winflash
+        return winflash.Flashes()
+
     def _post_ctrl(self, hwnd, key):
         """Press Ctrl+key on hwnd without taking focus: attach to its thread and set the Ctrl state it reads."""
         target = self.u.GetWindowThreadProcessId(hwnd, None)

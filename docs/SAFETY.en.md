@@ -60,6 +60,7 @@ The switches live in the [configuration](CONFIGURATION.en.md#settings). Check th
 - `read` saves messages to a local log. Opening a room marks it read.
 - Your AI service and any webhooks you configure may receive chat content.
 - With Windows clipboard history or sync on, chat text can land there ([Limits](TROUBLESHOOTING.en.md#limits)).
+- While `watch --on-signal` (Windows) runs, it also receives notifications about other apps' windows (a kind and a window handle). It drops them without reading any text of those windows, and nothing about them reaches the output or a log ([Read only when a window flashes](AUTOMATION.en.md#read-only-when-a-window-flashes-experimental)).
 
 ## Responsible use
 

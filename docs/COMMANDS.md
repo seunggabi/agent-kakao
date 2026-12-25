@@ -389,7 +389,7 @@ agent-kakao listen [--source SOURCE] [--duration DURATION] [--webhook WEBHOOK]
 ### watch
 
 ```text
-agent-kakao watch [--rooms ROOMS] [--keywords KEYWORDS] [--interval INTERVAL] [--duration DURATION] [--since-last] [--cursor CURSOR] [--hook HOOK] [--ndjson] [--webhook WEBHOOK] [--webhook-secret WEBHOOK_SECRET]
+agent-kakao watch [--rooms ROOMS] [--keywords KEYWORDS] [--interval INTERVAL] [--duration DURATION] [--since-last] [--cursor CURSOR] [--hook HOOK] [--ndjson] [--webhook WEBHOOK] [--webhook-secret WEBHOOK_SECRET] [--on-signal]
 ```
 
 - `--rooms`: comma-separated aliases or titles; default: open allowlisted rooms
@@ -402,6 +402,7 @@ agent-kakao watch [--rooms ROOMS] [--keywords KEYWORDS] [--interval INTERVAL] [-
 - `--ndjson`: stdout gets only events, one flat JSON object per line; diagnostics and the final envelope go to stderr
 - `--webhook`: POST each event as JSON to this URL (https, or http to localhost/127.0.0.1 only); with --since-last the cursor moves only past delivered events
 - `--webhook-secret`: sign each POST: X-Agent-Kakao-Signature is sha256=<hex HMAC-SHA256 of "<X-Agent-Kakao-Timestamp>.<body>">; env AGENT_KAKAO_WEBHOOK_SECRET keeps it out of the process list
+- `--on-signal`: experimental, Windows, CLI only: wait without touching KakaoTalk or the clipboard and read a room only when its own open window flashes on the taskbar; never opens a room (auto_open is ignored); --interval becomes the backup read interval (default 60, at least 5)
 
 ### autoreply
 
