@@ -13,6 +13,8 @@ agent-kakao — это CLI и MCP-сервер, который управляе�
 [![Homebrew](https://img.shields.io/badge/homebrew-seunggabi%2Ftap-orange)](https://github.com/seunggabi/homebrew-tap)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.seunggabi%2Fagent--kakao-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.seunggabi/agent-kakao)
 [![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-seunggabi-agent-kakao-6665c421/badge.svg)](https://www.tensorblock.co/mcp/servers/github-seunggabi-agent-kakao-6665c421)
+
 
 [Быстрый старт](#quick-start) · [Подключение AI-агента](#connect-an-ai-agent) · [Разрешения и значения по умолчанию](#permissions-and-defaults) · [Документация](#documentation) · [Сайт](https://seunggabi.github.io/agent-kakao/en/)
 
