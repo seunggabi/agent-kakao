@@ -164,8 +164,8 @@ def kind_of(path):
 
 
 RETRY_SKIP_MAX = 7  # watch: a room that keeps failing is tried at least every 8th poll
-# watch --on-signal, in seconds. A room is read SIGNAL_SETTLE after its window starts to flash (measured: a copy about
-# 2 s after the first flash had the new message) and, while the flashing goes on, once more SIGNAL_REPEAT after that
+# watch --on-signal, in seconds. A room is read SIGNAL_SETTLE after its window starts to flash (measured: a copy 1.5 to
+# 2.2 s after the first flash had the new message) and, while the flashing goes on, once more SIGNAL_REPEAT after that
 # read (the polling watch's default interval). A flash within SIGNAL_BURST of the last one belongs to the same burst
 # (measured: 1.06 s apart). Never two reads of a room closer than SIGNAL_GAP, which is also how often the window of
 # a closed room is looked for.
