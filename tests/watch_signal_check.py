@@ -333,6 +333,29 @@ def test_the_flag_is_cli_only():
     assert "--on-signal" not in flags and "--on-signal" in options
 
 
+def test_the_settings_file_is_left_alone_and_only_auto_open_acts_as_if_it_were_off():
+    def run(auto_open):
+        rooms = {alias: {**r, "auto_open": auto_open} for alias, r in AB.items()}
+        with signal_room(rooms, {1: "방"}, defaults={"auto_open": auto_open, "keep_messages": 1}) as c:
+            settings = c.b.config_path
+            os.utime(settings, (1, 1))                       # any write would show, also one that is undone later
+            before = settings.read_bytes()
+            c.win.openable = {"다른방"}                       # opening the closed room would work
+            c.win.room_lines.update({1: [OLD], 2: [OLD]})
+            c.win.flash(1010, 1)
+            say(c, 1010, 1, "깜빡이며 온 글")
+            c.win.at(1022, lambda: c.win.windows.update({2: "다른방"}))
+            say(c, 1030, 2, "열린 뒤에 온 글")
+            told = run_cli(c, "watch", "--rooms", "a,b", "--on-signal", "--interval", "20", "--duration", "60")
+            assert settings.read_bytes() == before and settings.stat().st_mtime == 1, "nothing writes the settings"
+            return told, c.win.reads, c.win.calls, [c.b.saved(alias) for alias in rooms]
+    on, off = run(True), run(False)
+    assert on == off, "with auto_open on, in the room and in the defaults, it does what it does with auto_open off"
+    (exit_code, envelope, _), _, calls, logs = on
+    assert exit_code == 0 and texts(envelope["data"]) == [("a", "깜빡이며 온 글"), ("b", "열린 뒤에 온 글")]
+    assert calls == [] and [len(log) for log in logs] == [1, 1], "no room is opened; keep_messages still counts"
+
+
 def test_a_closed_room_and_the_summary_reach_stderr_without_ndjson():
     with signal_room(AB, {1: "방"}) as c:
         exit_code, envelope, notes = run_cli(c, "watch", "--rooms", "a,b", "--on-signal", "--duration", "6")
