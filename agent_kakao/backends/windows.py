@@ -210,14 +210,16 @@ class Win32:
         return KakaoError("focus_failed", detail)
 
     def chat_windows(self):
-        """Map title to hwnds for open chat windows. The main window has no RichEdit, so it is not listed."""
+        """Map title to hwnds for open chat windows. The main window is not one: its only edit control is the
+        chat-list search box (control id SEARCH_EDIT_ID), which is an Edit like a 26.11 chat input."""
         windows = {}
 
         def collect(hwnd, _):
             if self.u.IsWindowVisible(hwnd) and self._text(self.u.GetClassNameW, hwnd) == CHAT_CLASS:
                 title = self._text(self.u.GetWindowTextW, hwnd)
-                classes = {self._text(self.u.GetClassNameW, h) for h in self._children(hwnd)}
-                if title and any(c in classes for c in EDIT_CLASSES) and LIST_CLASS in classes:
+                kids = [(self._text(self.u.GetClassNameW, h), self.u.GetDlgCtrlID(h)) for h in self._children(hwnd)]
+                has_input = any(cls in EDIT_CLASSES and ctrl != SEARCH_EDIT_ID for cls, ctrl in kids)
+                if title and has_input and any(cls == LIST_CLASS for cls, _ in kids):
                     windows.setdefault(title, []).append(hwnd)
             return True
         self.u.EnumWindows(self.enum_proc(collect), 0)
@@ -2283,7 +2285,7 @@ class Posted:
         win = self.win
         target = win._menu(self.hwnd) or next(iter(win._popups(self.hwnd)), None)
         if target is None and win._replying(self.hwnd):
-            target = win._child(self.hwnd, EDIT_CLASS)
+            target = win._child(self.hwnd, EDIT_CLASSES)
         if target is not None:
             win._key_to(target, key)
 
