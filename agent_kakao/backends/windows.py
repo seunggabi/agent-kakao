@@ -14,6 +14,7 @@ from ..messages import PROMO_WORDS, overview, parse, same_text, when
 CHAT_CLASS = "EVA_Window_Dblclk"
 LIST_CLASS = "EVA_VH_ListControl_Dblclk"
 EDIT_CLASS = "RICHEDIT50W"
+EDIT_CLASSES = ("RICHEDIT50W", "Edit")  # 26.11 renamed the search/input edit class to plain Edit
 # An empty input box returns its hint as text. Another hint or UI language fails closed as input_not_empty.
 INPUT_PLACEHOLDERS = ("", "메시지 입력", "챗봇에게 메시지 입력")
 # ponytail: Korean and English UI titles only; other UI languages fail as kakao_not_running. Add titles here.
@@ -128,10 +129,11 @@ class Win32:
         return found
 
     def _child(self, parent, cls):
-        kids = [h for h in self._children(parent) if self._text(self.u.GetClassNameW, h) == cls]
+        wanted = cls if isinstance(cls, tuple) else (cls,)
+        kids = [h for h in self._children(parent) if self._text(self.u.GetClassNameW, h) in wanted]
         visible = [h for h in kids if self.u.IsWindowVisible(h)]
         if not visible:
-            raise KakaoError("control_not_found", cls)
+            raise KakaoError("control_not_found", str(cls))
         return visible[0]
 
     def kakao_version(self):
@@ -208,14 +210,16 @@ class Win32:
         return KakaoError("focus_failed", detail)
 
     def chat_windows(self):
-        """Map title to hwnds for open chat windows. The main window has no RichEdit, so it is not listed."""
+        """Map title to hwnds for open chat windows. The main window is not one: its only edit control is the
+        chat-list search box (control id SEARCH_EDIT_ID), which is an Edit like a 26.11 chat input."""
         windows = {}
 
         def collect(hwnd, _):
             if self.u.IsWindowVisible(hwnd) and self._text(self.u.GetClassNameW, hwnd) == CHAT_CLASS:
                 title = self._text(self.u.GetWindowTextW, hwnd)
-                classes = {self._text(self.u.GetClassNameW, h) for h in self._children(hwnd)}
-                if title and EDIT_CLASS in classes and LIST_CLASS in classes:
+                kids = [(self._text(self.u.GetClassNameW, h), self.u.GetDlgCtrlID(h)) for h in self._children(hwnd)]
+                has_input = any(cls in EDIT_CLASSES and ctrl != SEARCH_EDIT_ID for cls, ctrl in kids)
+                if title and has_input and any(cls == LIST_CLASS for cls, _ in kids):
                     windows.setdefault(title, []).append(hwnd)
             return True
         self.u.EnumWindows(self.enum_proc(collect), 0)
@@ -346,7 +350,7 @@ class Win32:
         return buf.value.replace("\r\n", "\n").replace("\r", "\n")
 
     def check_input(self, hwnd):
-        edit = self._child(hwnd, EDIT_CLASS)
+        edit = self._child(hwnd, EDIT_CLASSES)
         if self._input_text(edit) not in INPUT_PLACEHOLDERS:
             raise KakaoError("input_not_empty", "the input box holds a draft; it is never overwritten")
         return edit
@@ -642,7 +646,7 @@ class Win32:
     def _open_bubble_menu(self, hwnd):
         """Right-click the lowest own bubble and return the menu's item rows in screen coordinates."""
         ui, scr = self._screen()
-        if not self._focus(hwnd, self._child(hwnd, EDIT_CLASS)):
+        if not self._focus(hwnd, self._child(hwnd, EDIT_CLASSES)):
             raise self._focus_failed("could not bring the chat window forward")
         control = self._child(hwnd, LIST_CLASS)
         lst = self._rect(control)
@@ -739,7 +743,7 @@ class Win32:
     def open_full(self, hwnd):
         """Open the lowest bubble's "view all" (전체보기) strip, copy the viewer's text, close the viewer."""
         ui, scr = self._screen()
-        if not self._focus(hwnd, self._child(hwnd, EDIT_CLASS)):
+        if not self._focus(hwnd, self._child(hwnd, EDIT_CLASSES)):
             raise self._focus_failed("could not bring the chat window forward")
         control = self._child(hwnd, LIST_CLASS)
         self.u.PostMessageW(control, self.WM_KEYDOWN, 0x23, 1)
@@ -793,7 +797,7 @@ class Win32:
         def collect(hwnd, _):
             if self.u.IsWindowVisible(hwnd) and self._text(self.u.GetClassNameW, hwnd) == CHAT_CLASS:
                 classes = {self._text(self.u.GetClassNameW, h) for h in self._children(hwnd)}
-                if "EVA_ChildWindow_Dblclk" in classes and EDIT_CLASS not in classes:
+                if "EVA_ChildWindow_Dblclk" in classes and not any(c in classes for c in EDIT_CLASSES):
                     found.append(hwnd)
             return True
         self.u.EnumWindows(self.enum_proc(collect), 0)
@@ -1168,13 +1172,23 @@ class Win32:
                 self._search(edit, "", required=False)  # the rest of this cleanup must run
             scr.move(*cursor)
 
-    CHIP_Y = 152  # middle of the filter chips row, in main-window pixels: where clicks go
-    CHIP_SCAN = 142  # a row near the chips' top edge, above every label: a selected chip's white text would split it
+    CHIP_Y = 152  # fallback: middle of the filter chips row, in main-window pixels
+    CHIP_SCAN = 142  # fallback: a row near the chips' top edge, above every label
+
+    def _chip_rows(self, main):
+        """(scan, click) rows for the filter chips, from the chip bar window itself (id 1020).
+        26.11 moves the bar up when the search box is closed, so fixed rows miss it."""
+        bar = self._visible_child(main, CHAT_CLASS, 1020)
+        if bar:
+            top = self._rect(bar).top - self._rect(main).top
+            return top + 10, top + 20
+        return self.CHIP_SCAN, self.CHIP_Y
 
     def _chips_now(self, main):
         ui, scr = self._screen()
         m = self._rect(main)
-        width, _, px = scr.grab(m.left, m.top + self.CHIP_SCAN, m.right, m.top + self.CHIP_SCAN + 1)
+        scan, _click = self._chip_rows(main)
+        width, _, px = scr.grab(m.left, m.top + scan, m.right, m.top + scan + 1)
         return ui.chips(width, px, 0)
 
     def _reset_all_chip(self, main):
@@ -1215,7 +1229,8 @@ class Win32:
     def _click_chip(self, main, pick):
         ui, scr = self._screen()
         m = self._rect(main)
-        width, _, px = scr.grab(m.left, m.top + self.CHIP_SCAN, m.right, m.top + self.CHIP_SCAN + 1)
+        scan, click = self._chip_rows(main)
+        width, _, px = scr.grab(m.left, m.top + scan, m.right, m.top + scan + 1)
         found = ui.chips(width, px, 0)
         if len(found) < 2:
             raise KakaoError("chips_not_found", "the chat list filter chips are not visible")
@@ -1227,10 +1242,11 @@ class Win32:
             return left, right  # already selected; clicking again would turn it off
         if self.u.GetForegroundWindow() != main:
             raise self._focus_failed("KakaoTalk's main window is not in front; no chip was clicked")
-        scr.click(m.left + (left + right) // 2, m.top + self.CHIP_Y)
+        scr.click(m.left + (left + right) // 2, m.top + click)
         for _ in range(4):
             time.sleep(0.4)
-            width, _, px = scr.grab(m.left, m.top + self.CHIP_SCAN, m.right, m.top + self.CHIP_SCAN + 1)
+            scan, _click = self._chip_rows(main)
+            width, _, px = scr.grab(m.left, m.top + scan, m.right, m.top + scan + 1)
             # A selected chip is near-black; its left padding shows it whatever the label and badge look like.
             if any(max(ui.pixel(px, width, x, 0)) < 60 for x in range(left + 8, left + 20)):
                 return left, right  # where the chip was, for checks that follow
@@ -1355,7 +1371,8 @@ class Win32:
         if self.u.GetForegroundWindow() != main:
             raise self._focus_failed("KakaoTalk's main window is not in front; nothing opened")
         m = self._rect(main)
-        width, height, px = scr.grab(m.left, m.top + self.CHIP_SCAN, m.right, m.top + self.CHIP_Y + 7)
+        scan, click = self._chip_rows(main)
+        width, height, px = scr.grab(m.left, m.top + scan, m.right, m.top + click + 7)
         left, right = bounds  # measured before the click; a selected chip's white label splits it for chips()
         right = max(right, left + 90)  # the badge sits past the label
         # The count badge is orange-red; its digits are white, so look at several rows of the chip.
@@ -1708,7 +1725,7 @@ class Win32:
         before = set(self._process_windows(hwnd, CHAT_CLASS))
         cursor = scr.cursor()
         try:
-            if not self._focus(hwnd, self._child(hwnd, EDIT_CLASS)):
+            if not self._focus(hwnd, self._child(hwnd, EDIT_CLASSES)):
                 raise self._focus_failed("could not bring the chat window forward")
             cx, cy = lst.left + (left + right) // 2, lst.top + (top + bottom) // 2
             scr.click(cx, cy)
@@ -1838,7 +1855,7 @@ class Win32:
     def _replying(self, hwnd):
         """Reply mode moves the input box right of a reply arrow (14 -> 34 px from the list's left edge), typed text
         or not, so a reply bar a person opened is seen even when the box holds their draft."""
-        return self._rect(self._child(hwnd, EDIT_CLASS)).left - self._rect(self._child(hwnd, LIST_CLASS)).left >= 25
+        return self._rect(self._child(hwnd, EDIT_CLASSES)).left - self._rect(self._child(hwnd, LIST_CLASS)).left >= 25
 
     def _menu(self, hwnd):
         found = self._process_windows(hwnd, "EVA_Menu")
@@ -1913,7 +1930,7 @@ class Win32:
             raise KakaoError("bubble_mismatch", f"this text appears more than once in the chat, and on Windows a "
                              f"message is told apart only by its text; nothing {what}")
         ui, scr = self._screen()
-        if not self._focus(hwnd, self._child(hwnd, EDIT_CLASS)):
+        if not self._focus(hwnd, self._child(hwnd, EDIT_CLASSES)):
             raise self._focus_failed(f"could not bring the chat window forward; nothing {what}")
         control = self._child(hwnd, LIST_CLASS)
         self._key_to(control, 0x23)  # End: start from the newest message
@@ -2003,10 +2020,10 @@ class Win32:
         this call's. A reply bar left behind would turn the next send into a reply."""
         try:
             for _ in range(2):
-                if self._replying(hwnd) and self._focus(hwnd, self._child(hwnd, EDIT_CLASS)):
+                if self._replying(hwnd) and self._focus(hwnd, self._child(hwnd, EDIT_CLASSES)):
                     self._escape()
                     time.sleep(0.2)
-            edit = self._child(hwnd, EDIT_CLASS)
+            edit = self._child(hwnd, EDIT_CLASSES)
             if self._input_text(edit) not in INPUT_PLACEHOLDERS + (self.REPLY_PLACEHOLDER,):
                 empty = ctypes.create_unicode_buffer("")
                 self._send(edit, self.WM_SETTEXT, 0, ctypes.addressof(empty))
@@ -2268,7 +2285,7 @@ class Posted:
         win = self.win
         target = win._menu(self.hwnd) or next(iter(win._popups(self.hwnd)), None)
         if target is None and win._replying(self.hwnd):
-            target = win._child(self.hwnd, EDIT_CLASS)
+            target = win._child(self.hwnd, EDIT_CLASSES)
         if target is not None:
             win._key_to(target, key)
 
