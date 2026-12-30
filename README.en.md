@@ -59,18 +59,18 @@ On macOS, open System Settings → Privacy & Security → Accessibility and enab
 With Python 3.11 or later and pipx, install the release tag directly.
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.2.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.9.0.tar.gz
 ```
 
 Download an installer script and review it before you run it. It installs the latest stable release.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.9.0/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.9.0/install.sh
 sh install.sh
 ```
 
@@ -267,7 +267,7 @@ To send over MCP, change `--tools read` to `--tools send` in your client configu
 | Leave rooms and clean up channels | Yes, channel cleanup is experimental | No |
 | Environment | Some UI actions expect the light theme and 100% scaling | Accessibility required, plus Screen Recording for captures |
 
-Applies to `v1.8.2`. [Focus and clipboard behavior](docs/TROUBLESHOOTING.en.md#how-it-works) · [Comparison with other KakaoTalk tools](https://seunggabi.github.io/agent-kakao/en/#compare)
+Applies to `v1.9.0`. [Focus and clipboard behavior](docs/TROUBLESHOOTING.en.md#how-it-works) · [Comparison with other KakaoTalk tools](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 ## Documentation
 
