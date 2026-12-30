@@ -83,7 +83,8 @@ class Room:
 
 
 class World:
-    def __init__(self, rooms=(), main_title="카카오톡"):
+    def __init__(self, rooms=(), main_title="카카오톡", edit_class=EDIT_CLASS):
+        self.edit_class = edit_class  # KakaoTalk 26.11: "Edit" instead of RICHEDIT50W
         self.next, self.wins, self.top, self.log = 1000, {}, [], []
         self.rooms = list(rooms)
         self.fg = self.focus = None
@@ -303,7 +304,7 @@ class World:
 
     def chat_window(self, room):
         chat = Wnd(self, CHAT_CLASS, room.title, rect=CHAT)
-        Wnd(self, EDIT_CLASS, parent=chat, rect=(600, 650, 1000, 800))
+        Wnd(self, self.edit_class, parent=chat, rect=(600, 650, 1000, 800))
         Wnd(self, LIST_CLASS, parent=chat, rect=(600, 160, 1000, 650))
         chat.room, room.window = room, chat
         return chat
@@ -346,7 +347,7 @@ class World:
         if msg == 0x000C:  # WM_SETTEXT: KakaoTalk does not take it as typing, so a posted Enter does not send it
             wnd.text, wnd.typed = ctypes.wstring_at(lp), False
             return True
-        if msg == 0x00C2 and wnd.cls == EDIT_CLASS:  # EM_REPLACESEL into an empty input box: taken as typing
+        if msg == 0x00C2 and wnd.cls == self.edit_class:  # EM_REPLACESEL into an empty input box: taken as typing
             wnd.text, wnd.typed = wnd.text + ctypes.wstring_at(lp), True
             return 0
         if msg == 0x00C2:  # into a dialog's box with everything selected: the dialog hears of it, unlike WM_SETTEXT
@@ -389,7 +390,7 @@ class World:
     def posted_key(self, wnd, key):
         ctrl = bool(self.kb[VK_CONTROL] & 0x80)
         self.log.append(("posted", wnd.h, key))
-        if key == VK_RETURN and wnd.cls == EDIT_CLASS and getattr(wnd, "typed", False) and wnd.text:
+        if key == VK_RETURN and wnd.cls == self.edit_class and getattr(wnd, "typed", False) and wnd.text:
             text = wnd.text.replace("\r\n", "\n").replace("\r", "\n")
             room = self.window_of(wnd.h).room
             room.own.append(text)
@@ -417,15 +418,15 @@ class World:
             self.panel.visible = True
         elif ctrl and vk == ord("F") and front is getattr(self, "main", None) and self.panel.visible:
             self.search.visible = True
-        elif ctrl and vk == ord("A") and focus and focus.cls == EDIT_CLASS:
+        elif ctrl and vk == ord("A") and focus and focus.cls == self.edit_class:
             focus.selected_all = True
-        elif ctrl and vk == ord("V") and focus and focus.cls == EDIT_CLASS and self.window_of(focus.h) is front:
+        elif ctrl and vk == ord("V") and focus and focus.cls == self.edit_class and self.window_of(focus.h) is front:
             paste = (self.clip or "").replace("\n", "\r\n")
             focus.text = paste if focus.selected_all else focus.text + paste
             focus.selected_all = False
-        elif ctrl and vk == ord("T") and focus and focus.cls == EDIT_CLASS:
+        elif ctrl and vk == ord("T") and focus and focus.cls == self.edit_class:
             self.open_picker(self.window_of(focus.h))
-        elif ctrl and vk == ord("S") and focus and focus.cls == EDIT_CLASS and not self.no_save_dialog:
+        elif ctrl and vk == ord("S") and focus and focus.cls == self.edit_class and not self.no_save_dialog:
             self.open_save(self.window_of(focus.h))
         elif not ctrl:
             self.tap(vk)
@@ -441,7 +442,7 @@ class World:
                 self.selection = None
             elif front and front.room and front.room.flags & {"editing"}:
                 front.room.flags.discard("editing")
-                front.find(EDIT_CLASS).text = ""
+                front.find(self.edit_class).text = ""
             return
         if vk == ord("R") and self.menu and self.menu["kind"] == "list":
             self.menu["room"].unread = 0
@@ -457,7 +458,7 @@ class World:
             front.room.own.pop()
             self.log.append(("deleted", self.pending_delete))
             self.pending_delete = self.selection = None
-        elif focus and focus.cls == EDIT_CLASS and focus.text and self.window_of(focus.h) is front:
+        elif focus and focus.cls == self.edit_class and focus.text and self.window_of(focus.h) is front:
             room, text = front.room, focus.text.replace("\r\n", "\n")
             if "editing" in room.flags:
                 room.own[-1] = text
@@ -596,7 +597,7 @@ class World:
             chat = room.window
             if item == "edit":
                 room.flags.add("editing")
-                chat.find(EDIT_CLASS).text = room.own[-1]
+                chat.find(self.edit_class).text = room.own[-1]
             elif item == "copy":
                 self.clip = room.own[-1]
             return

@@ -13,6 +13,8 @@ agent-kakao は、Windows と macOS の KakaoTalk デスクトップアプリを
 [![Homebrew](https://img.shields.io/badge/homebrew-seunggabi%2Ftap-orange)](https://github.com/seunggabi/homebrew-tap)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.seunggabi%2Fagent--kakao-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.seunggabi/agent-kakao)
 [![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-seunggabi-agent-kakao-6665c421/badge.svg)](https://www.tensorblock.co/mcp/servers/github-seunggabi-agent-kakao-6665c421)
+
 
 [クイックスタート](#quick-start) · [AI エージェントの接続](#connect-an-ai-agent) · [権限と既定値](#permissions-and-defaults) · [ドキュメント](#documentation) · [Web サイト](https://seunggabi.github.io/agent-kakao/en/)
 
@@ -59,18 +61,18 @@ macOS では、システム設定 → プライバシーとセキュリティ �
 Python 3.11 以降と pipx があれば、リリースタグを直接インストールできます。
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.1.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.2.tar.gz
 ```
 
 インストーラースクリプトはダウンロードして中身を確認してから実行してください。最新の安定版をインストールします。
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.sh
 sh install.sh
 ```
 
@@ -271,7 +273,7 @@ MCP で送信するには、クライアント設定の `--tools read` を `--to
 | ルームの退出とチャンネルの整理 | 対応（チャンネルの整理は実験的） | 非対応 |
 | 動作環境 | 一部の UI 操作はライトテーマと 100% のスケーリングが前提 | アクセシビリティの許可が必要、キャプチャには画面収録の許可も必要 |
 
-`v1.8.1` 時点の情報です。[フォーカスとクリップボードの動作](docs/TROUBLESHOOTING.en.md#how-it-works) · [ほかの KakaoTalk ツールとの比較](https://seunggabi.github.io/agent-kakao/en/#compare)
+`v1.8.2` 時点の情報です。[フォーカスとクリップボードの動作](docs/TROUBLESHOOTING.en.md#how-it-works) · [ほかの KakaoTalk ツールとの比較](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 

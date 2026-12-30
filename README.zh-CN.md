@@ -13,6 +13,8 @@ agent-kakao 是一个 CLI 和 MCP 服务器，用来操作 Windows 和 macOS 上
 [![Homebrew](https://img.shields.io/badge/homebrew-seunggabi%2Ftap-orange)](https://github.com/seunggabi/homebrew-tap)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.seunggabi%2Fagent--kakao-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.seunggabi/agent-kakao)
 [![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-seunggabi-agent-kakao-6665c421/badge.svg)](https://www.tensorblock.co/mcp/servers/github-seunggabi-agent-kakao-6665c421)
+
 
 [快速开始](#quick-start) · [连接 AI 代理](#connect-an-ai-agent) · [权限与默认值](#permissions-and-defaults) · [文档](#documentation) · [网站](https://seunggabi.github.io/agent-kakao/en/)
 
@@ -58,18 +60,18 @@ brew install seunggabi/tap/agent-kakao
 如果有 Python 3.11 或更高版本和 pipx，可以直接安装发布标签。
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.1.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.2.tar.gz
 ```
 
 先下载安装脚本，检查内容后再运行。它会安装最新的稳定版本。
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.sh
 sh install.sh
 ```
 
@@ -268,7 +270,7 @@ Use agent-kakao for KakaoTalk. Before the first use, run agent-kakao skills get 
 | 退出聊天室和清理频道 | 支持，频道清理为实验性功能 | 不支持 |
 | 运行环境 | 部分界面操作要求浅色主题和 100% 缩放 | 需要辅助功能权限，截图还需要屏幕录制权限 |
 
-适用于 `v1.8.1`。[焦点与剪贴板行为](docs/TROUBLESHOOTING.en.md#how-it-works) · [与其他 KakaoTalk 工具的比较](https://seunggabi.github.io/agent-kakao/en/#compare)
+适用于 `v1.8.2`。[焦点与剪贴板行为](docs/TROUBLESHOOTING.en.md#how-it-works) · [与其他 KakaoTalk 工具的比较](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 ## 文档

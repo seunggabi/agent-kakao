@@ -13,6 +13,8 @@ agent-kakao is a CLI and MCP server that controls the KakaoTalk desktop app on W
 [![Homebrew](https://img.shields.io/badge/homebrew-seunggabi%2Ftap-orange)](https://github.com/seunggabi/homebrew-tap)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.seunggabi%2Fagent--kakao-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.seunggabi/agent-kakao)
 [![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-seunggabi-agent-kakao-6665c421/badge.svg)](https://www.tensorblock.co/mcp/servers/github-seunggabi-agent-kakao-6665c421)
+
 
 [Quick start](#quick-start) · [Connect an AI agent](#connect-an-ai-agent) · [Permissions and defaults](#permissions-and-defaults) · [Documentation](#documentation) · [Website](https://seunggabi.github.io/agent-kakao/en/)
 
@@ -57,18 +59,18 @@ On macOS, open System Settings → Privacy & Security → Accessibility and enab
 With Python 3.11 or later and pipx, install the release tag directly.
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.1.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.2.tar.gz
 ```
 
 Download an installer script and review it before you run it. It installs the latest stable release.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.sh
 sh install.sh
 ```
 
@@ -265,7 +267,7 @@ To send over MCP, change `--tools read` to `--tools send` in your client configu
 | Leave rooms and clean up channels | Yes, channel cleanup is experimental | No |
 | Environment | Some UI actions expect the light theme and 100% scaling | Accessibility required, plus Screen Recording for captures |
 
-Applies to `v1.8.1`. [Focus and clipboard behavior](docs/TROUBLESHOOTING.en.md#how-it-works) · [Comparison with other KakaoTalk tools](https://seunggabi.github.io/agent-kakao/en/#compare)
+Applies to `v1.8.2`. [Focus and clipboard behavior](docs/TROUBLESHOOTING.en.md#how-it-works) · [Comparison with other KakaoTalk tools](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 ## Documentation
 

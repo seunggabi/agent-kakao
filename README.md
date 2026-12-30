@@ -13,6 +13,8 @@ agent-kakao는 Windows와 macOS의 카카오톡 앱을 조작하는 CLI이자 MC
 [![Homebrew](https://img.shields.io/badge/homebrew-seunggabi%2Ftap-orange)](https://github.com/seunggabi/homebrew-tap)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.seunggabi%2Fagent--kakao-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.seunggabi/agent-kakao)
 [![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-seunggabi-agent-kakao-6665c421/badge.svg)](https://www.tensorblock.co/mcp/servers/github-seunggabi-agent-kakao-6665c421)
+
 
 [빠른 시작](#빠른-시작) · [AI 에이전트 연결](#ai-에이전트-연결) · [권한과 기본값](#권한과-기본값) · [문서](#문서) · [홈페이지](https://seunggabi.github.io/agent-kakao/)
 
@@ -57,18 +59,18 @@ macOS에서는 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운
 Python 3.11 이상과 pipx가 있으면 릴리스 태그를 바로 설치합니다.
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.1.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.2.tar.gz
 ```
 
 설치 스크립트는 받아서 내용을 확인한 뒤 실행하세요. 최신 정식 릴리스를 설치합니다.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.sh
 sh install.sh
 ```
 
@@ -265,7 +267,7 @@ MCP로 보내려면 클라이언트 설정의 `--tools read`를 `--tools send`�
 | 방 나가기, 채널 정리 | 지원, 채널은 실험 기능 | 미지원 |
 | 실행 환경 | 일부 화면 조작은 밝은 테마와 100% 배율 기준 | 손쉬운 사용 권한 필요, 캡처에는 화면 기록 권한도 필요 |
 
-`v1.8.1` 기준입니다. [포커스와 클립보드 사용](docs/TROUBLESHOOTING.md#동작-원리) · [다른 카카오톡 도구와 비교](https://seunggabi.github.io/agent-kakao/#compare)
+`v1.8.2` 기준입니다. [포커스와 클립보드 사용](docs/TROUBLESHOOTING.md#동작-원리) · [다른 카카오톡 도구와 비교](https://seunggabi.github.io/agent-kakao/#compare)
 
 ## 문서
 

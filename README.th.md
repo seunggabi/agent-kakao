@@ -13,6 +13,8 @@ agent-kakao เป็น CLI และ MCP server ที่ควบคุมแ
 [![Homebrew](https://img.shields.io/badge/homebrew-seunggabi%2Ftap-orange)](https://github.com/seunggabi/homebrew-tap)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.seunggabi%2Fagent--kakao-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.seunggabi/agent-kakao)
 [![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-seunggabi-agent-kakao-6665c421/badge.svg)](https://www.tensorblock.co/mcp/servers/github-seunggabi-agent-kakao-6665c421)
+
 
 [เริ่มต้นใช้งาน](#quick-start) · [เชื่อม AI agent](#connect-an-ai-agent) · [สิทธิ์และค่าเริ่มต้น](#permissions-and-defaults) · [เอกสาร](#documentation) · [เว็บไซต์](https://seunggabi.github.io/agent-kakao/en/)
 
@@ -58,18 +60,18 @@ brew install seunggabi/tap/agent-kakao
 ถ้ามี Python 3.11 ขึ้นไปและ pipx ให้ติดตั้งจาก release tag ได้โดยตรง
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.1.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.2.tar.gz
 ```
 
 ดาวน์โหลดสคริปต์ติดตั้งและตรวจดูเนื้อหาก่อนรัน สคริปต์จะติดตั้งรุ่นเสถียรล่าสุด
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.sh
 sh install.sh
 ```
 
@@ -268,7 +270,7 @@ agent ที่เข้าถึง shell ได้สามารถรัน 
 | ออกจากห้องและล้างช่อง (channel) | ได้ การล้างช่องยังเป็นฟีเจอร์ทดลอง | ไม่ได้ |
 | สภาพแวดล้อม | การทำงานกับ UI บางอย่างต้องใช้ธีมสว่างและสเกล 100% | ต้องให้สิทธิ์ Accessibility และต้องให้สิทธิ์ Screen Recording เพิ่มเมื่อจับภาพหน้าจอ |
 
-ใช้กับ `v1.8.1` [การทำงานของโฟกัสและคลิปบอร์ด](docs/TROUBLESHOOTING.en.md#how-it-works) · [เปรียบเทียบกับเครื่องมือ KakaoTalk อื่นๆ](https://seunggabi.github.io/agent-kakao/en/#compare)
+ใช้กับ `v1.8.2` [การทำงานของโฟกัสและคลิปบอร์ด](docs/TROUBLESHOOTING.en.md#how-it-works) · [เปรียบเทียบกับเครื่องมือ KakaoTalk อื่นๆ](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 ## เอกสาร

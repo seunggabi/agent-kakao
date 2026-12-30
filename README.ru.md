@@ -13,6 +13,8 @@ agent-kakao — это CLI и MCP-сервер, который управляе�
 [![Homebrew](https://img.shields.io/badge/homebrew-seunggabi%2Ftap-orange)](https://github.com/seunggabi/homebrew-tap)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.seunggabi%2Fagent--kakao-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.seunggabi/agent-kakao)
 [![seunggabi/agent-kakao MCP server](https://glama.ai/mcp/servers/seunggabi/agent-kakao/badges/score.svg)](https://glama.ai/mcp/servers/seunggabi/agent-kakao)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-seunggabi-agent-kakao-6665c421/badge.svg)](https://www.tensorblock.co/mcp/servers/github-seunggabi-agent-kakao-6665c421)
+
 
 [Быстрый старт](#quick-start) · [Подключение AI-агента](#connect-an-ai-agent) · [Разрешения и значения по умолчанию](#permissions-and-defaults) · [Документация](#documentation) · [Сайт](https://seunggabi.github.io/agent-kakao/en/)
 
@@ -58,18 +60,18 @@ brew install seunggabi/tap/agent-kakao
 Если у вас есть Python 3.11 или новее и pipx, установите тег релиза напрямую.
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.1.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.8.2.tar.gz
 ```
 
 Скачайте скрипт установки и просмотрите его перед запуском. Он устанавливает последний стабильный релиз.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.1/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.8.2/install.sh
 sh install.sh
 ```
 
@@ -268,7 +270,7 @@ Use agent-kakao for KakaoTalk. Before the first use, run agent-kakao skills get 
 | Выход из чатов и очистка каналов | Да, очистка каналов экспериментальная | Нет |
 | Окружение | Некоторые действия в интерфейсе рассчитаны на светлую тему и масштаб 100% | Нужен «Универсальный доступ», а для снимков экрана ещё и «Запись экрана» |
 
-Относится к `v1.8.1`. [Фокус и работа с буфером обмена](docs/TROUBLESHOOTING.en.md#how-it-works) · [Сравнение с другими инструментами для KakaoTalk](https://seunggabi.github.io/agent-kakao/en/#compare)
+Относится к `v1.8.2`. [Фокус и работа с буфером обмена](docs/TROUBLESHOOTING.en.md#how-it-works) · [Сравнение с другими инструментами для KakaoTalk](https://seunggabi.github.io/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 ## Документация

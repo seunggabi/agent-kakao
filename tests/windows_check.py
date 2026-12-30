@@ -97,6 +97,24 @@ def test_chat_windows_lists_only_visible_windows_with_input_and_list():
     assert win.chat_windows() == {"방": [hwnd]}, "the main window and hidden rooms are not chat windows"
 
 
+def test_chat_window_with_plain_edit_input_is_listed_and_the_main_window_is_not():
+    # KakaoTalk 26.11: the chat input class is plain Edit, like the main window's search box (control id 100).
+    win, world, _ = make([Room("방")], edit_class="Edit")
+    _, hwnd = chat(world)
+    world.panel.visible = world.search.visible = True  # the search box is showing, as after Ctrl+F
+    assert win.chat_windows() == {"방": [hwnd]}, "the main window is not a chat named 카카오톡"
+    box = world.wins[hwnd].find("Edit")
+    assert win.check_input(hwnd) == box.h
+    world.fg = world.other.h
+    with win.background_chat("방") as pinned:
+        win.send_text(pinned, "안녕\n두 줄")  # multi-line --background-only: line breaks go in as \r
+        win._replying = lambda h: True
+        win._screen()[1].press(0x1B)  # cancelling a reply reaches the Edit input, not control_not_found
+    assert sent(world) == ["안녕\n두 줄"]
+    assert [e for e in world.log if e[0] == "posted"][-1] == ("posted", box.h, 0x1B)
+    assert world.fg == world.other.h and not real_input(world)
+
+
 def test_missing_control_raises_control_not_found():
     win, world, _ = make([Room("방")])
     room, hwnd = chat(world)
