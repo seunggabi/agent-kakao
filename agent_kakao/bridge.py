@@ -164,6 +164,12 @@ def kind_of(path):
 
 
 RETRY_SKIP_MAX = 7  # watch: a room that keeps failing is tried at least every 8th poll
+# watch --on-signal, in seconds. A room is read SIGNAL_SETTLE after its window starts to flash (measured: a copy 1.5 to
+# 2.2 s after the first flash had the new message) and, while the flashing goes on, once more SIGNAL_REPEAT after that
+# read (the polling watch's default interval). A flash within SIGNAL_BURST of the last one belongs to the same burst
+# (measured: 1.06 s apart). Never two reads of a room closer than SIGNAL_GAP, which is also how often the window of
+# a closed room is looked for.
+SIGNAL_SETTLE, SIGNAL_REPEAT, SIGNAL_BURST, SIGNAL_GAP = 1.5, 15, 3, 5
 # unread and rooms --folder, by whether the backend can tell channel rooms apart (channelsDetected).
 CHANNELS_NOTE = {True: "channel rooms are counted, not named",
                  False: "channel rooms cannot be told apart here yet and are listed like any room"}
@@ -175,6 +181,7 @@ class Bridge:
         self._win, self.approve, self.data, self.config_path = win, approve, pathlib.Path(data), pathlib.Path(config)
         self.now, self.sleep = now, sleep
         self._background = None
+        self._never_open = False
 
     def lock(self):
         """One KakaoTalk action at a time across CLI and MCP processes: they share the clipboard, focus and mouse.
@@ -378,7 +385,7 @@ class Bridge:
             if found != [self._background[1]]:
                 raise KakaoError("background_unavailable", "the background chat changed")
             return found[0]
-        if not found and self.var(room, "auto_open"):
+        if not found and not self._never_open and self.var(room, "auto_open"):
             found = [self.win.open_room(room["title"])]
         if not found:
             raise KakaoError("room_not_open", "open this room in its own KakaoTalk window, or turn on auto_open")
@@ -1411,7 +1418,7 @@ class Bridge:
                 "rooms": rooms, "errors": errors}
 
     def watch(self, aliases=None, keywords=(), interval=15, duration=None, on_event=None, since_last=False,
-              on_error=None, cursor=None, checkpoint=None):
+              on_error=None, cursor=None, checkpoint=None, on_signal=False):
         """Poll rooms and report new messages from others, optionally only those with a keyword.
 
         The first look at each room is the baseline, so messages already there never fire. With since_last, the
@@ -1421,9 +1428,16 @@ class Bridge:
         sees each one as it happens (the CLI prints it and runs the hook), and on_error each room that could not be
         read. checkpoint(alias, save) decides when the cursor moves (a webhook calls save once delivered); without
         it the cursor moves right after on_event returns.
+
+        With on_signal (experimental, Windows) nothing is polled: the backend's attention() is waited on, a room is
+        read when its own window flashed and on a backup turn every interval seconds, and no room is ever opened.
+        on_error then also gets {"type": "recovered", "room"} and, once at the end, {"type": "summary", "reads",
+        "stopped"}.
         """
         from . import stream
         interval = max(5, interval)
+        if on_signal and not hasattr(self.win, "attention"):
+            raise KakaoError("signal_unsupported", "this platform has no arrival signal; run watch without --on-signal")
         keys = [k.casefold() for k in keywords if k]
         rooms = self._aliases(aliases)
         if not rooms:
@@ -1492,6 +1506,8 @@ class Bridge:
                 return
             if failing.pop(alias, None):  # read again: no longer an error, and its next failure is reported again
                 errors.pop(alias, None)
+                if on_signal and on_error:
+                    on_error({"type": "recovered", "room": alias})
             current = list(self.current)
             before = seen[alias] if alias in seen else load(alias) if since_last else None
             seen[alias] = current
@@ -1512,6 +1528,9 @@ class Bridge:
             if fresh or before != current:
                 remember(alias, current)  # after the events went out
 
+        if on_signal:
+            self._watch_signals(rooms, poll, failing, interval, duration, on_error or (lambda entry: None))
+            return {"untrusted": True, "rooms": list(seen), "events": events, "errors": errors}
         for alias in rooms:
             poll(alias)
         deadline = self.now() + duration if duration else None
@@ -1524,6 +1543,108 @@ class Bridge:
                     continue
                 poll(alias)
         return {"untrusted": True, "rooms": list(seen), "events": events, "errors": errors}
+
+    def _watch_signals(self, rooms, poll, failing, interval, duration, note):
+        """The --on-signal loop of watch. Reads go through poll(alias); time comes only from self.now(), as clock()
+        counts it, and waiting only from signals.wait(), so a fake clock drives it. No room is opened, whatever
+        auto_open says."""
+        reads = {"start": 0, "signal": 0, "opened": 0, "backup": 0}
+        last, stopped = {}, "error"          # last: when each room was last read, or last gave up a backup turn
+        due, flashed, retried = {}, {}, set()  # due: when a flash wants a room read; flashed: its last flash
+        ahead, latest = 0.0, self.now()      # clock(): how far it runs ahead of self.now(), and what it last said
+
+        def clock(passed=0):
+            """self.now() as this loop counts it: never earlier than it last said, nor than `passed` seconds after
+            that. Every time kept here comes from it, so a system clock that is set back does not put the reads off
+            by the size of the step."""
+            nonlocal ahead, latest
+            at = self.now() + ahead
+            if at < latest + passed:
+                ahead += latest + passed - at
+                at = latest + passed
+            latest = at
+            return at
+
+        def title(alias):                    # None for a room that is off the allowlist
+            try:
+                return self.room(alias)["title"]
+            except KakaoError:
+                return None
+
+        def closed(alias):
+            return failing.get(alias, {}).get("code") == "room_not_open"
+
+        def read(alias, cause):
+            wanted, began = due.pop(alias, None), clock()
+            poll(alias)
+            last[alias] = clock()
+            for room in flashed:   # no flash is handed over during a read, so a burst is told by listening time
+                flashed[room] += last[alias] - began
+            if wanted is not None and cause == "backup":   # the flash keeps its own read: no sooner than this
+                due[alias] = max(wanted, last[alias] + SIGNAL_GAP)
+            ok = alias not in failing
+            reads[cause] += ok
+            if ok:
+                retried.discard(alias)
+            return ok
+
+        def flash(alias, now):
+            again = alias in flashed and now - flashed[alias] <= SIGNAL_BURST
+            flashed[alias] = now
+            if not again:        # a new burst: soon, but never within SIGNAL_GAP of the last read
+                due[alias] = min(due.get(alias, math.inf), max(now + SIGNAL_SETTLE, last[alias] + SIGNAL_GAP))
+            elif alias not in due:   # still flashing after its read: once more, later
+                due[alias] = last[alias] + SIGNAL_REPEAT
+
+        self._never_open = True
+        try:
+            with self.win.attention() as signals:
+                for alias in rooms:
+                    read(alias, "start")
+                deadline = clock() + duration if duration else None
+                looked = clock()             # when the windows of closed rooms were last looked for
+                while deadline is None or clock() < deadline:
+                    now = clock()
+                    shut = [alias for alias in rooms if closed(alias)]
+                    if shut and now - looked >= SIGNAL_GAP:   # no clipboard: only the list of open chat windows
+                        looked, shown = now, self.win.chat_windows()
+                        for alias in shut:
+                            if title(alias) in shown:
+                                read(alias, "opened")
+                    for alias in rooms:
+                        wanted = due.get(alias, math.inf)
+                        if closed(alias) or now < min(wanted, last[alias] + interval):
+                            continue
+                        if wanted <= now:
+                            if not read(alias, "signal") and alias not in retried \
+                                    and failing[alias]["code"] not in ("room_not_open", "room_not_allowed"):
+                                retried.add(alias)   # one retry; after it, the backup turns and their skip rule
+                                due[alias] = clock() + SIGNAL_REPEAT
+                            continue
+                        fail = failing.get(alias)
+                        if fail and (fail["code"] == "room_not_allowed" or fail["skip"]):  # the polling watch's rule
+                            fail["skip"] -= bool(fail["skip"])
+                            last[alias] = now
+                            continue
+                        read(alias, "backup")
+                    times = [min(due.get(alias, math.inf), last[alias] + interval) for alias in rooms if not closed(alias)]
+                    times += [looked + SIGNAL_GAP] if any(closed(alias) for alias in rooms) else []
+                    times += [deadline] if deadline is not None else []
+                    timeout = max(0, min(times) - clock())
+                    handles = signals.wait(timeout)
+                    now = clock(0 if handles else timeout)   # an empty wait took all of its time
+                    if handles:              # matched afresh each time: no handle is kept between waits
+                        shown = self.win.chat_windows()
+                        for alias in rooms:
+                            if set(shown.get(title(alias), ())) & set(handles):
+                                flash(alias, now)
+                stopped = "duration"
+        except KeyboardInterrupt:
+            stopped = "signal"
+            raise
+        finally:
+            self._never_open = False
+            note({"type": "summary", "reads": reads, "stopped": stopped})
 
     def full(self, alias):
         """The full text of the room's last message, opening its viewer when KakaoTalk cut it at about 500 characters."""

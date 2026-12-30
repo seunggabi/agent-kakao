@@ -81,11 +81,13 @@ jobs:
       - run: python -m coverage run -p --source=agent_kakao tests/ocr_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/coverage_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/windows_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/winflash_check.py
       - name: passive popup checks (listen is refused on macOS; linux-listen runs them with X11)
         run: |
           python -m coverage run -p --source=agent_kakao tests/winsignals_check.py
           python -m coverage run -p --source=agent_kakao tests/listen_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/followups_check.py
+      - run: python -m coverage run -p --source=agent_kakao tests/watch_signal_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/untrusted_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/strict_check.py
       - run: python -m coverage run -p --source=agent_kakao tests/reply_react_check.py

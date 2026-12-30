@@ -70,6 +70,10 @@
 | `screen_locked` | 화면이 잠겼거나 GUI 세션이 없음(macOS: SSH 로그인, 로그인 창. 윈도우: 보안 데스크톱). 아무것도 하지 않음 | 잠금을 풀고(또는 데스크톱 세션에서) 다시 |
 | `background_unavailable` | `--background-only`: 방에 `approve`가 켜져 있거나, 채팅창이 맨 앞이거나 최소화됨, macOS에서 카톡이 맨 앞 등 뒤에서 할 수 없음 | 메시지의 이유를 고치거나 `--background-only` 없이 실행 |
 | `background_unsupported` | 이 플랫폼에는 `--background-only`가 없음 | `--background-only` 없이 실행 |
+| `signal_unsupported` | `watch --on-signal`: 이 플랫폼(또는 이 Windows)에는 창 깜빡임 신호가 없음. 아무것도 읽지 않음 | `--on-signal` 없이 실행 |
+| `signal_hook_failed` | `watch --on-signal`, `listen`: 신호를 받도록 Windows에 등록하지 못함. `watch`는 아무것도 읽지 않고 끝남 | 데스크톱 세션에서 다시 실행. `watch`는 계속되면 `--on-signal` 없이 실행 |
+| `signal_pump_failed` | `watch --on-signal`, `listen`: 신호를 기다리다 실패해 멈춤 | 다시 실행. `watch`는 계속되면 `--on-signal` 없이 실행 |
+| `room_not_open` | 방 창이 열려 있지 않고 `auto_open`이 꺼져 있음. `watch --on-signal`과 `--background-only`는 `auto_open`이 켜져 있어도 방을 열지 않음 | 그 방을 자기 창으로 열어 둠 |
 | `webhook_refused` | `watch --webhook`: 원격 주소로 가는 http이거나 URL이 아님. `listen --webhook`은 주소 속 아이디·비밀번호도 거부 | HTTPS 주소나 이 PC(localhost)로 가는 http를 씀 |
 | `no_accessibility` | 명령을 실행하는 앱에 손쉬운 사용 권한이 없음 | 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 켜고 앱을 다시 시작 |
 | `no_screen_recording` | macOS `screenshot`·`photo`: 화면 기록 권한이 없음 | 시스템 설정 → 개인정보 보호 및 보안 → 화면 기록에서 켬 |

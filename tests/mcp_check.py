@@ -138,6 +138,16 @@ def test_unknown_and_private_arguments_are_dropped():
             "MCP always gets a bounded watch"
 
 
+def test_on_signal_cannot_be_turned_on_over_mcp():
+    with room({"a": ROOM}) as c:
+        seen = []
+        c.b.watch = lambda *args, **kw: seen.append((len(args), args[2], kw)) or {"untrusted": True, "events": []}
+        replies, _ = serve(c, LIST, call(2, "kakao_watch", {"on_signal": True, "_on_signal": True}))
+        assert seen == [(9, 15, {})], "the nine arguments of a polling watch, whatever the caller asks for"
+        tool = next(t for t in replies[1]["result"]["tools"] if t["name"] == "kakao_watch")
+        assert "on_signal" not in tool["inputSchema"]["properties"]
+
+
 def test_open_ended_numbers_are_clamped():
     with room({"a": ROOM}) as c:
         seen = {}
