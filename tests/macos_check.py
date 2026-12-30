@@ -366,6 +366,12 @@ m = mac.parse_cell([("AXButton", None, None, "프로필"), ("AXStaticText", "갑
 assert (m["own"], m["name"], m["profile"], m["time"]) == (False, "갑", True, "오후 1:00"), "a profile row is never own"
 m = mac.parse_cell([own_area, ("AXStaticText", "수정됨", None, None), ("AXStaticText", "오전 9:03, 안읽음 1", None, None)], C)
 assert (m["own"], m["time"], m["edited"], m["sender"]) == (True, "오전 9:03", True, mac.OWN_SENDER), m
+# With macOS set to 24-hour time KakaoTalk draws the clock without 오전/오후.
+for label, clock in (("10:28", "10:28"), ("9:03, 안읽음 1", "9:03"), ("00:05", "00:05"), ("23:59", "23:59")):
+    m = mac.parse_cell([own_area, ("AXStaticText", label, None, None)], C)
+    assert (m["body"], m["time"], m["extra"]) == (own_area[1], clock, []), (label, m)
+for label in ("안읽음 1", "10:28 회의"):
+    assert mac.parse_cell([own_area, ("AXStaticText", label, None, None)], C)["time"] is None, label
 m = mac.parse_cell([left_area], C)
 assert (m["own"], m["time"], m["sender"]) == (False, None, None), "incoming senders are filled in by the transcript"
 assert mac.parse_cell([("AXTextArea", "x", None, None)], C)["own"] is None, "no frame: side unknown, never own"
