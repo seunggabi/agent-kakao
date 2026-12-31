@@ -16,7 +16,7 @@ agent-kakao — это CLI и MCP-сервер, который управляе�
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-seunggabi-agent-kakao-6665c421/badge.svg)](https://www.tensorblock.co/mcp/servers/github-seunggabi-agent-kakao-6665c421)
 
 
-[Быстрый старт](#quick-start) · [Подключение AI-агента](#connect-an-ai-agent) · [Разрешения и значения по умолчанию](#permissions-and-defaults) · [Документация](#documentation) · [Сайт](https://seunggabi.github.io/agent-kakao/en/)
+[Быстрый старт](#quick-start) · [Подключение AI-агента](#connect-an-ai-agent) · [Разрешения и значения по умолчанию](#permissions-and-defaults) · [Документация](#documentation) · [Сайт](https://seunggabi.com/agent-kakao/en/)
 
 [한국어](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [ไทย](README.th.md)
 
@@ -270,7 +270,7 @@ Use agent-kakao for KakaoTalk. Before the first use, run agent-kakao skills get 
 | Выход из чатов и очистка каналов | Да, очистка каналов экспериментальная | Нет |
 | Окружение | Некоторые действия в интерфейсе рассчитаны на светлую тему и масштаб 100% | Нужен «Универсальный доступ», а для снимков экрана ещё и «Запись экрана» |
 
-Относится к `v1.9.0`. [Фокус и работа с буфером обмена](docs/TROUBLESHOOTING.en.md#how-it-works) · [Сравнение с другими инструментами для KakaoTalk](https://seunggabi.github.io/agent-kakao/en/#compare)
+Относится к `v1.9.0`. [Фокус и работа с буфером обмена](docs/TROUBLESHOOTING.en.md#how-it-works) · [Сравнение с другими инструментами для KakaoTalk](https://seunggabi.com/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 ## Документация
