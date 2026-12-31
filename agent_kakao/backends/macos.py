@@ -833,16 +833,26 @@ class MacOS:
         raise KakaoError("room_not_found", f"채팅방 열기 was pressed but no chat window with this title came up.{note}")
 
     @staticmethod
-    def _list_rows(table):
+    def _list_rows(table, target=None):
         """Chat-list rows: the title (first static text in the cell) and the texts after it (time, flags, unread).
         The preview is a text field and never read."""
-        return [MacOS._list_row(i, row) for i, row in enumerate(r for r in _kids(table) if _str(r, "AXRole") == "AXRow")]
+        rows = (r for r in _kids(table) if _str(r, "AXRole") == "AXRow")
+        return [item for i, row in enumerate(rows) if (item := MacOS._list_row(i, row, target)) is not None]
 
     @staticmethod
-    def _list_row(index, row):
+    def _list_row(index, row, target=None):
         cells = [c for c in _kids(row) if _str(c, "AXRole") == "AXCell"]
-        texts = [_str(k, "AXValue") for k in _kids(cells[0]) if _str(k, "AXRole") == "AXStaticText"] if cells else []
-        texts = [t for t in texts if t is not None]
+        texts = []
+        for child in (_kids(cells[0]) if cells else []):
+            if _str(child, "AXRole") != "AXStaticText":
+                continue
+            value = _str(child, "AXValue")
+            if value is None:
+                continue
+            # Skip remote AX calls for unrelated flags, but still scan every title for duplicates.
+            if not texts and target is not None and not MacOS._matches(value, target):
+                return None
+            texts.append(value)
         flags = " ".join(texts[1:])
         unread = next((int(m[1]) for t in texts[1:] if (m := UNREAD_RE.fullmatch(t.strip()))), 0)
         return {"index": index, "row": row, "cell": cells[0] if cells else None, "texts": texts,
@@ -872,12 +882,13 @@ class MacOS:
         return _str(texts[0], "AXValue") if texts else None
 
     def _find_row(self, table, title, required=True):
-        rows = [{**r, "want": title} for r in self._list_rows(table)
+        rows = [{**r, "want": title} for r in self._list_rows(table, title)
                 if r["cell"] is not None and self._matches(r["title"], title)]
         if len(rows) > 1:
             raise KakaoError("room_ambiguous", "several chat-list rows have this title; nothing was done")
         if not rows and required:
-            raise KakaoError("room_not_found", "no chat-list row with exactly this title among the loaded rows")
+            raise KakaoError("room_not_found", "no chat-list row with exactly this title among the loaded rows; "
+                             "check the exact title in the chat list or open the room separately for reading")
         return rows[0] if rows else None
 
     def _main_window(self, app):
