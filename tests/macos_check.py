@@ -708,6 +708,46 @@ room.table.kids[-2:-1] = []
 area.on["AXShowMenu"] = real_show
 room._show_menu = real_show
 
+# The open menu goes stale before the press (live, 26.10.0): a reversible item is pressed on a menu opened anew, once.
+def stale_menus(times):
+    left = [times]
+
+    def show(a):
+        real_show(a)
+        if left[0]:
+            left[0] -= 1
+            for k in room.menu.kids:
+                k.attr = lambda name, default=None, k=k: k.a.get(name, default)  # it still reads; only the press fails
+                k.stale = True
+    return show
+
+
+area.on["AXShowMenu"], room.pressed_items = stale_menus(1), []
+win.edit_last(h, "타임아웃", "타임아웃 고침")
+assert room.pressed_items == ["수정"] and area.a["AXValue"] == "타임아웃 고침"
+area.a["AXValue"] = "타임아웃"
+for call in (lambda: win.edit_last(h, "타임아웃", "새"), lambda: win.unsend_last(h, False, "타임아웃")):
+    area.on["AXShowMenu"], room.pressed_items = stale_menus(2), []
+    assert code(call) == "menu_not_found" and room.pressed_items == []
+    assert not [k for k in area.kids if k.a["AXRole"] == "AXMenu"], "no menu is left open"
+# 모두에게서 삭제 cannot be undone and may have acted before the error: never pressed twice, Bridge reads the outcome.
+area.on["AXShowMenu"], room.pressed_items = stale_menus(1), []
+win.unsend_last(h, True, "타임아웃")
+assert room.pressed_items == [] and area.done.count("AXShowMenu") and room.last_area() is area
+win._cancel(room.menu)
+area.on["AXShowMenu"] = real_show
+# With the menu open only the end of the chat is read again: reading a long chat takes seconds.
+first, reads = room.table.kids[0], []
+first.kids[0].a["before"] = lambda: reads.append(1)
+target = win._locate(h, "타임아웃", "changed")
+menu = win._menu(target["el"])
+assert reads
+reads.clear()
+win._still_last(h, target, menu)
+assert reads == [], "older rows are not read while the menu is open"
+win._cancel(menu)
+del first.kids[0].a["before"]
+
 # Edit mode that does not show the original: 닫기, nothing typed.
 room.edit_btn.done, room.input.sets = [], []
 orig_item = room._item
@@ -1011,6 +1051,8 @@ got = w.unread_rooms(limit=8)
 assert got == {"rooms": [{"title": "새 글 방", "row": 1, "unread": 23}, {"title": "둘", "row": 2, "unread": 1}],
                "channels": 0, "other_rows": 0, "unnamed": 0, "filter_reset": None, "channelsDetected": False}, got
 assert chat.pressed == [] and w.unread_rooms(limit=1)["rooms"] == [{"title": "새 글 방", "row": 1, "unread": 23}]
+capped, _ = lister(["가", {"title": "많은 방", "unread": "300+"}])
+assert capped.unread_rooms()["rooms"] == [{"title": "많은 방", "row": 1, "unread": 300}], "a capped count is unread too"
 # Channel rooms (#34): a row channel_row() calls a channel is counted, not named, as on Windows; it is filtered
 # before the limit. Until a channel row has been inspected live the hook says None and nothing is hidden.
 assert mac.channel_row(["새 글 방", "안읽음 23"]) is None
