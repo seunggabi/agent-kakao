@@ -146,7 +146,8 @@ assert facts == {"unread": 35, "memberCount": 102, "time": "오후 1:42", "muted
 assert L.row_facts(["어제"]) == {"unread": 0, "memberCount": None, "time": "어제", "muted": False, "pinned": False}
 assert L.row_facts(["1,024명", "11월 3일"])["memberCount"] == 1024
 assert L.row_facts(["2025. 11. 3."])["time"] == "2025. 11. 3."
-assert L.row_facts(["안읽음 999+"])["unread"] is None, "a count it cannot read is null, not 0"
+assert L.row_facts(["안읽음 300+"])["unread"] == 300 and L.row_facts(["안읽음 5, 멘션"])["unread"] == 5
+assert L.row_facts(["안읽음 많음"])["unread"] is None, "a count it cannot read is null, not 0"
 unknown = L.row_facts(["Yesterday, Muted"])
 assert unknown["muted"] is None and unknown["pinned"] is None and unknown["time"] is None, "another language: unknown"
 assert L.room_entry([]) is None and L.room_entry([None, "어제"]) is None
@@ -426,6 +427,25 @@ finally:
     L.channel_row = mac.channel_row
 assert "모임" not in [r["title"] for r in hidden["rooms"]] and hidden["channels"] == 1 and hidden["channelsDetected"]
 assert len(hidden["rooms"]) == len(got["rooms"]) - 1
+
+# unread reads the 안읽음 folder and switches back; without that folder, or when it cannot be shown, the whole list.
+ui = Lists(FOLDERS)
+w = backend(ui.el, Clock())
+got = w.unread_rooms(1)
+assert (got["rooms"], got["left_out"], got["filter_reset"]) == ([{"title": "모임", "row": 0, "unread": 3}], 1, True), got
+assert ui.selected == [ui.groups[0]] and ui.scroll.a["AXValue"] == 0.6
+for folders, frozen in ((FOLDERS[:1], False), (FOLDERS, True)):
+    ui = Lists(folders)
+    ui.frozen = frozen
+    got = backend(ui.el, Clock()).unread_rooms(8)
+    assert (got["rooms"], got["filter_reset"]) == ([{"title": "모임", "row": 1, "unread": 3}], None), got
+    assert ui.selected == [ui.groups[0]]
+# The folder bar is found without reading the chat list's rows: that took 17 s on a full list.
+ui = Lists(FOLDERS)
+main_window, asked = backend(ui.el, Clock()).chat_list_window(), []
+for r in ui.table.kids:
+    r.many = lambda *names: asked.append(names)
+assert len(L.folder_bar(main_window)[1]) == 3 and asked == []
 
 ui = Lists(FOLDERS)
 w = backend(ui.el, Clock())
