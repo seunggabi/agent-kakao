@@ -56,6 +56,7 @@ NO_HISTORY = "대화를 불러올 수 없습니다."
 LIST_ITEMS = {"read": "읽음 처리", "pin": "채팅방 상단 고정", "mute": "알림", "hide": "조용한 채팅방으로 보관",
               "leave": "채팅방 나가기"}
 MUTED_FLAG, PINNED_FLAG = "알림 끄기", "핀 설정됨"
+LIST_MAX = 200  # rows the chat list holds, even scrolled to its end (live, 26.10.0)
 UNREAD_RE = re.compile(r"안읽음\s*(\d+)\+?(?:,.*)?", re.S)  # a busy open chat shows "300+": read as 300, at least
 
 
@@ -903,13 +904,16 @@ class MacOS:
         return _str(texts[0], "AXValue") if texts else None
 
     def _find_row(self, table, title, required=True):
+        kids = _kids(table)
         rows = [{**r, "want": title} for r in self._list_rows(table, title)
                 if r["cell"] is not None and self._matches(r["title"], title)]
         if len(rows) > 1:
             raise KakaoError("room_ambiguous", "several chat-list rows have this title; nothing was done")
         if not rows and required:
+            older = (f"; KakaoTalk lists only the newest {LIST_MAX} rooms, so an older room is not there: open it by "
+                     "hand once, or pin it so that it always is") if len(kids) >= LIST_MAX else ""
             raise KakaoError("room_not_found", "no chat-list row with exactly this title among the loaded rows; "
-                             "check the exact title in the chat list or open the room separately for reading")
+                             f"check the exact title in the chat list or open the room separately for reading{older}")
         return rows[0] if rows else None
 
     def _main_window(self, app):
@@ -2281,11 +2285,16 @@ class MacOS:
 
     @_ax_errors
     def unread_rooms(self, limit=8):
-        """Rooms whose chat-list row shows `안읽음 N`, from the rows the list has loaded under whatever filter is
-        showing. Nothing is opened or marked read and no filter is touched. A row channel_row() calls a channel is
+        """Rooms whose chat-list row shows `안읽음 N`: from the 안읽음 folder, shown for a moment and switched back
+        (filter_reset), else from the rows the list has loaded under whatever filter is showing (filter_reset None).
+        Nothing is opened or marked read. A row channel_row() calls a channel is
         counted in `channels`, not named; it cannot tell yet (channelsDetected false), so channel rooms are listed
         like any room for now."""
-        rows = self._list_rows(self._list_table(self._main_window(self._app())))
+        from . import maclists
+        main = self._main_window(self._app())
+        if (out := maclists.unread_rooms(self, limit)) is not None:
+            return out
+        rows = self._list_rows(self._list_table(main))
         named = [(r, channel_row(r["texts"])) for r in rows if r["title"]]
         unread = [(r, k) for r, k in named if r["unread"]]
         rooms = [{"title": r["title"], "row": r["index"], "unread": r["unread"]} for r, k in unread if k is not True]

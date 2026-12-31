@@ -406,6 +406,11 @@ button. A window that does not have this shape is not closed.
   `새폴더 만들기`, `숨김`. It has no `조용한 채팅방으로 보관`, so `room hide` is refused there.
 - **Reading the whole list is slow**: about 50 ms a row, 10 s for 199 rows, because off-screen cells are built on
   demand. Scan once to prove a title unique, then read only that row again.
+- **The list holds 200 rooms at most**, also scrolled to its end (26.10.0): an older room is not in it, so its title is
+  not found until it gets a message, is pinned or is opened by hand. The room search needs KakaoTalk in front
+  (`편집 > 찾기` is disabled otherwise) and a real click (`검색` has no AX action), so it is not used.
+- **The folder bar is outside the list**: looking for it must skip the list's rows (17 s against 0.04 s). `unread` reads
+  the `안읽음` folder and switches back, 1.1 s against 8 s for the whole list.
 - **Read an element's attributes in one call** (`Element.many`, #147): every separate read costs 3 to 7 ms. A chat of
   65 rows went from 4.7 s to under 2 s and the list of 199 rows from 14 s to 10 s, with the same result.
 

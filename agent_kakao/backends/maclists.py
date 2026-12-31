@@ -13,10 +13,12 @@ Folders: above the chat list sits an AXList titled `채팅방 폴더` whose sect
 `<name> 폴더` or `<name> 폴더, 새로운 메시지 N개`. Its AXSelectedChildren is settable: setting it switches the folder,
 and the chat-list table reloads in place."""
 import re
+import sys
 
 from ..errors import KakaoError
 from .ax import AXFailure
-from .macos import MAX_DEPTH, OWN_CHAT_PREFIX, SKIP_ROLES, _get, _kids, _node, _quiet, _scan, _str, _walk, channel_row
+from .macos import (MAX_DEPTH, OWN_CHAT_PREFIX, SKIP_ROLES, UNREAD_RE, _get, _kids, _node, _quiet, _scan, _str, _walk,
+                    channel_row)
 
 MEMBER_TITLE_RE = re.compile(r"대화상대 (\d+)명")
 BADGE_SELF, BADGE_OWNER, BADGE_STAFF = "badge me", "badge openchat king", "badge openchat staff"
@@ -27,6 +29,7 @@ PRESS_WAITS_S = (0.7, 0.7, 1.5)  # KakaoTalk ignores a press for about 0.5 s aft
 LATE_LOOK_S, LATE_WATCH_S = 0.25, 3.0
 CLOSE_WAIT_S, CLOSE_RETRY_S = 1.0, 0.5
 FOLDER_BAR, FOLDER_SUFFIX, FOLDER_UNREAD = "채팅방 폴더", " 폴더", ", 새로운 메시지 "
+UNREAD_FOLDER = "안읽음"
 SWITCH_WAIT_S, RESTORE_WAIT_S, SETTLE_S, SIGNATURE_ROWS = 2.0, 3.0, 0.1, 8
 ROOM_ROWS_MAX = 300
 MUTED_FLAG, PINNED_FLAG = "알림 끄기", "핀 설정됨"
@@ -95,8 +98,8 @@ def row_facts(labels):
     for label in labels:
         label = (label or "").strip()
         if label.startswith("안읽음"):
-            n = label[len("안읽음"):].strip()
-            out["unread"] = int(n) if n.isdigit() else None
+            n = UNREAD_RE.fullmatch(label)
+            out["unread"] = int(n[1]) if n else None
             continue
         if label.endswith("명") and label[:-1].replace(",", "").isdigit():
             out["memberCount"] = int(label[:-1].replace(",", ""))
@@ -242,8 +245,14 @@ def search_active(main):
 
 def folder_bar(main):
     """(bar, [{"name", "unread", "group"}], selected index or None)."""
-    bars = [el for el in _walk(main, 0, MAX_DEPTH)
-            if _str(el, "AXRole") == "AXList" and _str(el, "AXTitle") == FOLDER_BAR]
+    bars, stack = [], [(0, main)]
+    while stack:
+        depth, el = stack.pop()
+        role, kids, title = _node(el, "AXTitle")
+        if role == "AXList" and title == FOLDER_BAR:
+            bars.append(el)
+        if depth < MAX_DEPTH and role != "AXTable":  # the chat list's 200 rows take 17 s and hold no folder
+            stack.extend((depth + 1, k) for k in kids)
     if len(bars) != 1:
         raise KakaoError("folders_unavailable", f"expected one folder bar, found {len(bars)}")
     groups = []
@@ -308,6 +317,21 @@ def read_rooms(table, limit, unread_only=False):
                 rooms.append(entry)
     return {"rooms": rooms[:limit], "other_rows": other, "more": len(rooms) > limit, "channels": channels,
             "channelsDetected": detected}
+
+
+def unread_rooms(mac, limit):
+    """MacOS.unread_rooms through the 안읽음 folder: a few rows instead of the whole list, and not only the newest
+    LIST_MAX rooms. None when the folder cannot be read and the previous one shows (again): the caller scans the list."""
+    try:
+        out = in_folder(mac, UNREAD_FOLDER, sys.maxsize, unread_only=True)
+    except KakaoError as e:
+        if e.code == "folder_not_restored":
+            raise
+        return None
+    rooms = [{"title": r["shown"], "row": i, "unread": r["unread"]} for i, r in enumerate(out["rooms"])]
+    return {"rooms": rooms[:limit], "left_out": len(rooms[limit:]), "channels": out["channels"],
+            "other_rows": out["other_rows"], "unnamed": 0, "filter_reset": out["folderRestored"],
+            "channelsDetected": out["channelsDetected"]}
 
 
 def _scroll_bar(table):
@@ -379,10 +403,12 @@ def in_folder(mac, folder, limit, unread_only=False):
         if changed:
             _select(mac, bar, folders[target]["group"], table, signature(table), SWITCH_WAIT_S)
         out = read_rooms(table, limit, unread_only)
-    except Exception as e:  # noqa: BLE001 - every failure after a switch goes through the restore and its report
+    except BaseException as e:  # noqa: BLE001 - every failure after a switch, Ctrl+C too, goes through the restore
         error = e
     if changed:
         restored = _restore(mac, bar, folders[original]["group"], table, scroll, position)
+    if error is not None and not isinstance(error, Exception):
+        raise error
     picked = folders[target]
     if changed and not restored:
         why = f" ({error})" if error is not None else ""
