@@ -16,7 +16,7 @@ agent-kakao は、Windows と macOS の KakaoTalk デスクトップアプリを
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-seunggabi-agent-kakao-6665c421/badge.svg)](https://www.tensorblock.co/mcp/servers/github-seunggabi-agent-kakao-6665c421)
 
 
-[クイックスタート](#quick-start) · [AI エージェントの接続](#connect-an-ai-agent) · [権限と既定値](#permissions-and-defaults) · [ドキュメント](#documentation) · [Web サイト](https://seunggabi.github.io/agent-kakao/en/)
+[クイックスタート](#quick-start) · [AI エージェントの接続](#connect-an-ai-agent) · [権限と既定値](#permissions-and-defaults) · [ドキュメント](#documentation) · [Web サイト](https://seunggabi.com/agent-kakao/en/)
 
 [한국어](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md) · [Русский](README.ru.md) · [ไทย](README.th.md)
 
@@ -273,7 +273,7 @@ MCP で送信するには、クライアント設定の `--tools read` を `--to
 | ルームの退出とチャンネルの整理 | 対応（チャンネルの整理は実験的） | 非対応 |
 | 動作環境 | 一部の UI 操作はライトテーマと 100% のスケーリングが前提 | アクセシビリティの許可が必要、キャプチャには画面収録の許可も必要 |
 
-`v1.9.0` 時点の情報です。[フォーカスとクリップボードの動作](docs/TROUBLESHOOTING.en.md#how-it-works) · [ほかの KakaoTalk ツールとの比較](https://seunggabi.github.io/agent-kakao/en/#compare)
+`v1.9.0` 時点の情報です。[フォーカスとクリップボードの動作](docs/TROUBLESHOOTING.en.md#how-it-works) · [ほかの KakaoTalk ツールとの比較](https://seunggabi.com/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 

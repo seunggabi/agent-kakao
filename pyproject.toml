@@ -13,7 +13,7 @@ requires-python = ">=3.11"
 keywords = ["kakaotalk", "kakao", "mcp", "mcp-server", "model-context-protocol", "ai-agent", "claude", "windows", "macos", "automation"]
 
 [project.urls]
-Homepage = "https://seunggabi.github.io/agent-kakao/"
+Homepage = "https://seunggabi.com/agent-kakao/"
 Repository = "https://github.com/seunggabi/agent-kakao"
 Issues = "https://github.com/seunggabi/agent-kakao/issues"
 Changelog = "https://github.com/seunggabi/agent-kakao/releases"

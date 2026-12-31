@@ -16,7 +16,7 @@ agent-kakao is a CLI and MCP server that controls the KakaoTalk desktop app on W
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-seunggabi-agent-kakao-6665c421/badge.svg)](https://www.tensorblock.co/mcp/servers/github-seunggabi-agent-kakao-6665c421)
 
 
-[Quick start](#quick-start) · [Connect an AI agent](#connect-an-ai-agent) · [Permissions and defaults](#permissions-and-defaults) · [Documentation](#documentation) · [Website](https://seunggabi.github.io/agent-kakao/en/)
+[Quick start](#quick-start) · [Connect an AI agent](#connect-an-ai-agent) · [Permissions and defaults](#permissions-and-defaults) · [Documentation](#documentation) · [Website](https://seunggabi.com/agent-kakao/en/)
 
 [한국어](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [ไทย](README.th.md)
 
@@ -267,7 +267,7 @@ To send over MCP, change `--tools read` to `--tools send` in your client configu
 | Leave rooms and clean up channels | Yes, channel cleanup is experimental | No |
 | Environment | Some UI actions expect the light theme and 100% scaling | Accessibility required, plus Screen Recording for captures |
 
-Applies to `v1.9.0`. [Focus and clipboard behavior](docs/TROUBLESHOOTING.en.md#how-it-works) · [Comparison with other KakaoTalk tools](https://seunggabi.github.io/agent-kakao/en/#compare)
+Applies to `v1.9.0`. [Focus and clipboard behavior](docs/TROUBLESHOOTING.en.md#how-it-works) · [Comparison with other KakaoTalk tools](https://seunggabi.com/agent-kakao/en/#compare)
 
 ## Documentation
 

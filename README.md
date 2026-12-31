@@ -16,7 +16,7 @@ agent-kakao는 Windows와 macOS의 카카오톡 앱을 조작하는 CLI이자 MC
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-seunggabi-agent-kakao-6665c421/badge.svg)](https://www.tensorblock.co/mcp/servers/github-seunggabi-agent-kakao-6665c421)
 
 
-[빠른 시작](#빠른-시작) · [AI 에이전트 연결](#ai-에이전트-연결) · [권한과 기본값](#권한과-기본값) · [문서](#문서) · [홈페이지](https://seunggabi.github.io/agent-kakao/)
+[빠른 시작](#빠른-시작) · [AI 에이전트 연결](#ai-에이전트-연결) · [권한과 기본값](#권한과-기본값) · [문서](#문서) · [홈페이지](https://seunggabi.com/agent-kakao/)
 
 [English](README.en.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [ไทย](README.th.md)
 
@@ -267,7 +267,7 @@ MCP로 보내려면 클라이언트 설정의 `--tools read`를 `--tools send`�
 | 방 나가기, 채널 정리 | 지원, 채널은 실험 기능 | 미지원 |
 | 실행 환경 | 일부 화면 조작은 밝은 테마와 100% 배율 기준 | 손쉬운 사용 권한 필요, 캡처에는 화면 기록 권한도 필요 |
 
-`v1.9.0` 기준입니다. [포커스와 클립보드 사용](docs/TROUBLESHOOTING.md#동작-원리) · [다른 카카오톡 도구와 비교](https://seunggabi.github.io/agent-kakao/#compare)
+`v1.9.0` 기준입니다. [포커스와 클립보드 사용](docs/TROUBLESHOOTING.md#동작-원리) · [다른 카카오톡 도구와 비교](https://seunggabi.com/agent-kakao/#compare)
 
 ## 문서
 

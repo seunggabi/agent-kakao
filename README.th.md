@@ -16,7 +16,7 @@ agent-kakao เป็น CLI และ MCP server ที่ควบคุมแ
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-seunggabi-agent-kakao-6665c421/badge.svg)](https://www.tensorblock.co/mcp/servers/github-seunggabi-agent-kakao-6665c421)
 
 
-[เริ่มต้นใช้งาน](#quick-start) · [เชื่อม AI agent](#connect-an-ai-agent) · [สิทธิ์และค่าเริ่มต้น](#permissions-and-defaults) · [เอกสาร](#documentation) · [เว็บไซต์](https://seunggabi.github.io/agent-kakao/en/)
+[เริ่มต้นใช้งาน](#quick-start) · [เชื่อม AI agent](#connect-an-ai-agent) · [สิทธิ์และค่าเริ่มต้น](#permissions-and-defaults) · [เอกสาร](#documentation) · [เว็บไซต์](https://seunggabi.com/agent-kakao/en/)
 
 [한국어](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Русский](README.ru.md)
 
@@ -270,7 +270,7 @@ agent ที่เข้าถึง shell ได้สามารถรัน 
 | ออกจากห้องและล้างช่อง (channel) | ได้ การล้างช่องยังเป็นฟีเจอร์ทดลอง | ไม่ได้ |
 | สภาพแวดล้อม | การทำงานกับ UI บางอย่างต้องใช้ธีมสว่างและสเกล 100% | ต้องให้สิทธิ์ Accessibility และต้องให้สิทธิ์ Screen Recording เพิ่มเมื่อจับภาพหน้าจอ |
 
-ใช้กับ `v1.9.0` [การทำงานของโฟกัสและคลิปบอร์ด](docs/TROUBLESHOOTING.en.md#how-it-works) · [เปรียบเทียบกับเครื่องมือ KakaoTalk อื่นๆ](https://seunggabi.github.io/agent-kakao/en/#compare)
+ใช้กับ `v1.9.0` [การทำงานของโฟกัสและคลิปบอร์ด](docs/TROUBLESHOOTING.en.md#how-it-works) · [เปรียบเทียบกับเครื่องมือ KakaoTalk อื่นๆ](https://seunggabi.com/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 ## เอกสาร
