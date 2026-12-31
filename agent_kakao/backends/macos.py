@@ -2280,7 +2280,7 @@ class MacOS:
         named = [(r, channel_row(r["texts"])) for r in rows if r["title"]]
         unread = [(r, k) for r, k in named if r["unread"]]
         rooms = [{"title": r["title"], "row": r["index"], "unread": r["unread"]} for r, k in unread if k is not True]
-        return {"rooms": rooms[:limit], "channels": sum(1 for _, k in unread if k is True),
+        return {"rooms": rooms[:limit], "left_out": len(rooms[limit:]), "channels": sum(1 for _, k in unread if k is True),
                 "other_rows": sum(1 for r in rows if not r["title"]), "unnamed": 0, "filter_reset": None,
                 "channelsDetected": any(k is not None for _, k in named)}
 
