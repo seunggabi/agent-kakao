@@ -768,6 +768,8 @@ MAX_TIMEOUT, MAX_N = 600, 500
 
 def checked(args, arguments):
     """Validate MCP arguments against the command's schema and clamp the open-ended ones."""
+    if not isinstance(arguments, dict):
+        raise KakaoError("invalid_args", "arguments must be an object")
     if "background_only" in arguments or "background-only" in arguments:
         raise KakaoError("invalid_args", "--background-only is CLI only")
     out = {}
@@ -800,6 +802,16 @@ def mcp_profile(bridge, flag=None):
     return profile
 
 
+def _call_mcp_tool(bridge, tool, arguments):
+    name, _, args = tool
+
+    def invoke():
+        values = checked(args, arguments)
+        return locked(bridge, name, lambda: COMMANDS[name][3](bridge, values))()
+
+    return envelope(name, invoke)
+
+
 def serve_mcp(bridge, profile="all"):
     """Stdio MCP: one tool per command that has an MCP description, returning the same envelope. A profile other
     than all lists only its tools; calling a known tool outside it returns error tool_not_in_profile."""
@@ -824,6 +836,9 @@ def serve_mcp(bridge, profile="all"):
         if "id" not in req:
             continue
         method, params = req.get("method"), req.get("params") or {}
+        if method == "tools/call" and not isinstance(params.get("name"), str):
+            reply(req["id"], error={"code": -32602, "message": "tool name must be a string"})
+            continue
         if method == "tools/call" and params.get("name") in every and params.get("name") not in tools:
             def refuse():
                 raise KakaoError("tool_not_in_profile", f"{params['name']} is not in the {profile} tool profile; a "
@@ -849,9 +864,7 @@ def serve_mcp(bridge, profile="all"):
                 "type": "object", "properties": {a[0].lstrip("-").replace("-", "_"): {**a[1], "description": a[2]} for a in args},
                 "required": [a[0] for a in args if not a[0].startswith("-")]}} for t, (_, d, args) in tools.items()]}
         elif method == "tools/call":
-            name, _, args = tools[params["name"]]
-            arguments = params.get("arguments") or {}
-            out = envelope(name, locked(bridge, name, lambda: COMMANDS[name][3](bridge, checked(args, arguments if isinstance(arguments, dict) else {}))))
+            out = _call_mcp_tool(bridge, tools[params["name"]], params.get("arguments", {}))
             result = {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}], "isError": not out["ok"]}
         else:
             reply(req["id"], error={"code": -32601, "message": f"unknown method: {method}"})
