@@ -56,7 +56,7 @@ NO_HISTORY = "대화를 불러올 수 없습니다."
 LIST_ITEMS = {"read": "읽음 처리", "pin": "채팅방 상단 고정", "mute": "알림", "hide": "조용한 채팅방으로 보관",
               "leave": "채팅방 나가기"}
 MUTED_FLAG, PINNED_FLAG = "알림 끄기", "핀 설정됨"
-UNREAD_RE = re.compile(r"안읽음\s*(\d+)(?:,.*)?", re.S)
+UNREAD_RE = re.compile(r"안읽음\s*(\d+)\+?(?:,.*)?", re.S)  # a busy open chat shows "300+": read as 300, at least
 
 
 def channel_row(texts):
@@ -920,11 +920,13 @@ class MacOS:
 
     # --- reading ---
 
-    def _rows(self, window, table):
+    def _rows(self, window, table, tail=False):
+        """The message table's rows, parsed. With tail only the last row that is not the closing one, and what is
+        below it: reading a whole chat takes seconds."""
         frame = _frame(window)
         bounds = (frame[0], frame[0] + frame[2]) if frame else None
         out = []
-        for row in _kids(table):
+        for row in reversed(_kids(table)) if tail else _kids(table):
             if _str(row, "AXRole") != "AXRow":
                 continue
             items, els, depths = [], [], []
@@ -937,7 +939,9 @@ class MacOS:
             parsed["cell"] = cell
             parsed["checks"] = [(el, bool(it[1])) for it, el in zip(items, els) if it[0] == "AXCheckBox"]
             out.append(parsed)
-        return out
+            if tail and parsed["kind"] != "end":
+                break
+        return out[::-1] if tail else out
 
     @_ax_errors
     def read_raw(self, hwnd):
@@ -1566,16 +1570,33 @@ class MacOS:
         raise KakaoError(unavailable, f"the menu offers no enabled {title}; nothing was clicked")
 
     def _still_last(self, hwnd, target, menu):
-        """Right before the press: the same text area is still the last row and says the same."""
+        """Right before the press: the same text area is still the last row and says the same. Only the end of the
+        chat is read: the open menu can go stale while a long chat is read whole."""
         try:
             parts = self._chat(hwnd)
-            now = self._target(self._rows(hwnd.element, parts["table"]))
+            now = self._target(self._rows(hwnd.element, parts["table"], tail=True))
             same = now["el"] == target["el"] and _norm(now["body"]) == _norm(target["body"])
         except (KakaoError, AXFailure):
             same = False
         if not same:
             self._cancel(menu)
             raise KakaoError("bubble_not_last", "the chat changed while the menu was open; nothing was changed")
+
+    def _press_mode_item(self, hwnd, target, title, entered):
+        """Press an item of the target's menu that only enters a mode (수정, 나에게서만 삭제). When the item went stale
+        and entered() stays false, nothing was pressed: the menu is opened anew, once."""
+        for _ in range(2):
+            menu = self._menu(target["el"])
+            item = self._item(menu, title)
+            self._still_last(hwnd, target, menu)
+            try:
+                item.perform("AXPress")
+                return
+            except AXFailure as e:
+                if e.code != ax.INVALID or self._wait(entered, limit=0.5):
+                    return  # judged by whether the mode shows
+            self._cancel(menu)
+        raise KakaoError("menu_not_found", "the menu closed before the press; nothing was changed")
 
     def _locate(self, hwnd, expected, what):
         parts = self._chat(hwnd)
@@ -1649,10 +1670,7 @@ class MacOS:
         self._encodable(text)
         target = self._locate(hwnd, original, "changed")
         body = _norm(target["body"])
-        menu = self._menu(target["el"])
-        item = self._item(menu, EDIT)
-        self._still_last(hwnd, target, menu)
-        _quiet(item.perform, "AXPress")
+        self._press_mode_item(hwnd, target, EDIT, lambda: self._chat(hwnd)["banner"])
         parts = self._edit_mode(hwnd, body)
         if parts is None:
             self._back_out(hwnd, (body,))
@@ -1690,13 +1708,14 @@ class MacOS:
         message, 확인, then a sheet whose texts must read exactly as expected before 삭제. Any surprise backs out with
         취소 (the sheet, then the mode) and raises; after 삭제 nothing raises."""
         target = self._locate(hwnd, expected, "deleted")
+        if not everyone:
+            self._press_mode_item(hwnd, target, ONLY_ME, lambda: self._selection(hwnd))
+            self._delete_for_me(hwnd, target)
+            return
         menu = self._menu(target["el"])
-        item = self._item(menu, EVERYONE if everyone else ONLY_ME,
-                          "unsend_unavailable" if everyone else "menu_unexpected")
+        item = self._item(menu, EVERYONE, "unsend_unavailable")
         self._still_last(hwnd, target, menu)
         _quiet(item.perform, "AXPress")
-        if not everyone:
-            self._delete_for_me(hwnd, target)
 
     def _selection(self, hwnd):
         """The window's selection-mode parts, or None."""
