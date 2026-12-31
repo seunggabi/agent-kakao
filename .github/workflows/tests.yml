@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# A new commit of a pull request replaces its older run. Each commit of main keeps its own.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   linux-listen:
     permissions:
