@@ -2246,9 +2246,19 @@ class Bridge:
         try:
             with tmp:
                 json.dump(value, tmp, ensure_ascii=False, indent=indent)
-            os.replace(tmp.name, path)
+            for attempt in range(5):
+                try:
+                    os.replace(tmp.name, path)  # a reader never sees a half-written file
+                    return
+                except PermissionError:  # Windows: another process has the file open for a moment
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.05)
         finally:
-            pathlib.Path(tmp.name).unlink(missing_ok=True)
+            try:
+                pathlib.Path(tmp.name).unlink(missing_ok=True)  # gone after a replace; after a failure, never left behind
+            except OSError:
+                pass
 
     def files(self, limit=20, kind=None):
         """List what KakaoTalk saved to its download folder, newest first. On unless config sets files: false; the

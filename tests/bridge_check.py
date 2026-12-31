@@ -385,6 +385,21 @@ def test_failed_state_replace_preserves_previous_state():
         assert not list(c.b.data.glob("state.json.*.tmp"))
 
 
+def test_state_replace_waits_for_a_reader_on_windows():
+    from unittest.mock import patch
+    real, calls = os.replace, []
+
+    def busy_twice(src, dst):
+        calls.append(dst)
+        if len(calls) < 3:
+            raise PermissionError("in use")
+        real(src, dst)
+    with room({}) as c:
+        with patch("os.replace", side_effect=busy_twice), patch("time.sleep"):
+            c.b.mark_state("sent")
+        assert c.b.state()["sent"] and len(calls) == 3 and not list(c.b.data.glob("state.json.*.tmp"))
+
+
 def test_rooms_lists_open_state_and_send_switch():
     with room({"a": ROOM, "b": {"title": "닫힌 방", "send": False}}) as c:
         assert c.b.rooms() == [{"alias": "a", "title": "방", "open": True, "send": True},
