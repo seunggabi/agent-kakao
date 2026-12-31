@@ -748,6 +748,13 @@ for call in (lambda: win.edit_last(h, "타임아웃", "새"), lambda: win.unsend
     area.on["AXShowMenu"], room.pressed_items = stale_menus(2), []
     assert code(call) == "menu_not_found" and room.pressed_items == []
     assert not [k for k in area.kids if k.a["AXRole"] == "AXMenu"], "no menu is left open"
+# Giving up after a first press leaves a mode that shows late after all; before any press there is nothing to leave.
+left, seen = [], win._locate(h, "타임아웃", "changed")
+for menus, title, want in ((2, "수정", [1]), (0, "없는 항목", [])):
+    left.clear()
+    area.on["AXShowMenu"] = stale_menus(menus)
+    got = code(lambda: win._press_mode_item(h, seen, title, lambda: False, lambda: left.append(1)))
+    assert left == want and got is not None, (got, left)
 # 모두에게서 삭제 cannot be undone and may have acted before the error: never pressed twice, Bridge reads the outcome.
 area.on["AXShowMenu"], room.pressed_items = stale_menus(1), []
 win.unsend_last(h, True, "타임아웃")

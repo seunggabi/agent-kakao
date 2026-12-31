@@ -1617,13 +1617,19 @@ class MacOS:
             self._cancel(menu)
             raise KakaoError("bubble_not_last", "the chat changed while the menu was open; nothing was changed")
 
-    def _press_mode_item(self, hwnd, target, title, entered):
+    def _press_mode_item(self, hwnd, target, title, entered, leave):
         """Press an item of the target's menu that only enters a mode (수정, 나에게서만 삭제). When the item went stale
-        and entered() stays false, nothing was pressed: the menu is opened anew, once."""
-        for _ in range(2):
-            menu = self._menu(target["el"])
-            item = self._item(menu, title)
-            self._still_last(hwnd, target, menu)
+        and entered() stays false, nothing was pressed: the menu is opened anew, once. Giving up after that first
+        press calls leave(), for a mode that shows late after all."""
+        for again in (False, True):
+            try:
+                menu = self._menu(target["el"])
+                item = self._item(menu, title)
+                self._still_last(hwnd, target, menu)
+            except (KakaoError, AXFailure):
+                if again:
+                    leave()
+                raise
             try:
                 item.perform("AXPress")
                 return
@@ -1631,6 +1637,7 @@ class MacOS:
                 if e.code != ax.INVALID or self._wait(entered, limit=0.5):
                     return  # judged by whether the mode shows
             self._cancel(menu)
+        leave()
         raise KakaoError("menu_not_found", "the menu closed before the press; nothing was changed")
 
     def _locate(self, hwnd, expected, what):
@@ -1705,7 +1712,8 @@ class MacOS:
         self._encodable(text)
         target = self._locate(hwnd, original, "changed")
         body = _norm(target["body"])
-        self._press_mode_item(hwnd, target, EDIT, lambda: self._chat(hwnd)["banner"])
+        self._press_mode_item(hwnd, target, EDIT, lambda: self._chat(hwnd)["banner"],
+                              lambda: self._back_out(hwnd, (body,)))
         parts = self._edit_mode(hwnd, body)
         if parts is None:
             self._back_out(hwnd, (body,))
@@ -1744,7 +1752,8 @@ class MacOS:
         취소 (the sheet, then the mode) and raises; after 삭제 nothing raises."""
         target = self._locate(hwnd, expected, "deleted")
         if not everyone:
-            self._press_mode_item(hwnd, target, ONLY_ME, lambda: self._selection(hwnd))
+            self._press_mode_item(hwnd, target, ONLY_ME, lambda: self._selection(hwnd),
+                                  lambda: self._leave_selection(hwnd))
             self._delete_for_me(hwnd, target)
             return
         menu = self._menu(target["el"])
