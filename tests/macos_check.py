@@ -68,6 +68,22 @@ class El:
         value = value() if callable(value) else value
         return default if value is None else value
 
+    def many(self, *names):
+        self._alive()
+        out = []
+        for name in names:
+            if name in ("AXPosition", "AXSize"):
+                frame = self.frame
+                out.append(None if frame is None else tuple(frame[:2] if name == "AXPosition" else frame[2:]))
+                continue
+            try:
+                out.append(self.attr(name))
+            except AXFailure as e:
+                if e.code not in (-25200, -25205, -25212):
+                    raise
+                out.append(None)
+        return out
+
     def children(self):
         self._alive()
         if callable(self.a.get("before")):

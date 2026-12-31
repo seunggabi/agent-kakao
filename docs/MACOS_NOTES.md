@@ -404,8 +404,10 @@ button. A window that does not have this shape is not closed.
   `조용한 채팅방으로 보관` and `채팅방 나가기`.
 - **Your own chat's row menu is shorter**: `채팅방 열기`, `채팅방 이름 설정`, `채팅방 상단 고정`, `알림`, `읽음 처리`,
   `새폴더 만들기`, `숨김`. It has no `조용한 채팅방으로 보관`, so `room hide` is refused there.
-- **Reading the whole list is slow**: about 40 ms a row, 6 s for 157 rows, because off-screen cells are built on
+- **Reading the whole list is slow**: about 50 ms a row, 10 s for 199 rows, because off-screen cells are built on
   demand. Scan once to prove a title unique, then read only that row again.
+- **Read an element's attributes in one call** (`Element.many`, #147): every separate read costs 3 to 7 ms. A chat of
+  65 rows went from 4.7 s to under 2 s and the list of 199 rows from 14 s to 10 s, with the same result.
 
 Row texts, beyond the title: the member count (`22명`) for groups, the time or date with flags, and after the
 preview an unread text of the form `안읽음 23` (sometimes with a further flag after a comma).
