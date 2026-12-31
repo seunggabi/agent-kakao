@@ -424,10 +424,14 @@ class Bridge:
             result["background_restore_failed"] = True
         return result
 
-    def rooms(self):
-        open_titles = set(self.win.chat_windows())
-        return [{"alias": a, "title": r["title"], "open": r["title"] in open_titles, "send": bool(self.var(r, "send"))}
-                for a, r in self.config().get("rooms", {}).items()]
+    def rooms(self, offline=False):
+        open_titles = None if offline else set(self.win.chat_windows())
+        cfg = self.config()
+        default_send = cfg.get("defaults", {}).get("send", DEFAULTS["send"])
+        return [{"alias": alias, "title": room["title"],
+                 "open": None if offline else room["title"] in open_titles,
+                 "send": bool(room.get("send", default_send))}
+                for alias, room in cfg.get("rooms", {}).items()]
 
     def _me(self, alias, state=None):
         """Our sender name in this room. A backend that names our own messages with a fixed token (own_sender, read
@@ -449,8 +453,7 @@ class Bridge:
         return json.loads(path.read_text("utf-8")) if path.exists() else {"sends": [], "rooms": {}}
 
     def _save_state(self, state):
-        self.data.mkdir(parents=True, exist_ok=True)
-        self._state_path().write_text(json.dumps(state, ensure_ascii=False), "utf-8")
+        self._write_json(self._state_path(), state)
 
     def mark_state(self, key):
         """Set a true flag in state.json (read, change, write)."""
@@ -2233,14 +2236,27 @@ class Bridge:
                             "mode or clear the box in KakaoTalk before the next send"}
 
     def write_config(self, cfg):
-        self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.config_path.with_name(f"{self.config_path.name}.{os.getpid()}.tmp")
+        self._write_json(self.config_path, cfg, indent=2)
+
+    @staticmethod
+    def _write_json(path, value, indent=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", suffix=".tmp",
+                                          delete=False, mode="w", encoding="utf-8")
         try:
-            tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
-            os.replace(tmp, self.config_path)  # a reader never sees a half-written file
+            with tmp:
+                json.dump(value, tmp, ensure_ascii=False, indent=indent)
+            for attempt in range(5):
+                try:
+                    os.replace(tmp.name, path)  # a reader never sees a half-written file
+                    return
+                except PermissionError:  # Windows: another process has the file open for a moment
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.05)
         finally:
             try:
-                tmp.unlink(missing_ok=True)  # gone after a replace; after a failure, never left behind
+                pathlib.Path(tmp.name).unlink(missing_ok=True)  # gone after a replace; after a failure, never left behind
             except OSError:
                 pass
 

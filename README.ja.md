@@ -109,6 +109,7 @@ agent-kakao init
 ```sh
 agent-kakao allow-any --off
 agent-kakao add family "가족" --read-only
+agent-kakao rooms --offline
 agent-kakao doctor
 ```
 

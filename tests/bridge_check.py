@@ -358,6 +358,48 @@ def test_two_windows_with_one_title_is_ambiguous():
         assert code(lambda: c.b.read("a")) == "room_ambiguous"
 
 
+def test_offline_rooms_read_config_once_without_window_access():
+    with room({"a": ROOM, "b": {"title": "다른 방"}}) as c:
+        c.config(defaults={"send": False})
+        calls = []
+        original = c.b.config
+        c.b.config = lambda: calls.append(1) or original()
+        c.win.chat_windows = lambda: 1 / 0
+        rows = c.b.rooms(offline=True)
+        assert calls == [1] and [r["open"] for r in rows] == [None, None]
+        assert [r["send"] for r in rows] == [True, False]
+
+
+def test_failed_state_replace_preserves_previous_state():
+    from unittest.mock import patch
+    with room({}) as c:
+        c.b.mark_state("first")
+        with patch("os.replace", side_effect=OSError("write failed")):
+            try:
+                c.b.mark_state("second")
+            except OSError:
+                pass
+            else:
+                raise AssertionError("expected write failure")
+        assert c.b.state()["first"] and "second" not in c.b.state()
+        assert not list(c.b.data.glob("state.json.*.tmp"))
+
+
+def test_state_replace_waits_for_a_reader_on_windows():
+    from unittest.mock import patch
+    real, calls = os.replace, []
+
+    def busy_twice(src, dst):
+        calls.append(dst)
+        if len(calls) < 3:
+            raise PermissionError("in use")
+        real(src, dst)
+    with room({}) as c:
+        with patch("os.replace", side_effect=busy_twice), patch("time.sleep"):
+            c.b.mark_state("sent")
+        assert c.b.state()["sent"] and len(calls) == 3 and not list(c.b.data.glob("state.json.*.tmp"))
+
+
 def test_rooms_lists_open_state_and_send_switch():
     with room({"a": ROOM, "b": {"title": "닫힌 방", "send": False}}) as c:
         assert c.b.rooms() == [{"alias": "a", "title": "방", "open": True, "send": True},
