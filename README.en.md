@@ -107,6 +107,7 @@ Run `allow-any --off` because answering `n` in `init` does not turn off a `read_
 ```sh
 agent-kakao allow-any --off
 agent-kakao add family "가족" --read-only
+agent-kakao rooms --offline
 agent-kakao doctor
 ```
 

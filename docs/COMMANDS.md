@@ -39,10 +39,11 @@ agent-kakao status
 ### rooms
 
 ```text
-agent-kakao rooms [--folder FOLDER]
+agent-kakao rooms [--folder FOLDER] [--offline]
 ```
 
 - `--folder`: a chat-list folder by name, e.g. 안읽음 (see folders); macOS only
+- `--offline`: read the allowlist without contacting KakaoTalk; open is null; incompatible with folder
 
 ### folders
 

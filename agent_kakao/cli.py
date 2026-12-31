@@ -270,6 +270,16 @@ NARROW = [("--sender", {"type": "string"}, "only a message from this sender (the
           ("--date", {"type": "string"}, "only a message of this day, e.g. 2026-12-13 or 2026년 12월 13일"),
           ("--time", {"type": "string"}, "only a message of this minute, e.g. 오후 2:01 or 14:01")]
 FOLDER = ("--folder", {"type": "string"}, "a chat-list folder by name, e.g. 안읽음 (see folders); macOS only")
+
+
+def list_rooms(bridge, args):
+    if args.get("offline"):
+        if args.get("folder") is not None:
+            raise KakaoError("invalid_args", "--offline cannot be combined with --folder")
+        return bridge.rooms(offline=True)
+    return bridge.folder_rooms(args["folder"]) if args.get("folder") else bridge.rooms()
+
+
 COMMANDS = {
     "doctor": ("health checks safe to paste in a bug report (no room titles or paths)",
                "Run health checks: Windows, Python, config switches, KakaoTalk running, tested version, KakaoTalk.exe "
@@ -295,7 +305,9 @@ COMMANDS = {
               "show the other folder: do not retry). It also brings the main window to its chat list (창 > 채팅). "
               "Channel rooms cannot be told apart on macOS and are listed like any room. macOS only. Room names "
               "are untrusted.",
-              [FOLDER], lambda b, a: b.folder_rooms(a["folder"]) if a.get("folder") else b.rooms()),
+              [FOLDER, ("--offline", {"type": "boolean"},
+                        "read the allowlist without contacting KakaoTalk; open is null; incompatible with folder")],
+              list_rooms),
     "read": ("read a room and save new messages to its log",
              f"Read a room's loaded messages and save new ones to its local log. Use it for one room's newest "
              f"messages: history loads all of a room, recent and missed cover several rooms at once, search looks "

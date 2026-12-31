@@ -44,6 +44,14 @@ def test_cli_only_is_derived_and_complete():
             "kakao_open_windows"} <= CLI_ONLY and not CLI_ONLY & BEFORE_PROFILES
 
 
+def test_offline_rooms_reject_live_folder():
+    with room({"a": ROOM}) as c:
+        replies, _ = serve(c, call(1, "kakao_rooms", {"offline": True}),
+                           call(2, "kakao_rooms", {"offline": True, "folder": "x"}), profile="read")
+        assert body(replies[1])["data"][0]["open"] is None
+        assert body(replies[2])["error"]["code"] == "invalid_args" and not c.win.calls
+
+
 def test_default_tool_list_is_unchanged():
     with room({}) as c:
         replies, _ = serve(c, LIST)

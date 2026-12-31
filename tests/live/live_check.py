@@ -829,7 +829,7 @@ def step_skills(s):
 
 
 @step("read", ["add", "add --send", "add --read-only", "remove", "allow-any", "allow-any --send", "allow-any --off", "reset",
-               "open-windows", "rooms"])
+               "open-windows", "rooms", "rooms --offline"])
 def step_config_commands(s):
     dummy = f"live-dummy-{s.run_id}"
     title = f"no such room {s.run_id}"
@@ -850,6 +850,8 @@ def step_config_commands(s):
     assert "unconfirmed_before" in s.ok("reset"), "reset: no unconfirmed_before"
     windows = s.ok("open-windows")
     assert isinstance(windows, list), "open-windows: not a list"
+    offline = s.ok("rooms", "--offline")
+    assert offline and all(r["open"] is None for r in offline)
     rooms = s.ok("rooms")
     assert any(r.get("alias") == SELF or r.get("title") == s.self_title for r in rooms), "rooms: the self chat is missing"
 
