@@ -109,6 +109,47 @@ def test_a_notification_is_never_executed():
         assert replies == {} and others == [] and c.win.sent == []
 
 
+def test_malformed_calls_do_not_run_or_break_the_session():
+    with room({}) as c:
+        replies, _ = serve(c, call(1, []), call(2, {}), call(3, "kakao_rooms", []),
+                           call(4, "kakao_rooms", False), {"jsonrpc": "2.0", "id": 5, "method": "ping"})
+        for rid in (1, 2):
+            assert replies[rid]["error"]["code"] == -32602
+        for rid in (3, 4):
+            assert body(replies[rid])["error"]["code"] == "invalid_args"
+        assert replies[5]["result"] == {} and not c.win.calls
+
+
+def test_invalid_calls_skip_the_action_lock():
+    with room({}) as c:
+        attempts = []
+        c.b.lock = lambda: attempts.append(True)
+        bad = [None, False, 0, "", [], ["x"], {"alias": 1}, {"alias": "a", "text": "x", "dry_run": 1}]
+        requests = [call(i, "kakao_send", value) for i, value in enumerate(bad)]
+        requests[0]["params"]["arguments"] = None
+        replies, _ = serve(c, *requests)
+        assert not attempts and not c.win.sent
+        assert all(body(replies[i])["error"]["code"] == "invalid_args" for i in range(len(bad)))
+
+
+def test_profile_refusal_precedes_argument_validation():
+    with room({}) as c:
+        replies, _ = serve(c, call(1, "kakao_send", []), profile="read")
+        assert body(replies[1])["error"]["code"] == "tool_not_in_profile"
+        assert not c.win.sent
+
+
+def test_initialize_and_ping_survive_bad_names():
+    with room({}) as c:
+        for profile in ("read", "send", "all"):
+            replies, _ = serve(c, call(1, False), call(2, None), call(3, 12),
+                               {"jsonrpc": "2.0", "method": "initialize", "id": 4},
+                               {"jsonrpc": "2.0", "method": "ping", "id": 5}, profile=profile)
+            assert all(replies[i]["error"]["code"] == -32602 for i in (1, 2, 3))
+            assert replies[4]["result"]["protocolVersion"] == cli.PROTOCOLS[0]
+            assert replies[5]["result"] == {}
+
+
 def test_wrong_types_are_refused_before_the_bridge_runs():
     with room({"a": ROOM}) as c:
         replies, _ = serve(c, call(1, "kakao_read", {"alias": "a", "n": True}),
