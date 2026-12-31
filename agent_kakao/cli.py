@@ -579,8 +579,9 @@ COMMANDS = {
 }
 
 
-def locked(bridge, command, fn):
-    if command in NO_LOCK:
+def locked(bridge, command, fn, offline=False):
+    """offline: this call reads only our own files, so it does not wait for the KakaoTalk window."""
+    if offline or command in NO_LOCK:
         def labelled():
             bridge.lock_label = command  # watch, wait, ask lock per step; busy names them to whoever waits
             return fn()
@@ -827,8 +828,9 @@ def _mcp_call(bridge, params, every, tools, profile):
         if key not in tools:
             raise KakaoError("tool_not_in_profile", f"{key} is not in the {profile} tool profile; a person can "
                              "start the server with `agent-kakao mcp --tools all` (or set mcp_tools in config.json)")
-        values = checked(args, params.get("arguments", {}))
-        return locked(bridge, name, lambda: COMMANDS[name][3](bridge, values))()
+        arguments = params.get("arguments")
+        values = checked(args, {} if arguments is None else arguments)  # some clients send null for no arguments
+        return locked(bridge, name, lambda: COMMANDS[name][3](bridge, values), bool(values.get("offline")))()
 
     out = envelope(name, invoke)
     content = [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}]
@@ -1060,7 +1062,7 @@ def main(argv=None):
     if "text" in a and a["text"] is None:
         def run():
             raise KakaoError("empty_text", "give the text or --stdin")
-    out = envelope(args.cmd, locked(bridge, args.cmd, run))
+    out = envelope(args.cmd, locked(bridge, args.cmd, run, bool(a.get("offline"))))
     if args.cmd == "watch" and args.ndjson:
         print(json.dumps(out, ensure_ascii=False), file=sys.stderr, flush=True)
     else:

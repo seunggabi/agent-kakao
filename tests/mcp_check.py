@@ -138,12 +138,31 @@ def test_invalid_calls_skip_the_action_lock():
     with room({}) as c:
         attempts = []
         c.b.lock = lambda: attempts.append(True)
-        bad = [None, False, 0, "", [], ["x"], {"alias": 1}, {"alias": "a", "text": "x", "dry_run": 1}]
+        bad = [False, 0, "", [], ["x"], {"alias": 1}, {"alias": "a", "text": "x", "dry_run": 1}]
         requests = [call(i, "kakao_send", value) for i, value in enumerate(bad)]
-        requests[0]["params"]["arguments"] = None
         replies, _ = serve(c, *requests)
         assert not attempts and not c.win.sent
         assert all(body(replies[i])["error"]["code"] == "invalid_args" for i in range(len(bad)))
+
+
+def test_null_arguments_mean_none_given():
+    with room({"a": ROOM}) as c:
+        request = call(1, "kakao_rooms", {})
+        request["params"]["arguments"] = None
+        needs = call(2, "kakao_send", {})
+        needs["params"]["arguments"] = None
+        replies, _ = serve(c, request, needs)
+        assert body(replies[1])["ok"] and body(replies[2])["error"]["code"] == "invalid_args" and not c.win.sent
+
+
+def test_offline_rooms_do_not_wait_for_the_window_lock():
+    with room({"a": ROOM}) as c:
+        attempts, lock = [], c.b.lock
+        c.b.lock = lambda: attempts.append(True) or lock()
+        serve(c, call(1, "kakao_rooms", {"offline": True}))
+        assert not attempts
+        serve(c, call(1, "kakao_rooms", {}))
+        assert attempts == [True]
 
 
 def test_profile_refusal_precedes_argument_validation():

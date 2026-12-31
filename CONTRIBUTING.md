@@ -90,7 +90,7 @@ python -m agent_kakao.reference > docs/COMMANDS.md
 
 On Windows PowerShell 5, `>` writes UTF-16, so go through cmd: `cmd /c "python -m agent_kakao.reference > docs\COMMANDS.md"`.
 
-If a change touches real KakaoTalk behaviour (sending, menus, the macOS Accessibility tree), say in the pull request what you ran by hand, on which OS and KakaoTalk version, and in which room (your own chat is best: `agent-kakao selftest me`). For a full pass, run the manual live suite in [docs/LIVE_TESTS.md](docs/LIVE_TESTS.md); it is never part of CI.
+If a change touches real KakaoTalk behaviour (sending, menus, the macOS Accessibility tree), say in the pull request what you ran by hand, on which OS and KakaoTalk version, and in which room (your own chat is best: `agent-kakao selftest me`). For a full pass, run the manual live suite in [docs/LIVE_TESTS.md](docs/LIVE_TESTS.md); it is never part of CI. [docs/REGRESSION.md](docs/REGRESSION.md) (Korean) lists what each check guards and how to record a run.
 
 ## Commits
 
