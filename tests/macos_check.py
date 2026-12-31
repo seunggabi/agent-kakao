@@ -1025,6 +1025,14 @@ assert got["channelsDetected"] is True and chat.pressed == []
 
 # --- review findings ---
 
+probe, listing = lister(["가", {"title": "나", "unread": 3}, "다"])
+reads = []
+listing.table.kids[0].kids[0].kids.append(El("AXStaticText", AXValue=lambda: reads.append(1) or "flag"))
+match = probe._find_row(listing.table, "나")
+assert match["index"] == 1 and match["unread"] == 3 and not reads
+assert len(probe._list_rows(listing.table)) == 3 and reads == [1]
+
+
 # S1: a namesake whose cell is built only once the list scrolls still makes the title ambiguous.
 w, chat = lister(["열 방", "가", "나", "다", {"title": "열 방", "lazy": True}])
 assert code(lambda: w.open_room("열 방")) == "room_ambiguous" and chat.pressed == []
