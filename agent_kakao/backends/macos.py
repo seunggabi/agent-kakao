@@ -135,9 +135,10 @@ def _node(el, *names):
     try:
         role, kids, *rest = el.many("AXRole", "AXChildren", *names)
     except AXFailure as e:
-        if e.code == FAILURE:
-            return [None, [], *[None] * len(names)]
-        raise
+        if e.code != FAILURE:
+            raise
+        # Asked again one by one: a row wrongly taken for empty would make the message above it the last one.
+        return [_str(el, "AXRole"), _kids(el), *(_get(el, n) for n in names)]
     return [role if isinstance(role, str) else None,
             [k for k in kids if hasattr(k, "attr")] if isinstance(kids, list) else [], *rest]
 

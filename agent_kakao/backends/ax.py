@@ -465,6 +465,8 @@ class Element:
             _release(keys)
         _check(err, "attributes")
         try:
+            if L.CF.CFArrayGetCount(out.value) != len(names):
+                raise AXFailure(FAILURE, "attributes")
             values = []
             for i, name in enumerate(names):
                 ref = L.CF.CFArrayGetValueAtIndex(out.value, i)

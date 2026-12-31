@@ -275,6 +275,11 @@ def answers(*values):
     return fake
 
 
+def short(ref, keys, options, out):
+    out._obj.value = ax._cf(["AXRow"])
+    return 0
+
+
 several = L.AS.AXUIElementCopyMultipleAttributeValues
 probe_el = ax.Element(L.CF.CFRetain(app_ref))
 try:
@@ -288,6 +293,12 @@ try:
             raise AssertionError("a vanished element must raise")
         except ax.AXFailure as e:
             assert e.code == -25202
+    L.AS.AXUIElementCopyMultipleAttributeValues = short
+    try:
+        probe_el.many("AXRole", "AXValue")
+        raise AssertionError("fewer answers than asked must raise")
+    except ax.AXFailure as e:
+        assert e.code == -25200
 finally:
     L.AS.AXUIElementCopyMultipleAttributeValues = several
     probe_el.close()
