@@ -16,7 +16,7 @@ import re
 
 from ..errors import KakaoError
 from .ax import AXFailure
-from .macos import MAX_DEPTH, OWN_CHAT_PREFIX, SKIP_ROLES, _get, _kids, _quiet, _scan, _str, _walk, channel_row
+from .macos import MAX_DEPTH, OWN_CHAT_PREFIX, SKIP_ROLES, _get, _kids, _node, _quiet, _scan, _str, _walk, channel_row
 
 MEMBER_TITLE_RE = re.compile(r"대화상대 (\d+)명")
 BADGE_SELF, BADGE_OWNER, BADGE_STAFF = "badge me", "badge openchat king", "badge openchat staff"
@@ -273,8 +273,9 @@ def list_folders(mac):
 
 
 def _texts(row):
-    cells = [c for c in _kids(row) if _str(c, "AXRole") == "AXCell"]
-    return [t for t in (_str(k, "AXValue") for k in _kids(cells[0]) if _str(k, "AXRole") == "AXStaticText")
+    cells = [below for role, below in map(_node, _kids(row)) if role == "AXCell"]
+    return [t for t in (v if isinstance(v, str) else None for role, _, v in (_node(k, "AXValue") for k in cells[0])
+                        if role == "AXStaticText")
             if t is not None] if cells else []
 
 

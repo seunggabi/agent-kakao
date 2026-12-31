@@ -98,6 +98,7 @@ class _Libs:
                 (AS, "AXUIElementSetMessagingTimeout", c_int32, [P, c_float]),
                 (AS, "AXUIElementGetPid", c_int32, [P, POINTER(c_int32)]),
                 (AS, "AXUIElementCopyAttributeValue", c_int32, [P, P, POINTER(P)]),
+                (AS, "AXUIElementCopyMultipleAttributeValues", c_int32, [P, P, c_uint32, POINTER(P)]),
                 (AS, "AXUIElementCopyAttributeNames", c_int32, [P, POINTER(P)]),
                 (AS, "AXUIElementGetAttributeValueCount", c_int32, [P, P, POINTER(c_long)]),
                 (AS, "AXUIElementIsAttributeSettable", c_int32, [P, P, POINTER(c_ubyte)]),
@@ -452,6 +453,34 @@ class Element:
         finally:
             _release(out.value)
         return default if value is None else value
+
+    def many(self, *names):
+        """The attributes in the given order, read in one call to the app: each separate read costs milliseconds.
+        None where the element has no such attribute or value, or answers kAXErrorFailure for it (see attr)."""
+        L, out = _lib(), P()
+        keys = _cf(names)
+        try:
+            err = L.AS.AXUIElementCopyMultipleAttributeValues(self._ref, keys, 0, byref(out))
+        finally:
+            _release(keys)
+        _check(err, "attributes")
+        try:
+            if L.CF.CFArrayGetCount(out.value) != len(names):
+                raise AXFailure(FAILURE, "attributes")
+            values = []
+            for i, name in enumerate(names):
+                ref = L.CF.CFArrayGetValueAtIndex(out.value, i)
+                value = _py(ref, self._timeout)
+                if L.CF.CFGetTypeID(ref) == L.ids["AXValue"] and L.AS.AXValueGetType(ref) == AXERR:
+                    if value not in (NO_VALUE, UNSUPPORTED, FAILURE):
+                        _check(value, name)
+                    value = None
+                elif isinstance(value, Opaque) and value.kind == "CFNull":
+                    value = None
+                values.append(value)
+            return values
+        finally:
+            _release(out.value)
 
     def _names(self, fn, what):
         out = P()

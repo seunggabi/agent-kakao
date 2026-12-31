@@ -259,6 +259,51 @@ finally:
     probe_el.close()
 
 
+# many: one call, answers in the order asked. A missing attribute or kAXErrorFailure is None; a stale element raises.
+def answers(*values):
+    """A fake AXUIElementCopyMultipleAttributeValues that answers these values; an ax.AXFailure stands for that error."""
+    def fake(ref, keys, options, out):
+        assert L.CF.CFArrayGetCount(keys) == len(values) and options == 0
+        refs = (ctypes.c_void_p * len(values))()
+        for i, v in enumerate(values):
+            code = ctypes.c_int32(v.code) if isinstance(v, ax.AXFailure) else None
+            refs[i] = L.AS.AXValueCreate(ax.AXERR, ctypes.byref(code)) if code is not None else ax._cf(v)
+        out._obj.value = L.CF.CFArrayCreate(None, refs, len(values), L.array_cb)
+        for r in refs:
+            ax._release(r)
+        return 0
+    return fake
+
+
+def short(ref, keys, options, out):
+    out._obj.value = ax._cf(["AXRow"])
+    return 0
+
+
+several = L.AS.AXUIElementCopyMultipleAttributeValues
+probe_el = ax.Element(L.CF.CFRetain(app_ref))
+try:
+    L.AS.AXUIElementCopyMultipleAttributeValues = answers("AXRow", ax.AXFailure(-25205), -25205, ax.AXFailure(-25212),
+                                                          ax.AXFailure(-25200), ["x"])
+    assert probe_el.many(*"abcdef") == ["AXRow", None, -25205, None, None, ["x"]], "a number is not an error"
+    for fake in (answers("AXRow", ax.AXFailure(-25202)), lambda ref, keys, options, out: -25202):
+        L.AS.AXUIElementCopyMultipleAttributeValues = fake
+        try:
+            probe_el.many("AXRole", "AXValue")
+            raise AssertionError("a vanished element must raise")
+        except ax.AXFailure as e:
+            assert e.code == -25202
+    L.AS.AXUIElementCopyMultipleAttributeValues = short
+    try:
+        probe_el.many("AXRole", "AXValue")
+        raise AssertionError("fewer answers than asked must raise")
+    except ax.AXFailure as e:
+        assert e.code == -25200
+finally:
+    L.AS.AXUIElementCopyMultipleAttributeValues = several
+    probe_el.close()
+
+
 class NotAList(ax.Element):
     def attr(self, name, default=None, lenient=False):
         return "AXChildren is a string here"

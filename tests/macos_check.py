@@ -68,6 +68,24 @@ class El:
         value = value() if callable(value) else value
         return default if value is None else value
 
+    def many(self, *names):
+        self._alive()
+        if "many" in self.fail:
+            raise AXFailure(self.fail["many"], "attributes")
+        out = []
+        for name in names:
+            if name in ("AXPosition", "AXSize"):
+                frame = self.frame
+                out.append(None if frame is None else tuple(frame[:2] if name == "AXPosition" else frame[2:]))
+                continue
+            try:
+                out.append(self.attr(name))
+            except AXFailure as e:
+                if e.code not in (-25200, -25205, -25212):
+                    raise
+                out.append(None)
+        return out
+
     def children(self):
         self._alive()
         if callable(self.a.get("before")):
@@ -1044,6 +1062,16 @@ assert code(lambda: w.list_action("열 방", "leave", lambda k: asked.append(k) 
 assert asked == [] and chat.pressed == presses and len(chat.chat_item.done) == taps
 w.backup = None
 assert code(lambda: w.list_action("열 방", "archive")) == "not_supported"
+
+# An app that refuses the one-call read of a whole element is asked attribute by attribute, never taken for empty.
+refused = El("AXTextArea", El("AXMenu"), frame=(1, 2, 3, 4), fail={"many": -25200}, AXValue="글")
+assert mac._node(refused, "AXValue") == ["AXTextArea", refused.kids, "글"]
+refused.fail["many"] = -25202
+try:
+    mac._node(refused)
+    raise AssertionError("a vanished element must raise")
+except AXFailure as e:
+    assert e.code == -25202
 
 # unread_rooms: from the rows' 안읽음 texts; nothing opened, no filter touched.
 w, chat = lister(["가", {"title": "새 글 방", "unread": 23, "muted": True}, {"title": "둘", "unread": 1}])

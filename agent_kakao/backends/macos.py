@@ -130,6 +130,23 @@ def _frame(el):
     return frame if isinstance(frame, tuple) and len(frame) == 4 else None
 
 
+def _node(el, *names):
+    """(role, children, *names) of an element in one call to the app; None, or no children, where it has none."""
+    try:
+        role, kids, *rest = el.many("AXRole", "AXChildren", *names)
+    except AXFailure as e:
+        if e.code != FAILURE:
+            raise
+        # Asked again one by one: a row wrongly taken for empty would make the message above it the last one.
+        return [_str(el, "AXRole"), _kids(el), *(_get(el, n) for n in names)]
+    return [role if isinstance(role, str) else None,
+            [k for k in kids if hasattr(k, "attr")] if isinstance(kids, list) else [], *rest]
+
+
+def _box(pos, size):
+    return (*pos, *size) if isinstance(pos, tuple) and isinstance(size, tuple) else None
+
+
 def _walk(el, depth=0, limit=6):
     yield el
     if depth < limit:
@@ -505,22 +522,22 @@ def _inputs(table, areas):
     return [a for a in areas if not over_list(a)]
 
 
-def _flatten(el, items, els, depth=0, depths=None):
-    for k in _kids(el):
-        role = _str(k, "AXRole")
+def _flatten(kids, items, els, depth=0, depths=None):
+    for k in kids:
+        role, below, value, desc, pos, size = _node(k, "AXValue", "AXDescription", "AXPosition", "AXSize")
         if role in SKIP_ROLES:  # an open context menu hangs under the text area
             continue
-        value = _get(k, "AXValue") if role in ("AXTextArea", "AXStaticText", "AXCheckBox") else None
+        value = value if role in ("AXTextArea", "AXStaticText", "AXCheckBox") else None
         # The name after a 프로필 button gets its frame too: a reply's quote is drawn below it (parse_cell).
         named = role == "AXStaticText" and items and items[-1][0] == "AXButton" and items[-1][3] == PROFILE
-        frame = _frame(k) if role in ("AXTextArea", "AXImage", "AXGroup") or named else None
-        desc = _str(k, "AXDescription") if role in ("AXButton", "AXGroup", "AXImage") else None
+        frame = _box(pos, size) if role in ("AXTextArea", "AXImage", "AXGroup") or named else None
+        desc = desc if role in ("AXButton", "AXGroup", "AXImage") and isinstance(desc, str) else None
         items.append((role, value, frame, desc))
         els.append(k)
         if depths is not None:
             depths.append(depth)
         if depth < 4 and role != "AXButton":  # an avatar image inside the 프로필 button is not a photo
-            _flatten(k, items, els, depth + 1, depths)
+            _flatten(below, items, els, depth + 1, depths)
 
 
 def _ax_errors(fn):
@@ -836,18 +853,22 @@ class MacOS:
     def _list_rows(table, target=None):
         """Chat-list rows: the title (first static text in the cell) and the texts after it (time, flags, unread).
         The preview is a text field and never read."""
-        rows = (r for r in _kids(table) if _str(r, "AXRole") == "AXRow")
-        return [item for i, row in enumerate(rows) if (item := MacOS._list_row(i, row, target)) is not None]
+        rows = ((row, kids) for row in _kids(table) for role, kids in [_node(row)] if role == "AXRow")
+        return [item for i, (row, kids) in enumerate(rows)
+                if (item := MacOS._list_row(i, row, target, kids)) is not None]
 
     @staticmethod
-    def _list_row(index, row, target=None):
-        cells = [c for c in _kids(row) if _str(c, "AXRole") == "AXCell"]
+    def _list_row(index, row, target=None, kids=None):
+        cell, children = None, []
+        for c in _kids(row) if kids is None else kids:
+            role, below = _node(c)
+            if role == "AXCell":
+                cell, children = c, below
+                break
         texts = []
-        for child in (_kids(cells[0]) if cells else []):
-            if _str(child, "AXRole") != "AXStaticText":
-                continue
-            value = _str(child, "AXValue")
-            if value is None:
+        for child in children:  # the preview sits deeper, in a scroll area, so its text is never asked for
+            role, _, value = _node(child, "AXValue")
+            if role != "AXStaticText" or not isinstance(value, str):
                 continue
             # Skip remote AX calls for unrelated flags, but still scan every title for duplicates.
             if not texts and target is not None and not MacOS._matches(value, target):
@@ -855,7 +876,7 @@ class MacOS:
             texts.append(value)
         flags = " ".join(texts[1:])
         unread = next((int(m[1]) for t in texts[1:] if (m := UNREAD_RE.fullmatch(t.strip()))), 0)
-        return {"index": index, "row": row, "cell": cells[0] if cells else None, "texts": texts,
+        return {"index": index, "row": row, "cell": cell, "texts": texts,
                 "title": texts[0] if texts else None, "muted": MUTED_FLAG in flags,
                 "pinned": PINNED_FLAG in flags, "unread": unread}
 
@@ -938,13 +959,16 @@ class MacOS:
         bounds = (frame[0], frame[0] + frame[2]) if frame else None
         out = []
         for row in reversed(_kids(table)) if tail else _kids(table):
-            if _str(row, "AXRole") != "AXRow":
+            role, kids = _node(row)
+            if role != "AXRow":
                 continue
-            items, els, depths = [], [], []
-            for cell in _kids(row):
-                _flatten(cell, items, els, 0, depths)
-            cell = next((c for c in _kids(row) if _str(c, "AXRole") == "AXCell"), None)
-            parsed = parse_cell(items, bounds, depths, _frame(cell) if cell is not None else None)
+            items, els, depths, cell, cell_frame = [], [], [], None, None
+            for k in kids:
+                role, below, pos, size = _node(k, "AXPosition", "AXSize")
+                if role == "AXCell" and cell is None:
+                    cell, cell_frame = k, _box(pos, size)
+                _flatten(below, items, els, 0, depths)
+            parsed = parse_cell(items, bounds, depths, cell_frame)
             index = parsed.get("area", parsed.get("button"))
             parsed["el"] = els[index] if index is not None else None
             parsed["cell"] = cell
