@@ -440,6 +440,25 @@ for folders, frozen in ((FOLDERS[:1], False), (FOLDERS, True)):
     got = backend(ui.el, Clock()).unread_rooms(8)
     assert (got["rooms"], got["filter_reset"]) == ([{"title": "모임", "row": 1, "unread": 3}], None), got
     assert ui.selected == [ui.groups[0]]
+# Ctrl+C while the folder shows switches back too.
+ui = Lists(FOLDERS)
+w = backend(ui.el, Clock())
+real_read = L.read_rooms
+
+
+def interrupted(*a):
+    raise KeyboardInterrupt
+
+
+L.read_rooms = interrupted
+try:
+    w.unread_rooms(8)
+    raise AssertionError("Ctrl+C must end the command")
+except KeyboardInterrupt:
+    pass
+finally:
+    L.read_rooms = real_read
+assert ui.selected == [ui.groups[0]] and len(ui.bar.sets) == 2, "switched, and switched back"
 # The folder bar is found without reading the chat list's rows: that took 17 s on a full list.
 ui = Lists(FOLDERS)
 main_window, asked = backend(ui.el, Clock()).chat_list_window(), []

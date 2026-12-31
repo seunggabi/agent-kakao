@@ -403,10 +403,12 @@ def in_folder(mac, folder, limit, unread_only=False):
         if changed:
             _select(mac, bar, folders[target]["group"], table, signature(table), SWITCH_WAIT_S)
         out = read_rooms(table, limit, unread_only)
-    except Exception as e:  # noqa: BLE001 - every failure after a switch goes through the restore and its report
+    except BaseException as e:  # noqa: BLE001 - every failure after a switch, Ctrl+C too, goes through the restore
         error = e
     if changed:
         restored = _restore(mac, bar, folders[original]["group"], table, scroll, position)
+    if error is not None and not isinstance(error, Exception):
+        raise error
     picked = folders[target]
     if changed and not restored:
         why = f" ({error})" if error is not None else ""

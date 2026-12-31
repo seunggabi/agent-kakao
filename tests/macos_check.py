@@ -1090,7 +1090,7 @@ for backend_, told in ((short, False), (full, True)):
     except KakaoError as e:
         assert e.code == "room_not_found" and ("newest 200" in str(e)) is told, e
 
-# unread_rooms: from the rows' 안읽음 texts; nothing opened, no filter touched.
+# unread_rooms without a folder bar: from the rows' 안읽음 texts; nothing opened.
 w, chat = lister(["가", {"title": "새 글 방", "unread": 23, "muted": True}, {"title": "둘", "unread": 1}])
 got = w.unread_rooms(limit=8)
 assert got == {"rooms": [{"title": "새 글 방", "row": 1, "unread": 23}, {"title": "둘", "row": 2, "unread": 1}],
