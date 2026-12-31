@@ -1077,7 +1077,9 @@ except AXFailure as e:
 w, chat = lister(["가", {"title": "새 글 방", "unread": 23, "muted": True}, {"title": "둘", "unread": 1}])
 got = w.unread_rooms(limit=8)
 assert got == {"rooms": [{"title": "새 글 방", "row": 1, "unread": 23}, {"title": "둘", "row": 2, "unread": 1}],
-               "channels": 0, "other_rows": 0, "unnamed": 0, "filter_reset": None, "channelsDetected": False}, got
+               "left_out": 0, "channels": 0, "other_rows": 0, "unnamed": 0, "filter_reset": None,
+               "channelsDetected": False}, got
+assert w.unread_rooms(limit=1)["left_out"] == 1, "a room left out by the limit is told"
 assert chat.pressed == [] and w.unread_rooms(limit=1)["rooms"] == [{"title": "새 글 방", "row": 1, "unread": 23}]
 capped, _ = lister(["가", {"title": "많은 방", "unread": "300+"}])
 assert capped.unread_rooms()["rooms"] == [{"title": "많은 방", "row": 1, "unread": 300}], "a capped count is unread too"
