@@ -109,6 +109,12 @@ def test_a_notification_is_never_executed():
         assert replies == {} and others == [] and c.win.sent == []
 
 
+def test_deep_json_does_not_stop_the_next_request():
+    with room({}) as c:
+        replies, others = serve(c, "[" * 10000 + "]" * 10000, LIST)
+        assert others[0]["error"]["code"] in (-32700, -32600) and replies[1]["result"]["tools"]
+
+
 def test_malformed_calls_do_not_run_or_break_the_session():
     with room({}) as c:
         replies, _ = serve(c, call(1, []), call(2, {}), call(3, "kakao_rooms", []),

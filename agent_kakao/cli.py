@@ -802,14 +802,24 @@ def mcp_profile(bridge, flag=None):
     return profile
 
 
-def _call_mcp_tool(bridge, tool, arguments):
-    name, _, args = tool
+def _mcp_call(bridge, params, every, tools, profile):
+    key = params.get("name")
+    if not isinstance(key, str):
+        return {"error": {"code": -32602, "message": "tool name must be a string"}}
+    if key not in every:
+        return {"error": {"code": -32602, "message": f"unknown tool: {key}"}}
+    name, _, args = every[key]
 
     def invoke():
-        values = checked(args, arguments)
+        if key not in tools:
+            raise KakaoError("tool_not_in_profile", f"{key} is not in the {profile} tool profile; a person can "
+                             "start the server with `agent-kakao mcp --tools all` (or set mcp_tools in config.json)")
+        values = checked(args, params.get("arguments", {}))
         return locked(bridge, name, lambda: COMMANDS[name][3](bridge, values))()
 
-    return envelope(name, invoke)
+    out = envelope(name, invoke)
+    content = [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}]
+    return {"result": {"content": content, "isError": not out["ok"]}}
 
 
 def serve_mcp(bridge, profile="all"):
@@ -827,7 +837,7 @@ def serve_mcp(bridge, profile="all"):
             continue
         try:
             req = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             reply(None, error={"code": -32700, "message": "parse error"})
             continue
         if not isinstance(req, dict) or not isinstance(req.get("params", {}), (dict, type(None))):
@@ -836,21 +846,6 @@ def serve_mcp(bridge, profile="all"):
         if "id" not in req:
             continue
         method, params = req.get("method"), req.get("params") or {}
-        if method == "tools/call" and not isinstance(params.get("name"), str):
-            reply(req["id"], error={"code": -32602, "message": "tool name must be a string"})
-            continue
-        if method == "tools/call" and params.get("name") in every and params.get("name") not in tools:
-            def refuse():
-                raise KakaoError("tool_not_in_profile", f"{params['name']} is not in the {profile} tool profile; a "
-                                 "person can start the server with `agent-kakao mcp --tools all` (or set mcp_tools "
-                                 "in config.json)")
-            out = envelope(every[params["name"]][0], refuse)
-            reply(req["id"], result={"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}],
-                                     "isError": True})
-            continue
-        if method == "tools/call" and params.get("name") not in tools:
-            reply(req["id"], error={"code": -32602, "message": f"unknown tool: {params.get('name')}"})
-            continue
         if method == "initialize":
             version = params.get("protocolVersion")
             result = {"protocolVersion": version if version in PROTOCOLS else PROTOCOLS[0], "capabilities": {"tools": {}},
@@ -864,8 +859,8 @@ def serve_mcp(bridge, profile="all"):
                 "type": "object", "properties": {a[0].lstrip("-").replace("-", "_"): {**a[1], "description": a[2]} for a in args},
                 "required": [a[0] for a in args if not a[0].startswith("-")]}} for t, (_, d, args) in tools.items()]}
         elif method == "tools/call":
-            out = _call_mcp_tool(bridge, tools[params["name"]], params.get("arguments", {}))
-            result = {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}], "isError": not out["ok"]}
+            reply(req["id"], **_mcp_call(bridge, params, every, tools, profile))
+            continue
         else:
             reply(req["id"], error={"code": -32601, "message": f"unknown method: {method}"})
             continue
