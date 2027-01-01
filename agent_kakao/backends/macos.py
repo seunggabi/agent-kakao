@@ -1432,6 +1432,12 @@ class MacOS:
 
     REACTIONS = tuple(REACTION_KINDS)
 
+    def _late_popovers(self, hwnd, cell):
+        """The cell's popovers through a fresh handle from the table. Only this cell is read: reading every message
+        of a long chat takes longer than PICKER_WAIT_S."""
+        return [k for r in _kids(self._chat(hwnd, act=False)["table"]) for c in _kids(r) if c == cell
+                for k in _kids(c) if _str(k, "AXRole") == "AXPopover"]
+
     def _row_popover(self, hwnd, row):
         """The picker or who-reacted list belonging to this cell, or None if not uniquely identified."""
         cell = row.get("cell")
@@ -1442,7 +1448,7 @@ class MacOS:
             # is not an empty list. Only fall back when the cell answered but its children are late.
             found = [k for k in cell.children() if k.attr("AXRole") == "AXPopover"]
             if not found:
-                found = list(self._popovers(self._chat(hwnd, act=False)["table"]))
+                found = self._late_popovers(hwnd, cell)
             return found[0] if len(found) == 1 and found[0].attr("AXParent") == cell else None
         except (KakaoError, AXFailure):  # cell.children() failing lands here: None, not the table's guess
             return None
@@ -1459,7 +1465,7 @@ class MacOS:
         cell, found = row.get("cell"), []
         if cell is None:
             return
-        for look in (lambda: cell.children(), lambda: self._popovers(self._chat(hwnd, act=False)["table"])):
+        for look in (lambda: cell.children(), lambda: self._late_popovers(hwnd, cell)):
             try:
                 for k in look():
                     try:

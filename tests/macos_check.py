@@ -2556,19 +2556,23 @@ late_row = {"cell": late_cell}
 late_pop = El("AXPopover", AXParent=target_cell)
 target_cell.kids.append(late_pop)
 assert rwin2._row_popover(rh2, late_row) == late_pop
+# Only this cell is read for it: a look at every message of a long chat takes seconds (#179).
+other_cell.children = lambda: (_ for _ in ()).throw(AssertionError("read another message"))
+assert rwin2._row_popover(rh2, late_row) == late_pop
+del other_cell.children
 target_cell.kids.append(El("AXPopover", AXParent=target_cell))
 assert rwin2._row_popover(rh2, late_row) is None
 target_cell.kids.pop()
 
 # A direct mismatch, multiple candidates or an AX error must never fall back to the valid table result.
-rwin2._popovers = forbidden
+rwin2._late_popovers = forbidden
 for direct in ([other_pop], [late_pop, late_pop], [El("AXPopover", fail={"AXParent": -25200})],
                [El("AXPopover", fail={"AXRole": -25202})]):
     late_cell.children = lambda: direct
     assert rwin2._row_popover(rh2, late_row) is None
 late_cell.children = lambda: (_ for _ in ()).throw(AXFailure(-25200, "AXChildren"))
 assert rwin2._row_popover(rh2, late_row) is None
-del rwin2._popovers
+del rwin2._late_popovers
 target_cell.kids.remove(late_pop)
 
 # After a timeout nothing was identified, but a picker that is plainly the cell's is still cancelled: here the
