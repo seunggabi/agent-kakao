@@ -230,17 +230,21 @@ def members(mac, window, limit=MEMBER_LIMIT):
 
 # --- folders, on the main window ---
 
-def search_active(main):
-    """True when a room search is typed in the main window: the list then shows search results, not a folder."""
+def search_fields(main):
+    """The text fields of the main window outside the chat list: the room search, once it was shown."""
     stack = [(0, main)]
     while stack:
         depth, el = stack.pop()
         role = _str(el, "AXRole")
-        if role in ("AXTextField", "AXSearchField") and _str(el, "AXValue"):
-            return True
+        if role in ("AXTextField", "AXSearchField"):
+            yield el
         if depth < MAX_DEPTH and role not in SKIP_ROLES and role != "AXTable":
             stack.extend((depth + 1, k) for k in _kids(el))
-    return False
+
+
+def search_active(main):
+    """True when a room search is typed in the main window: the list then shows search results, not a folder."""
+    return any(_str(el, "AXValue") for el in search_fields(main))
 
 
 def folder_bar(main):

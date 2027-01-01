@@ -407,8 +407,17 @@ button. A window that does not have this shape is not closed.
 - **Reading the whole list is slow**: about 50 ms a row, 10 s for 199 rows, because off-screen cells are built on
   demand. Scan once to prove a title unique, then read only that row again.
 - **The list holds 200 rooms at most**, also scrolled to its end (26.10.0): an older room is not in it, so its title is
-  not found until it gets a message, is pinned or is opened by hand. The room search needs KakaoTalk in front
-  (`편집 > 찾기` is disabled otherwise) and a real click (`검색` has no AX action), so it is not used.
+  not found until it gets a message, is pinned or is opened by hand, or through the room search.
+- **The room search needs no click** (26.10.0, 4 s with opening the room; used only with `room_search` on):
+  - `편집 > 찾기` is disabled while KakaoTalk is behind and for up to about 1 s after it comes to the front.
+    `AXPress` on it shows one `AXTextField` in the main window and focuses it. The field then stays shown, and
+    pressing `찾기` again only focuses it. (`검색` itself has no AX action.)
+  - Setting its `AXValue` filters the list only when `찾기` focused the field first. Otherwise all rows stay.
+  - Results show in the same kind of `AXTable` about 0.6 s later. Meanwhile reading a row can fail as invalid, and
+    setting a second word can show 0 rows. Member names match too: one person's name gave 15 rows.
+  - A result row has the cells and the menu of a list row, and its `채팅방 열기` opens the room.
+  - Setting `AXValue` to an empty string brings the whole list back.
+  - Your own chat is found by your name. `나와의 채팅, <name>` finds nothing.
 - **The folder bar is outside the list**: looking for it must skip the list's rows (17 s against 0.04 s). `unread` reads
   the `안읽음` folder and switches back, 1.1 s against 8 s for the whole list.
 - **Read an element's attributes in one call** (`Element.many`, #147): every separate read costs 3 to 7 ms. A chat of

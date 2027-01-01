@@ -86,7 +86,8 @@ def doctor(bridge, korean=None):
     check("python", sys.version_info >= (3, 11), platform.python_version())
     check("config", bridge.config_path.exists(), f"{len(cfg.get('rooms', {}))} rooms, send_enabled={bool(cfg.get('send_enabled', True))}, "
           f"read_any={bool(cfg.get('read_any'))}, send_any={bool(cfg.get('send_any'))}, files={bool(cfg.get('files', True))}, "
-          f"safe_mode={bool(cfg.get('safe_mode'))}, history_export={bool(cfg.get('history_export'))}")
+          f"safe_mode={bool(cfg.get('safe_mode'))}, history_export={bool(cfg.get('history_export'))}, "
+          f"room_search={bool(cfg.get('room_search'))}")
     if sys.platform == "win32":
         try:
             exe = bridge.win.kakao_exe()

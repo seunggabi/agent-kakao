@@ -74,6 +74,9 @@ def channel_row(texts):
     return None
 # Sending a file: 편집 > 붙여넣기 with the file on the pasteboard opens this sheet on the chat window.
 EDIT_MENU, PASTE_ITEM, FILE_SHEET_TEXTS, SEND_ONE = "편집", "붙여넣기", ["파일 전송"], "1개 전송"
+# The room search: 편집 > 찾기. Results came about 0.6 s after the text was set (live, 26.10.0); the list must hold still
+# for longer than that, so a list empty for a moment is not read as no result.
+FIND_ITEM, SEARCH_WAIT_S, SEARCH_STILL_S, SEARCH_READ_S = "찾기", 5.0, 1.0, 1.0
 FILE_SHEET_WAIT_S, FRONT_WAIT_S, BOARD_WAIT_S = 3.0, 2.0, 1.0
 # The photo viewer: a new window with the photo, a 더보기 button and its own close button.
 VIEWER_MORE, VIEWER_WAIT_S, VIEWER_DRAW_S, CLOSE_WAIT_S = "더보기", 3.0, 0.8, 2.0
@@ -561,6 +564,7 @@ class MacOS:
     """
     backup = None
     full_backup = False
+    room_search = False  # Bridge sets it from config.json: open_room may use KakaoTalk's room search
     own_sender = OWN_SENDER  # Bridge uses this as "me" instead of learning it from the first send
 
     def __init__(self, pid_of=None, trusted=None, app=None, screen_locked=None, run=None,
@@ -815,13 +819,115 @@ class MacOS:
         on the one row whose title equals `title`. Opening marks the room read; for an open window it focuses it,
         which is how a window lost on another Space is reached again. Your own chat's row reads
         `나와의 채팅, <name>`; either that whole text or the name matches it. Only rows the list has loaded count.
-        After the press it raises only room_not_found (never a retry-safe code). A chat window with another title
-        that this press opened is closed again, as on Windows; one that was open before is left alone."""
+        A full list (LIST_MAX) leaves older rooms out: with room_search on, KakaoTalk's room search looks for those.
+        After the press it raises only room_not_found, or room_search_active when the search text could not be
+        emptied (never a retry-safe code). A chat window with another title that this press opened is closed again,
+        as on Windows; one that was open before is left alone."""
         self._encodable(title)
         app = self._app()
         listed = _get(app, "AXWindows", []) or []
         before = self._windows(app)
-        _, row, menu = self._row_menu(app, title)
+        try:
+            _, row, menu = self._row_menu(app, title)
+        except KakaoError as e:
+            if not getattr(e, "list_full", False):
+                raise
+            if not self.room_search:
+                raise KakaoError(e.code, f"{str(e)[len(e.code) + 2:]}; or a person can turn on room_search in "
+                                 "config.json, which looks for it with KakaoTalk's room search") from e
+            return self._open_searched(app, title, listed, before)
+        return self._open_row(app, title, row, menu, listed, before)
+
+    def _open_searched(self, app, title, listed, before):
+        """open_room through the room search (편집 > 찾기), for a room the full chat list leaves out. KakaoTalk comes to
+        the front for it. Whatever happens, Ctrl+C too, the search text is emptied and the front given back."""
+        from . import maclists
+        main = self._main_window(app)
+        self._check_no_search(lambda: maclists.search_fields(main))
+        # Your own chat is found by its name only, not by the whole `나와의 채팅, <name>`.
+        text = title.removeprefix(OWN_CHAT_PREFIX)
+        front, field, opened, error, emptied = self.front_pid(), None, None, None, True
+        try:
+            self._activate(app, ChatWindow(main, None), "was typed")
+            unfiltered = maclists.signature(self._list_table(main))
+            field = self._search_field(app, main)
+            field.set("AXValue", text)
+            self._wait_results(main, unfiltered)
+            _, row, menu = self._row_menu(app, title, main)
+            opened = self._open_row(app, title, row, menu, listed, before)
+        except BaseException as e:  # noqa: BLE001 - every failure, Ctrl+C too, empties the field first
+            error = e
+        try:
+            if field is not None:
+                emptied = self._empty_search(field, text)
+        finally:
+            self._give_front(front, app)
+        if error is not None and (emptied or not isinstance(error, Exception)):
+            raise error
+        if not emptied:
+            raise KakaoError("room_search_active", "the searched title could not be emptied from KakaoTalk's room search; "
+                             f"clear it by hand ({error or 'the room was opened'})") from error
+        return opened
+
+    def _check_no_search(self, fields):
+        """Each of fields() must read exactly "": one that cannot be read may hold what the person typed."""
+        if not self._wait(lambda: all(_str(f, "AXValue") == "" for f in fields()), limit=SEARCH_READ_S):
+            raise KakaoError("room_search_active", "a room search is typed in KakaoTalk, or its field could not be read; "
+                             "clear it first. Nothing was typed")
+
+    def _search_field(self, app, main):
+        """The empty room-search field, focused through 편집 > 찾기: only then does a text set in it filter the list."""
+        from . import maclists
+
+        def in_front():
+            return _get(app, "AXFrontmost") is True and _get(app, "AXFocusedWindow") == main
+
+        def focused():
+            fields = list(maclists.search_fields(main))
+            ours = len(fields) == 1 and fields[0] == _get(app, "AXFocusedUIElement") and in_front()
+            return fields[0] if ours else None
+        find = self._wait(lambda: self._edit_item(app, FIND_ITEM), limit=FRONT_WAIT_S)
+        if find is None:
+            raise KakaoError("search_unavailable", "편집 > 찾기 is missing or disabled; nothing was typed")
+        if not in_front():  # in a chat window 찾기 searches that chat
+            raise KakaoError("focus_failed", "the focus left the main window; nothing was typed")
+        _quiet(find.perform, "AXPress")
+        field = self._wait(focused)
+        if field is None:
+            raise KakaoError("search_unavailable", "편집 > 찾기 did not focus the one room search; nothing was typed")
+        self._check_no_search(lambda: [field])  # this very field: a fresh look could miss it and find nothing typed
+        if focused() is None or _str(field, "AXValue") != "":  # reading the field may have taken a moment
+            raise KakaoError("focus_failed", "the focus left the room search; nothing was typed")
+        return field
+
+    def _wait_results(self, main, unfiltered):
+        """Wait until the list differs from unfiltered and has held still. The table is looked up each time, and a row
+        going stale while it reloads only means not yet (_wait)."""
+        from . import maclists
+        seen, since = unfiltered, self.clock()
+
+        def still():
+            nonlocal seen, since
+            now = maclists.signature(self._list_table(main))
+            if now != seen:
+                seen, since = now, self.clock()
+            return now != unfiltered and self.clock() - since >= SEARCH_STILL_S
+        if not self._wait(still, limit=SEARCH_WAIT_S):
+            raise KakaoError("search_unavailable", "the chat list did not settle on search results; no room was opened")
+
+    def _empty_search(self, field, text):
+        """Empty the search field while it holds text; anything else in it is the person's. False when text stays,
+        or when the field cannot be read."""
+        def emptied():
+            value = _str(field, "AXValue")
+            if _same_name(value, text):
+                _quiet(field.set, "AXValue", "")
+                value = _str(field, "AXValue")
+            return value is not None and not _same_name(value, text)
+        return bool(self._wait(emptied))
+
+    def _open_row(self, app, title, row, menu, listed, before):
+        """Press 채팅방 열기 in the row's menu and wait for the chat window titled exactly `title` (see open_room)."""
         self._press_row_item(row, menu, OPEN_ITEM)
         deadline, other = self.clock() + OPEN_WAIT_S, None
         while True:
@@ -912,8 +1018,10 @@ class MacOS:
         if not rows and required:
             older = (f"; KakaoTalk lists only the newest {LIST_MAX} rooms, so an older room is not there: open it by "
                      "hand once, or pin it so that it always is") if len(kids) >= LIST_MAX else ""
-            raise KakaoError("room_not_found", "no chat-list row with exactly this title among the loaded rows; "
-                             f"check the exact title in the chat list or open the room separately for reading{older}")
+            missing = KakaoError("room_not_found", "no chat-list row with exactly this title among the loaded rows; "
+                                 f"check the exact title in the chat list or open the room separately for reading{older}")
+            missing.list_full = bool(older)
+            raise missing
         return rows[0] if rows else None
 
     def _main_window(self, app):
@@ -1564,8 +1672,9 @@ class MacOS:
         _quiet(bars[0].set, "AXValue", float(min(1.0, max(0.0, value))))
         self.sleep(0.2)
 
-    def _row_menu(self, app, title):
-        """(table, row, menu) for the one chat-list row titled `title`. Before each try 창 > 채팅 is pressed. The
+    def _row_menu(self, app, title, main=None):
+        """(table, row, menu) for the one chat-list row titled `title`. Before each try 창 > 채팅 is pressed, unless the
+        main window is given (it shows search results, and what the press does to them is not known). The
         first try scans the whole list, scrolls the row into view and scans again: rows the list has not built yet
         read no title, and scrolling builds the ones around the target, so a namesake hidden before the scroll still
         gives room_ambiguous. A namesake far from the target among rows that stay unbuilt cannot be seen. The retry
@@ -1573,7 +1682,7 @@ class MacOS:
         menu is always a child of the re-checked cell. One retry, then menu_not_found."""
         row = None
         for _ in range(2):
-            table = self._list_table(self._main_window(app))
+            table = self._list_table(self._main_window(app) if main is None else main)
             again = self._row_again(table, row) if row else None
             if again is None:
                 row = self._find_row(table, title)
@@ -2233,16 +2342,19 @@ class MacOS:
 
     def _paste_item(self, app):
         """편집 > 붙여넣기 from the menu bar: exactly one, enabled (it turns enabled a moment after activation)."""
-        def item():
-            bar = _get(app, "AXMenuBar")
-            menus = [k for m in _kids(bar) if _str(m, "AXTitle") == EDIT_MENU for k in _kids(m)
-                     if _str(k, "AXRole") == "AXMenu"] if bar is not None else []
-            found = [i for m in menus for i in _kids(m) if _str(i, "AXTitle") == PASTE_ITEM]
-            return found[0] if len(found) == 1 and _get(found[0], "AXEnabled") is True else None
-        found = self._wait(item, limit=FRONT_WAIT_S)
+        found = self._wait(lambda: self._edit_item(app, PASTE_ITEM), limit=FRONT_WAIT_S)
         if found is None:
             raise KakaoError("picker_not_found", "편집 > 붙여넣기 is missing or disabled; nothing sent")
         return found
+
+    @staticmethod
+    def _edit_item(app, title):
+        """The one enabled item of the menu bar's 편집 menu with this title, else None."""
+        bar = _get(app, "AXMenuBar")
+        menus = [k for m in _kids(bar) if _str(m, "AXTitle") == EDIT_MENU for k in _kids(m)
+                 if _str(k, "AXRole") == "AXMenu"] if bar is not None else []
+        found = [i for m in menus for i in _kids(m) if _str(i, "AXTitle") == title]
+        return found[0] if len(found) == 1 and _get(found[0], "AXEnabled") is True else None
 
     @staticmethod
     def _file_sheet(hwnd, name):

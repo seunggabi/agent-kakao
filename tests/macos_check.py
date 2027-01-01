@@ -1112,6 +1112,234 @@ finally:
 assert got["rooms"] == [{"title": "둘", "row": 2, "unread": 1}] and got["channels"] == 1, got
 assert got["channelsDetected"] is True and chat.pressed == []
 
+# --- open_room through KakaoTalk's room search (#155) ---
+
+class SearchList(ChatList):
+    """A full chat list plus 편집 > 찾기, as measured on 26.10.0: 찾기 turns enabled 1 s after KakaoTalk comes to the
+    front, its press shows and focuses the field, and a text set in the focused field shows results 0.6 s later,
+    with rows going stale in between."""
+
+    def __init__(self, results=("열 방 모임", "열 방"), listed=(), switch=True):
+        super().__init__([*listed, *(f"방 {i}" for i in range(mac.LIST_MAX))])
+        self.clock, self.everything = Clock(), list(self.table.kids)
+        self.results, self.due, self.flicker, self.never, self.calm = list(results), None, 0, False, False
+        self.field = El("AXTextField", AXValue="", on={"set:AXValue": self._typed})
+        self.find = El("AXMenuItem", AXTitle="찾기", on={"AXPress": self._find},
+                       AXEnabled=lambda: not self.never and self.clock.t >= self.front_at + 1)
+        self.front_at = 1e9
+        self.el.a["AXMenuBar"].kids.append(El("AXMenuBarItem", El("AXMenu", self.find), AXTitle="편집"))
+        self.el.a.update(AXFrontmost=False, AXFocusedUIElement=lambda: self.state.get("element"))
+        self.el.on["set:AXFrontmost"] = self._front
+        self.main.on["AXRaise"] = lambda e: self.state.update(focused=Same(self.main))
+        self.table.a["before"] = self._reload
+        self.other = El("AXApplication")
+        self.win = mac.MacOS(pid_of=lambda b: 4242, trusted=lambda: True, screen_locked=lambda: False, run=forbidden,
+                             app=lambda pid: self.el if pid == 4242 else self.other, sleep=self.clock.sleep,
+                             clock=self.clock, front_pid=lambda: 777, click=forbidden, board=forbidden)
+        self.win.room_search = switch
+
+    def _front(self, el, value):
+        el.a["AXFrontmost"], self.front_at = value, self.clock.t
+
+    def _find(self, _):
+        if self.field not in self.main.kids:
+            self.main.kids.append(self.field)
+        self.state["element"] = Same(self.field)
+
+    def _typed(self, el, value):
+        el.a["AXValue"] = value
+        if self.state.get("element") == el:
+            self.due = self.clock.t + 0.6
+
+    def _reload(self):
+        if self.due is None:
+            return
+        if self.clock.t < self.due:
+            if self.clock.t > self.due - 0.3 and not self.calm:
+                raise AXFailure(-25202, "a row being replaced")
+            return
+        if self.flicker and self.field.a["AXValue"]:  # no rows first, readable all along, the real ones later
+            self.flicker, self.calm = self.flicker - 1, True
+            self.due = self.clock.t + 0.7
+            self.table.kids = self.everything[:self.flicker % 2]
+            return
+        self.due, self.table.kids = None, []
+        if not self.field.a["AXValue"]:
+            self.table.kids = list(self.everything)
+            return
+        for title in self.results:
+            self.add(title)
+
+    def typed(self):
+        return [v for _, v in self.field.sets]
+
+    def put_back(self):
+        """The field is empty, the list whole again, and the app that had the front has it back."""
+        self.clock.sleep(1)
+        return (self.field.a["AXValue"] == "" and self.table.children() == self.everything
+                and self.other.sets == [("AXFrontmost", True)])
+
+
+s = SearchList()
+assert s.win.open_room("열 방").title == "열 방" and s.pressed == ["채팅방 열기"]
+assert s.typed() == ["열 방", ""] and s.put_back() and s.find.done == ["AXPress"]
+s.state["focused"] = None
+assert s.win.open_room("열 방").title == "열 방", "the field stays shown: a second search works too"
+s = SearchList(["나와의 채팅, 열 방"])
+assert s.win.open_room("열 방").title == "열 방" and s.put_back()
+s = SearchList(["나와의 채팅, 열 방"])
+assert code(lambda: s.win.open_room("나와의 채팅, 열 방")) == "room_not_found", "no window has that title"
+assert s.typed() == ["열 방", ""] and s.put_back(), "searched by the name only"
+s = SearchList()
+s.flicker = 1
+assert s.win.open_room("열 방").title == "열 방" and s.put_back(), "the list is read only once it holds still"
+
+# A room in the list, a switch that is off and a list that is not full never use the search.
+s = SearchList(listed=["열 방"])
+assert s.win.open_room("열 방").title == "열 방" and not (s.find.done or s.field.sets or s.el.sets or s.other.sets)
+s = SearchList(switch=False)
+try:
+    s.win.open_room("열 방")
+    raise AssertionError("must not be found")
+except KakaoError as e:
+    assert e.code == "room_not_found" and "room_search in config.json" in str(e), e
+assert not (s.find.done or s.field.sets or s.el.sets or s.other.sets)
+s = SearchList()
+s.everything = s.table.kids = s.table.kids[:5]
+assert code(lambda: s.win.open_room("열 방")) == "room_not_found" and not (s.find.done or s.el.sets)
+assert code(lambda: s.win.list_action("열 방", "mute")) == "room_not_found" and not (s.find.done or s.el.sets)
+
+# What the person typed is never touched: typed before, or while KakaoTalk was coming to the front.
+s = SearchList()
+s._find(None)
+s.field.a["AXValue"] = "사람의 검색"
+assert code(lambda: s.win.open_room("열 방")) == "room_search_active"
+assert not (s.field.sets or s.find.done or s.el.sets or s.other.sets)
+s = SearchList()
+s.find.on["AXPress"] = lambda e: (s._find(e), s.field.a.update(AXValue="사람의 검색"))
+assert code(lambda: s.win.open_room("열 방")) == "room_search_active" and not s.field.sets
+assert s.other.sets == [("AXFrontmost", True)]
+
+
+def interrupted(s):
+    def sleep(seconds):
+        s.clock.sleep(seconds)
+        if s.field.a["AXValue"] and not s.pressed:
+            s.win.sleep = s.clock.sleep
+            raise KeyboardInterrupt
+    s.win.sleep = sleep
+
+
+def broken_menu(s):
+    s.disabled.add("채팅방 열기")
+
+
+def wrong_window(s):
+    s.target = Room("엉뚱한 방")
+
+
+# Every failure: nothing typed unless the field had the focus, the field emptied and the front given back.
+for name, results, change, expected, typed, presses in [
+        ("no result", [], None, "room_not_found", True, 0),
+        ("only a longer title", ["열 방 모임"], None, "room_not_found", True, 0),
+        ("two rooms", ["열 방", "열 방"], None, "room_ambiguous", True, 0),
+        ("찾기 stays disabled", ["열 방"], lambda s: setattr(s, "never", True), "search_unavailable", False, 0),
+        ("찾기 focuses nothing", ["열 방"], lambda s: s.find.on.clear(), "search_unavailable", False, 0),
+        ("another field has the focus", ["열 방"],
+         lambda s: s.find.on.update(AXPress=lambda e: (s._find(e), s.state.update(element=El("AXTextField", AXValue="")))),
+         "search_unavailable", False, 0),
+        ("a second text field in the main window", ["열 방"],
+         lambda s: s.main.kids.append(El("AXTextField", AXValue="")), "search_unavailable", False, 0),
+        ("a chat window takes the focus", ["열 방"],
+         lambda s: s.find.a.update(AXEnabled=lambda: s.state.update(focused=Same(s.target.window)) or True),
+         "focus_failed", False, 0),
+        ("KakaoTalk stays behind", ["열 방"], lambda s: s.main.on.clear(), "focus_failed", False, 0),
+        ("the list never changes", ["열 방"],
+         lambda s: s.field.on.clear(), "search_unavailable", True, 0),
+        ("the list never holds still", ["열 방"], lambda s: setattr(s, "flicker", 10 ** 6), "search_unavailable", True, 0),
+        ("no 채팅방 열기", ["열 방"], broken_menu, "menu_not_found", True, 0),
+        ("another room opens", ["열 방"], wrong_window, "room_not_found", True, 1),
+        ("Ctrl+C", ["열 방"], interrupted, KeyboardInterrupt, True, 0)]:
+    s = SearchList(results)
+    if change:
+        change(s)
+    try:
+        got = code(lambda: s.win.open_room("열 방"))
+    except KeyboardInterrupt:
+        got = KeyboardInterrupt
+    assert got == expected and len(s.pressed) == presses, (name, got, s.pressed)
+    assert s.typed() == (["열 방", ""] if typed else []), (name, s.typed())
+    assert s.put_back(), (name, s.field.a["AXValue"], s.other.sets)
+
+# The field that cannot be emptied is told, with a code that is not retry-safe, also after the room opened.
+for results, told in ((["열 방"], "the room was opened"), ([], "room_not_found")):
+    s = SearchList(results)
+    s.field.on["set:AXValue"] = lambda el, v, s=s: v and s._typed(el, v)
+    try:
+        s.win.open_room("열 방")
+        raise AssertionError("must say that the text stays")
+    except KakaoError as e:
+        assert e.code == "room_search_active" and told in str(e), e
+    assert s.other.sets == [("AXFrontmost", True)]
+# A field that cannot be read is never taken for an empty one: not before KakaoTalk comes to the front, not before
+# typing, and not after the cleanup. One that is unreadable only for a moment is read again.
+def unreadable(s, value="사람의 검색"):
+    s.field.a["AXValue"], s.field.fail["AXValue"] = value, -25200
+
+
+def readable_later(s, then=lambda: None):
+    def sleep(seconds):
+        s.clock.sleep(seconds)
+        if s.field.fail:
+            s.field.fail.clear()
+            then()
+    s.win.sleep = sleep
+
+
+s = SearchList()
+s._find(None)
+unreadable(s)
+assert code(lambda: s.win.open_room("열 방")) == "room_search_active"
+assert not (s.field.sets or s.find.done or s.el.sets or s.other.sets)
+s = SearchList()
+s.find.on["AXPress"] = lambda e: (s._find(e), unreadable(s))
+assert code(lambda: s.win.open_room("열 방")) == "room_search_active" and not s.field.sets
+assert s.other.sets == [("AXFrontmost", True)]
+s = SearchList()
+s.find.on["AXPress"] = lambda e: (s._find(e), unreadable(s, ""), readable_later(s))
+assert s.win.open_room("열 방").title == "열 방" and s.put_back()
+s = SearchList()  # ... and the focus left the field meanwhile
+s.find.on["AXPress"] = lambda e: (s._find(e), unreadable(s, ""), readable_later(s, lambda: s.state.update(element=None)))
+assert code(lambda: s.win.open_room("열 방")) == "focus_failed" and not s.field.sets and s.put_back()
+# A look that misses the field once (its role could not be read) does not make an unreadable search an empty one.
+s = SearchList()
+misses = []
+s.field.a["AXRole"] = lambda: misses.pop() if misses else "AXTextField"
+s.find.on["AXPress"] = lambda e: (s._find(e), unreadable(s),
+                                  setattr(s.win, "sleep", lambda t: (s.clock.sleep(t), misses[:] or misses.append(None))))
+assert code(lambda: s.win.open_room("열 방")) == "room_search_active" and not s.field.sets
+assert s.field.a["AXValue"] == "사람의 검색" and s.other.sets == [("AXFrontmost", True)]
+# ... and text typed during the last look at the focus is seen too.
+s = SearchList()
+looks = []
+s.el.a["AXFocusedUIElement"] = lambda: (looks.append(1), len(looks) == 2 and s.field.a.update(AXValue="사람의 검색"),
+                                        s.state.get("element"))[2]
+assert code(lambda: s.win.open_room("열 방")) == "focus_failed" and len(looks) == 2 and not s.field.sets
+for later in (False, True):
+    s = SearchList()
+    s.field.on["set:AXValue"] = lambda el, v, s=s: (s._typed(el, v), v or unreadable(s, "열 방"))
+    if later:
+        s.field.on["set:AXValue"] = lambda el, v, s=s: (s._typed(el, v), v or (unreadable(s, ""), readable_later(s)))
+        assert s.win.open_room("열 방").title == "열 방" and s.put_back()
+    else:
+        assert code(lambda: s.win.open_room("열 방")) == "room_search_active" and s.pressed == ["채팅방 열기"]
+        assert s.other.sets == [("AXFrontmost", True)]
+# Text the person typed over ours is theirs: left alone, and no error.
+s = SearchList()
+s.target.window.a["AXTitle"] = lambda: s.field.a.update(AXValue="사람의 글") or "열 방"
+assert s.win.open_room("열 방").title == "열 방" and s.typed() == ["열 방"] and s.field.a["AXValue"] == "사람의 글"
+
+
 # --- review findings ---
 
 probe, listing = lister(["가", {"title": "나", "unread": 3}, "다"])
