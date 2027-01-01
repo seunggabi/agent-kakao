@@ -2157,6 +2157,17 @@ def windows_self_check():
                                                  "seconds": 0}], win.results
     finally:
         sys.platform = saved_platform
+    # The composer is looked at around every step that sends, not between steps that only read.
+    global STEPS
+    saved_steps, looks, win.probes = STEPS, [], lambda: looks.append(win.results[-1]["step"])
+    STEPS = [{"name": n, "kind": k, "fn": lambda s: None} for n, k in
+             (("r1", "read"), ("r2", "read"), ("s1", "send"), ("r3", "read"), ("s2", "send"), ("r4", "read"))]
+    try:
+        run_steps(win, parse_args([]))
+    finally:
+        STEPS = saved_steps
+        del win.probes
+    assert looks == ["r2", "s1", "r3", "s2"], looks
     assert ["folders"] in ran and ["rooms", "--folder", "안읽음"] in ran and ["room", SELF, "read"] in ran, ran
     assert not [a for a in ran if a[0] == "room" and "mute" in a], "Windows: mute was pressed"
     # the reply step against canned answers: both replies with every filter read off the target and leave both
@@ -2796,7 +2807,8 @@ def failed_assert(e):
 
 def run_steps(s, args):
     aborted = None
-    for st in selected(args, s.previous if args.rerun else None):
+    steps = selected(args, s.previous if args.rerun else None)
+    for st, after in zip(steps, steps[1:] + [None]):
         if aborted:
             s.results.append({"step": st["name"], "status": "skip", "reason": "run stopped", "seconds": 0})
             continue
@@ -2839,7 +2851,8 @@ def run_steps(s, args):
               f"{f'  (was {was})' if was else ''}",
               file=sys.stderr, flush=True)
         s.results.append(entry)
-        if not aborted:
+        # Between two read steps nothing is typed or sent, so the composer is looked at before the next send step.
+        if not aborted and not (st["kind"] == "read" and (after is None or after["kind"] == "read")):
             try:
                 s.probes()
             except Abort as e:

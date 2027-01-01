@@ -16,7 +16,7 @@ their own Mac or PC after a KakaoTalk or OS update, or before a release. What di
   is printed. A `--home` you name is made 0700 and is never deleted.
 - It runs the CLI (`--cli PATH`, default `agent-kakao` on PATH) and its MCP server over stdio. It parses the JSON
   envelopes and runs commands strictly one after another.
-- Before the first step, and after every step, it checks the composer with `send --dry-run`. If a draft is waiting or
+- Before the first step, and around every step that sends (not between two that only read), it checks the composer with `send --dry-run`. If a draft is waiting or
   an edit is in progress, the run stops and goes straight to cleanup.
 - Each step is timed and reported as pass, fail or skip, with a reason.
 - At the end it prints a coverage matrix. Every command and option of the CLI is listed, mapped either to the step that
