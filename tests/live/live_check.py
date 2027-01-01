@@ -21,6 +21,7 @@ Safety rules this file keeps:
 """
 import argparse
 import contextlib
+import ctypes
 import datetime
 import difflib
 import hashlib
@@ -63,10 +64,10 @@ OWN_SENDER = "(나)"  # how the macOS backend names your own messages (backends/
 # Commands that send, or change a chat or the chat list. --no-send refuses them (send --dry-run stays allowed).
 MUTATING = {"send", "send-file", "ask", "edit", "unsend", "schedule", "flush", "run", "autoreply", "selftest", "room",
             "leave", "leave-channels", "channels", "reply", "react"}
-# Codes of a failed composer probe whose message goes into the report: it says which of several causes it was, and the
+# Codes of a failed command or composer probe whose message goes into the report: it says which of several causes it was, and the
 # product puts only fixed words, AX names and a command name into it. Others can hold a title (Windows room_not_found
 # lists the rooms it opened) or any text (internal).
-PROBE_SAYS = {"control_not_found", "room_ambiguous", "busy"}
+PROBE_SAYS = {"control_not_found", "room_ambiguous", "busy", "focus_failed"}
 # What the product knows its last sent message by (state.json). unsend changes only that one.
 LAST_SENT = ("last_sent_msg", "last_sent_from", "last_sent_copies")
 NEEDS = {  # capability preflight: `<command> --help` must mention each of these (an old install lacks them)
@@ -331,6 +332,23 @@ def screen_is_locked(ioreg_text=None):
     return re.search(r'"CGSSessionScreenIsLocked"\s*=\s*Yes', ioreg_text) is not None
 
 
+def key_note(elapsed, since_key=None):
+    """macOS: whether a key went down in the last `elapsed` seconds, for a failed step. The product posts clicks but no
+    keys, so a key is someone at the Mac. Only the time is read, never which key. "" where it cannot be read."""
+    if since_key is None:
+        if sys.platform != "darwin":
+            return ""
+        try:
+            since = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+                                ).CGEventSourceSecondsSinceLastEventType
+            since.restype, since.argtypes = ctypes.c_double, [ctypes.c_int32, ctypes.c_uint32]
+            since_key = since(1, 10)  # kCGEventSourceStateHIDSystemState, kCGEventKeyDown
+        except (OSError, AttributeError):
+            return ""
+    return (f"; a key was pressed {since_key:.0f}s ago, during this step" if since_key <= elapsed
+            else "; no key was pressed during this step")
+
+
 def watch_diagnostics(err_path):
     """The JSON lines a watch --ndjson wrote to stderr (errors per room, webhook trouble, the final envelope)."""
     out = []
@@ -517,8 +535,14 @@ class Suite:
         out = self.run(*argv, **kw)
         if not out.get("ok"):
             err = out.get("error") or {}
-            raise AssertionError(f"{argv[0]}: expected ok, got {err.get('code')}")
+            raise AssertionError(f"{argv[0]}: expected ok, got {err.get('code')}{self.said(err)}")
         return out["data"]
+
+    def said(self, err):
+        """The product's message for the report, only when it can hold no title."""
+        message = err.get("message") or ""
+        ok = err.get("code") in PROBE_SAYS and message and str(self.self_title) not in message
+        return f" ({message})" if ok else ""
 
     def err(self, code, *argv, **kw):
         out = self.run(*argv, refused=True, **kw)
@@ -587,8 +611,7 @@ class Suite:
             if code == "input_not_empty":
                 what = "is editing a message (edit mode)" if "editing" in message else "holds a draft"
                 raise Abort(f"the {alias} composer {what}; fix it in KakaoTalk by hand before running again")
-            said = f" ({message})" if code in PROBE_SAYS and message and str(self.self_title) not in message else ""
-            raise Abort(f"composer probe in {alias} failed: {code}{said}")
+            raise Abort(f"composer probe in {alias} failed: {code}{self.said(out['error'])}")
         raise Abort(f"composer probe in {alias} kept hitting rate_limited")
 
     def probes(self):
@@ -2302,6 +2325,7 @@ def self_check():
     live.self_title, live.pace = "Me", lambda alias=SELF: None
     for code, message, want in (("control_not_found", "a KakaoTalk dialog is in the way", True),
                                 ("control_not_found", "the window Me is gone", False), ("control_not_found", "", False),
+                                ("focus_failed", "the focus moved before the paste; nothing sent", True),
                                 ("room_not_found", "Opened and closed again: ['Kim']", False), ("internal", "X: Kim", False)):
         live.run = lambda *argv, code=code, message=message, **kw: {"ok": False, "error": {"code": code, "message": message}}
         try:
@@ -2309,6 +2333,14 @@ def self_check():
             raise AssertionError("a failed probe did not stop the run")
         except Abort as e:
             assert str(e) == f"composer probe in {SELF} failed: {code}" + (f" ({message})" if want else ""), e
+        try:
+            live.ok("photo")
+            raise AssertionError("a failed command passed")
+        except AssertionError as e:
+            assert str(e) == f"photo: expected ok, got {code}" + (f" ({message})" if want else ""), e
+    assert key_note(30, 12.3) == "; a key was pressed 12s ago, during this step"
+    assert key_note(30, 30.1) == "; no key was pressed during this step"
+    assert (key_note(0) != "") == (sys.platform == "darwin"), "the Mac's key clock can be read"
     fake = Suite(parse_args(["--no-send"]))
     for argv in (["send", SELF, "x"], ["unsend", SELF], ["room", SELF, "mute"], ["safe-mode", "on"]):
         try:
@@ -2631,6 +2663,8 @@ def run_steps(s, args):
         except Exception as e:  # noqa: BLE001 - one broken step must not end the run without cleanup
             entry.update(status="fail", reason=f"{type(e).__name__}: {e}")
         entry["seconds"] = round(time.monotonic() - t0, 1)
+        if entry["status"] == "fail":
+            entry["reason"] += key_note(time.monotonic() - t0)
         was = s.previous.get(st["name"], {}).get("status")
         print(f"[{entry['status']:4}] {st['name']:24} {entry['seconds']:6.1f}s  {entry.get('reason', '')}"
               f"{f'  (was {was})' if was else ''}",
@@ -2642,7 +2676,7 @@ def run_steps(s, args):
             try:
                 s.probes()
             except Abort as e:
-                aborted = str(e)
+                aborted = str(e) + key_note(time.monotonic() - t0)
                 print(f"STOP: {aborted}", file=sys.stderr, flush=True)
     return aborted
 
