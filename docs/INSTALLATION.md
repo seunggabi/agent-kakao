@@ -130,6 +130,6 @@ agent-kakao doctor
 |---|---|
 | Scoop | `scoop update agent-kakao` |
 | Homebrew | `brew upgrade agent-kakao` |
-| pipx | `pipx install --force agent-kakao` (`pipx upgrade`는 릴리스 주소로 설치한 버전에 머뭅니다) |
+| pipx | `pipx install --force agent-kakao` (`pipx upgrade`는 릴리스 주소로 설치한 버전에 머뭅니다). 이 명령이 거부되면 `pipx uninstall agent-kakao`, 그다음 `pipx install agent-kakao`를 실행합니다. 설정은 `~/.agent-kakao`에 그대로 남습니다 |
 | pip | `agent-kakao self-update` (최신 정식 릴리스 설치) |
 | 단일 exe | Releases에서 새 exe를 받거나 PowerShell 설치 스크립트를 다시 실행합니다. exe에서 `self-update`는 `managed_by_binary`를 돌려줍니다 |

@@ -69,7 +69,12 @@ print(tag)
     echo "Installing agent-kakao $tag from $source"
 
     if command -v pipx >/dev/null 2>&1; then
-        pipx install --force "$source"
+        if ! pipx install --force "$source"; then
+            echo "pipx could not install agent-kakao. If an older install is in the way, remove it and install again" >&2
+            echo "(your settings in ~/.agent-kakao stay):" >&2
+            echo "  pipx uninstall agent-kakao && pipx install $source" >&2
+            exit 1
+        fi
     else
         if ! python3 -m pip install --user --upgrade "$source"; then
             echo "pip install --user failed. An externally managed Python (PEP 668), such as Homebrew's, refuses it." >&2

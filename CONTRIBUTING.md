@@ -51,7 +51,7 @@ python tests/run_all.py
 
 Every `tests/*check.py` is part of the set as soon as the file exists. The few that cannot run everywhere are listed with the reason in `LEFT_OUT` in `tests/run_all.py`. Run one alone with `python tests/mcp_check.py`.
 
-A bug fix (a `fix` commit that touches `agent_kakao`) needs a check that fails without it. CI checks this; locally, after committing:
+A bug fix (a `fix` commit that touches `agent_kakao` or an install script) needs a check that fails without it. CI checks this; locally, after committing:
 
 ```bash
 python tests/run_all.py --before origin/main
