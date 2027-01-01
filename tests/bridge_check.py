@@ -608,6 +608,19 @@ def test_a_lone_surrogate_in_a_message_does_not_break_its_room():
             assert c.b.send("a", "또")["verified"]
 
 
+def test_exports_of_a_message_with_a_lone_surrogate_are_written():
+    with room({"a": ROOM}) as c:
+        text = "깨진 \ud83d 글자, 내일 3시 회의 잊지마"
+        c.win.lines = [today_line(), at(5, text=text)]
+        c.b.read("a")
+
+        def written(path):
+            return pathlib.Path(path).read_text("utf-8")
+        assert json.loads(written(c.b.export("a", fmt="jsonl")["path"]))["text"] == text
+        assert "깨진 ? 글자" in written(c.b.export("a")["path"])
+        assert "깨진 ? 글자" in written(c.b.todos(ics=True)["ics"]["path"])
+
+
 def kept(c):
     """Everything in the data folder that an alias could carry over."""
     return {str(f.relative_to(c.tmp)): f.read_bytes() for f in (c.tmp / "d").rglob("*") if f.is_file() and f.name != "ui.lock"}

@@ -1415,7 +1415,9 @@ class Bridge:
         folder = self.data / "exports"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{name}_{start or 'all'}_{end or 'now'}.{'md' if fmt == 'md' else 'jsonl'}"
-        path.write_text(logs.to_markdown(name, picked, when) if fmt == "md" else logs.to_jsonl(picked), "utf-8")
+        # A lone surrogate has no UTF-8 form: ? in Markdown, its JSON escape in JSONL.
+        path.write_text(logs.to_markdown(name, picked, when) if fmt == "md" else logs.to_jsonl(picked), "utf-8",
+                        "replace" if fmt == "md" else "backslashreplace")
         return {"path": str(path), "messages": len(picked), "format": fmt}
 
     def digest(self, minutes=None, refresh=True):
