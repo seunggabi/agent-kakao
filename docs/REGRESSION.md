@@ -57,26 +57,26 @@ python tests/live/live_check.py --self-check
 
 정적 검사 성공은 실행 계획이 완전하다는 뜻입니다. 실제 앱 동작은 각 실기기 단계에서 따로 판정합니다. 라인 커버리지는 같은 실행 환경과 측정 대상에서 비교합니다.
 
-## 1.11.2 기준 기록
+## 1.11.3 기준 기록
 
 다음 릴리스에서는 배포할 커밋의 `tests.yml` push 실행, 실기기 보고서(`report.json`), `SKIPS`·`MCP_SKIPPED`로 이 절을 새 버전 값으로 바꿉니다.
 
 | 항목 | 값 |
 |---|---|
-| 버전 | 1.11.2 |
-| 커밋 | `142cf68ceea4c02267d30a3de5dcb81009b74176` |
+| 버전 | 1.11.3 |
+| 커밋 | `17d09136309c63ec5c3ed8a14f152fa95fde9323` |
 | 날짜 | 2027-01-01 |
 | 실기기 환경 | macOS 27.2.1, 카카오톡 26.10.0, Python 3.15.3 |
 
 ### 자동 검사
 
-[CI 실행](https://github.com/seunggabi/agent-kakao/actions/runs/53104695114)(`tests.yml`, push) 결과입니다.
+[CI 실행](https://github.com/seunggabi/agent-kakao/actions/runs/53110563661)(`tests.yml`, push) 결과입니다.
 
 | 작업 | Python | 결과 | 검사 단계 시간 | 라인 커버리지 |
 |---|---|---|---|---|
-| test (macos-latest) | 3.11.9 | 32 통과, 0 실패 | 66초 | 87% |
-| test (windows-latest) | 3.11.9 | 32 통과, 0 실패 | 48초 | 82% |
-| test (windows-latest) | 3.14.11 | 32 통과, 0 실패 | 41초 | 82% |
+| test (macos-latest) | 3.11.9 | 32 통과, 0 실패 | 72초 | 87% |
+| test (windows-latest) | 3.11.9 | 32 통과, 0 실패 | 51초 | 82% |
+| test (windows-latest) | 3.14.11 | 32 통과, 0 실패 | 44초 | 82% |
 | linux-listen | 3.11.18 | 통과 | - | 측정 안 함 |
 | docker, windows-exe | - | 통과 | - | - |
 | fix-is-tested | - | 미실행(PR 전용) | - | - |
@@ -90,54 +90,54 @@ python tests/live/live_check.py --self-check
 
 ### 실기기(macOS)
 
-42단계 중 통과 41, 실패 0, 미실행 1입니다. 전체 680초입니다. `self_update`는 Homebrew 설치 전용이라 실행하지 않았습니다.
+42단계 중 통과 40, 보류 1, 실패 0, 미실행 1입니다. 전체 681초입니다. `self_update`는 Homebrew 설치 전용이라 실행하지 않았습니다. 첫 시험은 마지막 단계 `send_files`가 `focus_failed`로 실패했고 입력칸에 공백이 들어가 있어, 코드를 바꾸지 않고 처음부터 다시 돌려 통과했습니다. 원인을 몰라 이 단계는 `보류`입니다(#195).
 
 | 단계 | 판정 | 초 |
 |---|---|---|
-| status | 통과 | 0.3 |
-| doctor | 통과 | 0.8 |
-| skills | 통과 | 0.3 |
-| config_commands | 통과 | 1.9 |
-| init | 통과 | 0.2 |
-| folders | 통과 | 11.2 |
-| unread | 통과 | 2.6 |
-| read | 통과 | 13.3 |
-| paging | 통과 | 7.3 |
-| with_quotes | 통과 | 2.5 |
-| history | 통과 | 8.6 |
-| full_last | 통과 | 1.6 |
-| recent | 통과 | 3.7 |
-| missed | 통과 | 5.2 |
+| status | 통과 | 0.4 |
+| doctor | 통과 | 1.2 |
+| skills | 통과 | 0.4 |
+| config_commands | 통과 | 2.3 |
+| init | 통과 | 0.3 |
+| folders | 통과 | 13.6 |
+| unread | 통과 | 3.2 |
+| read | 통과 | 16.9 |
+| paging | 통과 | 7.4 |
+| with_quotes | 통과 | 3.2 |
+| history | 통과 | 9.6 |
+| full_last | 통과 | 2.1 |
+| recent | 통과 | 3.5 |
+| missed | 통과 | 5.3 |
 | search_none | 통과 | 0.2 |
 | stats | 통과 | 0.2 |
-| export | 통과 | 0.3 |
-| digest | 통과 | 3.9 |
+| export | 통과 | 0.4 |
+| digest | 통과 | 3.6 |
 | todos | 통과 | 0.2 |
 | style | 통과 | 0.1 |
-| screenshot | 통과 | 1.7 |
-| ocr | 통과 | 2.7 |
+| screenshot | 통과 | 2.0 |
+| ocr | 통과 | 2.8 |
 | files | 통과 | 0.3 |
 | members_self | 통과 | 0.3 |
 | self_update | 미실행 | 0.0 |
-| mcp | 통과 | 50.3 |
-| send_dry_run | 통과 | 1.8 |
-| send_op | 통과 | 19.9 |
-| edit_unsend | 통과 | 24.3 |
-| reply | 통과 | 19.1 |
-| full_long | 통과 | 23.1 |
-| todos_dated | 통과 | 17.5 |
-| selftest | 통과 | 23.1 |
-| safe_mode | 통과 | 3.7 |
-| room_actions | 통과 | 55.4 |
-| schedule | 통과 | 34.7 |
-| watch_self | 통과 | 28.4 |
-| webhook_self | 통과 | 27.3 |
-| stand_in_ask | 통과 | 34.4 |
-| stand_in_watch | 통과 | 53.1 |
-| stand_in_autoreply | 통과 | 63.8 |
-| send_files | 통과 | 46.4 |
+| mcp | 통과 | 64.0 |
+| send_dry_run | 통과 | 2.0 |
+| send_op | 통과 | 20.3 |
+| edit_unsend | 통과 | 25.3 |
+| reply | 통과 | 20.7 |
+| full_long | 통과 | 23.2 |
+| todos_dated | 통과 | 17.8 |
+| selftest | 통과 | 25.0 |
+| safe_mode | 통과 | 4.1 |
+| room_actions | 통과 | 64.5 |
+| schedule | 통과 | 33.7 |
+| watch_self | 통과 | 28.8 |
+| webhook_self | 통과 | 29.3 |
+| stand_in_ask | 통과 | 33.7 |
+| stand_in_watch | 통과 | 44.3 |
+| stand_in_autoreply | 통과 | 57.5 |
+| send_files | 보류 | 36.6 |
 
-반응 달기(`react`)는 나와의 채팅에 없는 기능이라 전체 시험에 없습니다. #179의 수정은 실패하던 방에서 달기·떼기 4번으로 따로 확인했습니다.
+반응 달기(`react`)는 나와의 채팅에 없는 기능이라 전체 시험에 없습니다. #179의 수정은 1.11.2 때 실패하던 방에서 달기·떼기 4번으로 따로 확인했습니다.
 
 ### 실행하지 않는 명령·옵션
 
