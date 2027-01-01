@@ -555,10 +555,10 @@ def test_flush_reports_an_unexpected_error_and_goes_on():
 
 
 def requeued(c, send):
-    """What flush does with an item queued for 방 after its alias was pointed at the room 다른."""
+    """What flush does with an item queued for 방 after its alias got the title 다른."""
     c.win.is_locked = True
     send()
-    c.b.add_room("a", "다른")
+    c.b.add_room("a", "다른", renamed=True)
     c.win.extra_windows = {"다른": [2]}
     c.win.is_locked = False
     return c.b.flush()

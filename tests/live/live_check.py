@@ -828,7 +828,7 @@ def step_skills(s):
     s.err("unknown_skill", "skills", "get", f"nope-{s.run_id}")
 
 
-@step("read", ["add", "add --send", "add --read-only", "remove", "allow-any", "allow-any --send", "allow-any --off", "reset",
+@step("read", ["add", "add --send", "add --read-only", "add --renamed", "remove", "allow-any", "allow-any --send", "allow-any --off", "reset",
                "open-windows", "rooms", "rooms --offline"])
 def step_config_commands(s):
     dummy = f"live-dummy-{s.run_id}"
@@ -839,6 +839,8 @@ def step_config_commands(s):
     s.ok("add", dummy, title, "--send")
     assert s.config()["rooms"][dummy]["send"] is True, "add --send did not set send"
     s.err("invalid_args", "add", dummy, title, "--send", "--read-only")
+    s.err("invalid_args", "add", dummy, f"{title} 2")
+    assert s.ok("add", dummy, f"{title} 2", "--renamed")["title"] == f"{title} 2", "add --renamed: the title did not change"
     assert s.ok("remove", dummy) == {"removed": dummy}, "remove: wrong answer"
     s.err("room_not_allowed", "remove", dummy)
     try:

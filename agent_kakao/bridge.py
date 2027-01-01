@@ -9,6 +9,7 @@ import stat
 import sys
 import tempfile
 import time
+import unicodedata
 from .errors import KakaoError
 from .messages import (URL_RE, as_logged, clock_fits, export_tail, export_title, find_messages, minutes_apart,
                        new_since, new_since_at, overview, parse, same_message, same_text, search_messages, truncated,
@@ -95,7 +96,7 @@ def coverage(messages, dropped_before=False, complete=False, stop_reason="unknow
 def snapshot_id(messages):
     """A short id for a loaded transcript; any change to it (a new, edited or deleted message) changes the id."""
     key = json.dumps([[m.get("date"), m.get("time"), m.get("sender"), m.get("text")] for m in messages], ensure_ascii=False)
-    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1(key.encode("utf-8", "backslashreplace")).hexdigest()[:16]
 
 
 KINDS = {
@@ -495,12 +496,13 @@ class Bridge:
     def _tail_hash(lines):
         """A hash of the log's newest CLOCKS_TAIL lines, so a sidecar is used only with the log it was written for."""
         tail = "".join(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n" for m in lines[-CLOCKS_TAIL:])
-        return hashlib.sha256(tail.encode("utf-8")).hexdigest()
+        return hashlib.sha256(tail.encode("utf-8", "backslashreplace")).hexdigest()
 
     def _write_log(self, alias, lines, froms, keep):
         stored, froms = (lines[-keep:], froms[-keep:]) if keep else (lines, froms)
         self.data.mkdir(parents=True, exist_ok=True)
-        self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in stored), "utf-8")
+        # backslashreplace: a lone surrogate has no UTF-8 form, and \udXXX is its JSON escape, so it reads back the same.
+        self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in stored), "utf-8", "backslashreplace")
         self._clocks_path(alias).write_text(json.dumps({"count": len(stored), "tail_hash": self._tail_hash(stored),
                                                         "tail": froms[-CLOCKS_TAIL:]}), "utf-8")
         return stored
@@ -790,11 +792,9 @@ class Bridge:
         return messages
 
     def _room_states(self, state, title):
-        """Every state entry of the chat with this title: one per alias, and one under the title itself (send_any). An
-        alias that was removed or given to another room left its entry with the title it had (see claim)."""
+        """Every state entry of the chat with this title: one per alias, and one under the title itself (send_any)."""
         rooms = self.config().get("rooms", {})
-        return [entry for name, entry in state["rooms"].items()
-                if title in ((rooms[name]["title"],) if name in rooms else (name, entry.get("title")))]
+        return [entry for name, entry in state["rooms"].items() if rooms.get(name, {"title": name})["title"] == title]
 
     def _gates(self, alias, room, key):
         """Every check a send passes before anything is typed. Shared by text and file sends.
@@ -1438,12 +1438,6 @@ class Bridge:
         return {"untrusted": True, "since": since.isoformat(timespec="minutes") if since else None,
                 "rooms": rooms, "errors": errors}
 
-    @staticmethod
-    def _cursor_name(name):
-        """A name that needs no sanitising keeps its v1.1.0 form, which cannot collide."""
-        plain = UNSAFE_NAME.sub("_", name).strip(" .")
-        return plain if plain == name else f"{plain}~{hashlib.sha256(name.encode('utf-8')).hexdigest()[:12]}"
-
     def watch(self, aliases=None, keywords=(), interval=15, duration=None, on_event=None, since_last=False,
               on_error=None, cursor=None, checkpoint=None, on_signal=False):
         """Poll rooms and report new messages from others, optionally only those with a keyword.
@@ -1470,7 +1464,10 @@ class Bridge:
         if not rooms:
             raise KakaoError("no_rooms", "no open allowlisted room to watch; open one or name rooms")
         since_last = since_last or bool(cursor)
-        folder = self.data / "watch_cursor" / self._cursor_name(cursor or "default")
+        def encoded(name):  # a name that needs no sanitising keeps its v1.1.0 form, which cannot collide
+            plain = UNSAFE_NAME.sub("_", name).strip(" .")
+            return plain if plain == name else f"{plain}~{hashlib.sha256(name.encode('utf-8')).hexdigest()[:12]}"
+        folder = self.data / "watch_cursor" / encoded(cursor or "default")
         # How v1.1.0 named them: a/b and a_b shared one file, and one --cursor folder.
         legacy_folder = self.data / "watch_cursor" / (UNSAFE_NAME.sub("_", cursor or "default").strip(" .") or "default")
 
@@ -1478,7 +1475,7 @@ class Bridge:
             return legacy_folder / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".json")
 
         def cursor_path(alias):
-            return folder / (self._cursor_name(alias) + ".json")
+            return folder / (encoded(alias) + ".json")
 
         def owner(alias):
             return [cursor or "default", alias]
@@ -2265,7 +2262,7 @@ class Bridge:
     def _write_json(path, value, indent=None):
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", suffix=".tmp",
-                                          delete=False, mode="w", encoding="utf-8")
+                                          delete=False, mode="w", encoding="utf-8", errors="backslashreplace")
         try:
             with tmp:
                 json.dump(value, tmp, ensure_ascii=False, indent=indent)
@@ -2305,47 +2302,34 @@ class Bridge:
              "saved": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(f.stat().st_mtime))}
             for f in found[:limit]]}
 
-    def claim(self, alias, title):
-        """Make alias free for the room with this title. Call it under the lock, before the config names the room.
-        What was kept under the alias for another room (log, time_from, watch cursors, state entry) is renamed with
-        .old-<n>, never deleted. An alias whose log file is another registered alias's is refused."""
-        cfg = self.config()
-        rooms = cfg.get("rooms", {})
-        if rooms.get(alias, {}).get("title") == title:
-            return
-        log = self._log(alias)
+    def _check_alias(self, alias, title, renamed):
+        """Refuse an alias that would mix two rooms in one log file."""
+        rooms, state = self.config().get("rooms", {}), self.state()
+        entries = state["rooms"]
 
-        def same_log(name):  # macOS and Windows do not tell A.jsonl from a.jsonl
-            return self._log(name).name.casefold() == log.name.casefold()
-        taken = next((a for a in rooms if a != alias and same_log(a)), None)
-        if taken is not None:
-            raise KakaoError("invalid_args", f"{alias} would share its log file with the alias {taken}; pick another alias")
-        state = self.state()
-        names = [alias, *(n for n in state["rooms"] if n != alias and same_log(n))]
-        titles = {n: rooms.get(n, {}).get("title") or state["rooms"].get(n, {}).get("title") for n in names}
-        owners = {t for t in titles.values() if t}
-        if not owners and (cfg.get("read_any") or cfg.get("send_any")):
-            owners = {alias}  # not registered: what is kept under this name is of the chat titled like it
-        if owners <= {title}:
-            return
-        cursors = {log.stem, *map(self._cursor_name, names)}
-        files = [f for f in (log, self._clocks_path(alias), *(folder / f"{c}.json" for c in sorted(cursors)
-                                                             for folder in (self.data / "watch_cursor").glob("*")))
-                 if f.exists()]
-        n = 1
-        while (any(f.with_name(f"{f.name}.old-{n}").exists() for f in files)
-               or any(f"{k}.old-{n}" in state["rooms"] for k in names)):
-            n += 1
-        for f in files:
-            f.rename(f.with_name(f"{f.name}.old-{n}"))
-        for name in names:
-            if name in state["rooms"]:  # with its title, so the old room's sends still count toward its limits
-                state["rooms"][f"{name}.old-{n}"] = {**state["rooms"].pop(name), "title": titles[name] or name}
-        self._save_state(state)
+        def log_name(name):  # macOS and Windows do not tell A.jsonl from a.jsonl
+            return unicodedata.normalize("NFC", self._log(name).name).casefold()
+        same_log = [n for n in {alias, *rooms, *entries} if log_name(n) == log_name(alias)]
+        if alias in rooms:
+            other = rooms[alias].get("title") != title
+        else:
+            taken = next((n for n in same_log if n in rooms), None)
+            if taken is not None:
+                raise KakaoError("invalid_args", f"{alias} would share its log file with the alias {taken}; pick another alias")
+            # remove_room records the title. Without one (removed by v1.9.0, or read by its exact title) what is kept
+            # here can only be taken for the chat titled like the alias.
+            titles = {t for n in same_log if (t := entries.get(n, {}).get("title"))}
+            kept = (self._log(alias).exists() or any(n in entries for n in same_log)
+                    or any(q["room"] == alias and "title" not in q for q in state.get("queue", [])))
+            other = bool(titles - {title}) if titles else kept and title != alias
+        if other and not renamed:
+            raise KakaoError("invalid_args", f"the alias {alias} keeps another room's log or messages; pick another alias, or add "
+                             "--renamed when it is the same room with a new name")
 
-    def add_room(self, alias, title, send=True):
+    def add_room(self, alias, title, send=True, renamed=False):
+        """renamed: the alias keeps its log and state although the title is new, because the room is the same one."""
         with self.lock():
-            self.claim(alias, title)
+            self._check_alias(alias, title, renamed)
             cfg = self.config()
             room = {"title": title, "send": send}
             cfg.setdefault("rooms", {})[alias] = room

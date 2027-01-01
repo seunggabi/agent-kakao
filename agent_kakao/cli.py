@@ -136,8 +136,6 @@ def init(bridge):
         raise KakaoError("not_approved", "setup stopped; nothing changed")
     print("Your own chat (나와의 채팅) is the safe place to try sending.", file=sys.stderr)
     title = ask("Exact title of your own chat window (empty to skip)")
-    if title:
-        cfg.setdefault("rooms", {})["me"] = {"title": title, "send": True}
     cfg["send_enabled"] = ask("Allow sending at all? (y/n)", "y" if cfg.get("send_enabled", True) else "n").lower().startswith("y")
     cfg["files"] = ask("Let agents list KakaoTalk's download folder? (y/n)",
                        "y" if cfg.get("files", True) else "n").lower().startswith("y")
@@ -153,10 +151,10 @@ def init(bridge):
     on = ask("Safe mode: refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest? (y/n)",
              "y" if cfg.get("safe_mode") else "n").lower().startswith("y")
     cfg["safe_mode"] = "strict" if on and cfg.get("safe_mode") == "strict" else on  # yes keeps strict
-    with bridge.lock():
-        if title:
-            bridge.claim("me", title)
-        bridge.write_config(cfg)
+    if title:  # always your own chat, so a new title here is a new name
+        bridge.add_room("me", title, renamed=True)
+        cfg["rooms"] = bridge.config()["rooms"]
+    bridge.write_config(cfg)
     offer_star(bridge, ask)
     return {"config": str(bridge.config_path), "rooms": sorted(cfg.get("rooms", {})), "send_enabled": cfg["send_enabled"],
             "rooms_send_by_default": defaults["send"], "send_any": cfg["send_any"], "safe_mode": cfg["safe_mode"],
@@ -847,7 +845,7 @@ def serve_mcp(bridge, profile="all"):
     every = {f"kakao_{n.replace('-', '_')}": (n, d, args) for n, (_, d, args, _) in COMMANDS.items() if d}
     tools = every if profile == "all" else {t: v for t, v in every.items() if v[0] in PROFILES[profile]}
     sys.stdin.reconfigure(encoding="utf-8")
-    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace", newline="\n")
     def reply(rid, **body):
         print(json.dumps({"jsonrpc": "2.0", "id": rid, **body}, ensure_ascii=False), flush=True)
 
@@ -940,6 +938,7 @@ def parser():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--read-only", action="store_true", help="read only: never send to this room (default: sending allowed)")
     mode.add_argument("--send", action="store_true", help="accepted for compatibility; sending is already the default")
+    p.add_argument("--renamed", action="store_true", help="the alias's room has a new title in KakaoTalk: keep its log")
     p = sub.add_parser("allow-any", help="let any room be used by its exact title (read only unless --send)")
     p.add_argument("--send", action="store_true", help="also allow sending to any room (unless send_enabled is false)")
     p.add_argument("--off", action="store_true", help="back to allowlisted rooms only")
@@ -1013,7 +1012,7 @@ def parser():
 
 
 def main(argv=None):
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")  # a lone surrogate prints as its JSON escape
     cli_parser = parser()
     args = cli_parser.parse_args(argv)
     if args.cmd == "listen":
@@ -1045,7 +1044,7 @@ def main(argv=None):
         sys.stdin.reconfigure(encoding="utf-8")
         a["text"] = sys.stdin.read()
     run = {
-        "add": lambda: bridge.add_room(args.alias, args.title, send=not args.read_only),
+        "add": lambda: bridge.add_room(args.alias, args.title, send=not args.read_only, renamed=args.renamed),
         "remove": lambda: bridge.remove_room(args.alias),
         "allow-any": lambda: bridge.allow_any(read=not args.off, send=args.send and not args.off),
         "reset": lambda: bridge.reset(),

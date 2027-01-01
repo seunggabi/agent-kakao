@@ -438,17 +438,45 @@ def run_init(c, gh, star="", tty=True, env=None):
     return rc, env_out, [q for q in asked if "Star" in q], errs.getvalue()
 
 
-def test_init_with_another_title_for_me_sets_the_old_log_aside():
-    for title, kept in (("내 방", []), ("", ["비밀"]), ("방", ["비밀"])):
+def init_me(c, title):
+    answers = iter(["y", title])
+    with stubbed(builtins, "input", lambda prompt="": next(answers, "")), stubbed(cli, "stdin_is_tty", lambda: False), \
+            contextlib.redirect_stderr(io.StringIO()):
+        return main(c, "init")
+
+
+def test_init_takes_a_new_title_for_me_as_a_rename():
+    for title in ("내 방", "", "방"):
         with room({"me": ROOM}) as c:
-            c.win.lines = ["[상대] [09:00] 비밀"]
+            c.win.lines = ["[상대] [09:00] 글"]
             c.b.read("me")
-            answers = iter(["y", title])
-            with stubbed(builtins, "input", lambda prompt="": next(answers, "")), stubbed(cli, "stdin_is_tty", lambda: False), \
-                    contextlib.redirect_stderr(io.StringIO()):
-                rc, env, _ = main(c, "init")
-            assert rc is None or rc == 0, env
-            assert [m["text"] for m in c.b.saved("me")] == kept and c.b.config()["rooms"]["me"]["title"] == (title or "방")
+            rc, env, _ = init_me(c, title)
+            assert rc == 0 and env["data"]["rooms"] == ["me"], env
+            assert len(c.b.saved("me")) == 1 and c.b.config()["rooms"]["me"]["title"] == (title or "방")
+
+
+def test_init_does_not_add_me_beside_an_alias_with_the_same_log_file():
+    with room({"ME": ROOM}) as c:
+        before = c.b.config()
+        rc, env, _ = init_me(c, "내 방")
+        assert rc == 1 and env["error"]["code"] == "invalid_args" and c.b.config() == before
+
+
+def test_add_renamed_is_a_cli_option():
+    with room({"a": ROOM}) as c:
+        rc, env, _ = main(c, "add", "a", "새 이름", "--read-only")
+        assert rc == 1 and env["error"]["code"] == "invalid_args" and env["error"]["retry"] == "no"
+        rc, env, _ = main(c, "add", "a", "새 이름", "--read-only", "--renamed")
+        assert rc == 0 and c.b.config()["rooms"]["a"] == {"title": "새 이름", "send": False}
+
+
+def test_a_lone_surrogate_in_a_message_prints_as_its_json_escape():
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[상대] [09:00] 깨진 \ud83d 글자"]
+        rc, env, _ = main(c, "read", "a")
+        assert rc == 0 and env["data"]["messages"][0]["text"] == "깨진 \ud83d 글자"
+        rc, env, _ = main(c, "search", "깨진")
+        assert rc == 0 and env["data"]["hits"][0]["message"]["text"] == "깨진 \ud83d 글자"
 
 
 def test_star_already_starred_is_silent_and_remembered():
