@@ -344,7 +344,7 @@ def capture_allowed():
 
 
 def _ordinary_windows(pid):
-    """This app's layer-zero windows from every Space, including covered windows."""
+    """This app's windows from every Space, including covered ones and a chat kept on top (항상 위: layer 3)."""
     L = _lib()
     ref = L.CG.CGWindowListCopyWindowInfo(0, 0)  # kCGWindowListOptionAll, no relative window
     if not ref:
@@ -354,7 +354,7 @@ def _ordinary_windows(pid):
     finally:
         _release(ref)
     return [d for d in info if isinstance(d, dict) and d.get("kCGWindowOwnerPID") == pid
-            and d.get("kCGWindowLayer") == 0] if isinstance(info, list) else []
+            and d.get("kCGWindowLayer") in (0, 3)] if isinstance(info, list) else []
 
 
 def window_titles(pid):
