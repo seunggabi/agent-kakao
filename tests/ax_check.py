@@ -55,7 +55,7 @@ for src in (PROBE_SRC, AX_SRC):
 # CF round trips; each created ref is released once.
 L = ax._lib()
 
-# Both views must exclude other apps and floating windows. A title may be absent even on a visible window.
+# Both views must exclude other apps and panels; only windows_of has a chat kept on top (layer 3). A title may be absent even on a visible window.
 real_list = L.CG.CGWindowListCopyWindowInfo
 try:
     def list_windows(option, relative):
@@ -63,11 +63,12 @@ try:
         bounds = {"X": 3, "Y": 6, "Width": 300, "Height": 500}
         w = {"kCGWindowOwnerPID": 123, "kCGWindowLayer": 0, "kCGWindowBounds": bounds, "kCGWindowNumber": 9}
         return ax._cf([{**w, "kCGWindowOwnerPID": 456}, {**w, "kCGWindowLayer": 2},
-                       {**w, "kCGWindowName": "예시"}, {**w, "kCGWindowNumber": 10, "kCGWindowIsOnscreen": True}])
+                       {**w, "kCGWindowName": "예시"}, {**w, "kCGWindowNumber": 10, "kCGWindowIsOnscreen": True},
+                       {**w, "kCGWindowNumber": 11, "kCGWindowLayer": 3}, {**w, "kCGWindowLayer": 25}])
 
     L.CG.CGWindowListCopyWindowInfo = list_windows
     assert ax.window_titles(123) == [("예시", False), (None, True)]
-    assert ax.windows_of(123) == [(9, (3, 6, 300, 500)), (10, (3, 6, 300, 500))]
+    assert ax.windows_of(123) == [(n, (3, 6, 300, 500)) for n in (9, 10, 11)]
     L.CG.CGWindowListCopyWindowInfo = lambda *args: None
     assert ax.window_titles(123) == ax.windows_of(123) == []
 finally:
