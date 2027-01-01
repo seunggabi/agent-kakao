@@ -1435,8 +1435,9 @@ class MacOS:
     def _late_popovers(self, hwnd, cell):
         """The cell's popovers through a fresh handle from the table. Only this cell is read: reading every message
         of a long chat takes longer than PICKER_WAIT_S."""
-        return [k for r in _kids(self._chat(hwnd, act=False)["table"]) for c in _kids(r) if c == cell
-                for k in _kids(c) if _str(k, "AXRole") == "AXPopover"]
+        # One by one: a row that fails to read later must not lose a popover already found.
+        yield from (k for r in _kids(self._chat(hwnd, act=False)["table"]) for c in _kids(r) if c == cell
+                    for k in _kids(c) if _str(k, "AXRole") == "AXPopover")
 
     def _row_popover(self, hwnd, row):
         """The picker or who-reacted list belonging to this cell, or None if not uniquely identified."""
@@ -1448,7 +1449,7 @@ class MacOS:
             # is not an empty list. Only fall back when the cell answered but its children are late.
             found = [k for k in cell.children() if k.attr("AXRole") == "AXPopover"]
             if not found:
-                found = self._late_popovers(hwnd, cell)
+                found = list(self._late_popovers(hwnd, cell))
             return found[0] if len(found) == 1 and found[0].attr("AXParent") == cell else None
         except (KakaoError, AXFailure):  # cell.children() failing lands here: None, not the table's guess
             return None
@@ -1456,7 +1457,7 @@ class MacOS:
     def _cancel_row_popover(self, hwnd, row, expected=None):
         """Cancel this cell's popover and leave another row's alone. With expected, only that one (a replacement for
         ours stays). Without it, after a timeout, every popover whose AXParent is the cell, from its children and the
-        table, even when two are open or another row has one too (then _row_popover finds none)."""
+        table, even when two are open (then _row_popover finds none)."""
         if expected is not None:
             if self._row_popover(hwnd, row) == expected:
                 _quiet(expected.perform, "AXCancel")

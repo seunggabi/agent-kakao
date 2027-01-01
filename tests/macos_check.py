@@ -2576,8 +2576,7 @@ del rwin2._late_popovers
 target_cell.kids.remove(late_pop)
 
 # After a timeout nothing was identified, but a picker that is plainly the cell's is still cancelled: here the
-# cell's children are late and another row has a popover, so the table holds two. The other row's popover and one
-# whose AXParent cannot be read stay open.
+# cell's children are late and it holds two. Another row's popover and one whose AXParent cannot be read stay open.
 late_cell.children = lambda: []
 late_pop = El("AXPopover", AXParent=target_cell)
 blind_pop = El("AXPopover", fail={"AXParent": -25202})
@@ -2586,8 +2585,17 @@ other_cell.kids.append(other_pop)
 assert rwin2._row_popover(rh2, late_row) is None
 rwin2._cancel_row_popover(rh2, late_row)
 assert late_pop.done == ["AXCancel"] and not other_pop.done and not blind_pop.done
-target_cell.kids.remove(late_pop)
 target_cell.kids.remove(blind_pop)
+assert rwin2._row_popover(rh2, late_row) == late_pop, "another row's popover does not hide this cell's"
+# A later row that cannot be read does not keep the one already found open (#181).
+late_pop.done.clear()
+gone = El("AXRow")
+gone.children = lambda: (_ for _ in ()).throw(AXFailure(-25202, "AXChildren"))
+rr.table.kids.append(gone)
+rwin2._cancel_row_popover(rh2, late_row)
+rr.table.kids.remove(gone)
+assert late_pop.done == ["AXCancel"], late_pop.done
+target_cell.kids.remove(late_pop)
 other_cell.kids.remove(other_pop)
 
 
