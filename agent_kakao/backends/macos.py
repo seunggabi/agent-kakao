@@ -74,8 +74,9 @@ def channel_row(texts):
     return None
 # Sending a file: 편집 > 붙여넣기 with the file on the pasteboard opens this sheet on the chat window.
 EDIT_MENU, PASTE_ITEM, FILE_SHEET_TEXTS, SEND_ONE = "편집", "붙여넣기", ["파일 전송"], "1개 전송"
-# The room search: 편집 > 찾기. Results came about 0.6 s after the text was set (live, 26.10.0).
-FIND_ITEM, SEARCH_WAIT_S, SEARCH_STILL_S = "찾기", 5.0, 0.5
+# The room search: 편집 > 찾기. Results came about 0.6 s after the text was set (live, 26.10.0); the list must hold still
+# for longer than that, so a list empty for a moment is not read as no result.
+FIND_ITEM, SEARCH_WAIT_S, SEARCH_STILL_S = "찾기", 5.0, 1.0
 FILE_SHEET_WAIT_S, FRONT_WAIT_S, BOARD_WAIT_S = 3.0, 2.0, 1.0
 # The photo viewer: a new window with the photo, a 더보기 button and its own close button.
 VIEWER_MORE, VIEWER_WAIT_S, VIEWER_DRAW_S, CLOSE_WAIT_S = "더보기", 3.0, 0.8, 2.0
@@ -894,19 +895,16 @@ class MacOS:
 
     def _wait_results(self, main, unfiltered):
         """Wait until the list differs from unfiltered and has held still. The table is looked up each time, and a row
-        going stale while it reloads only means not yet."""
+        going stale while it reloads only means not yet (_wait)."""
         from . import maclists
         seen, since = unfiltered, self.clock()
 
         def still():
             nonlocal seen, since
-            try:
-                now = maclists.signature(self._list_table(main))
-            except AXFailure:
-                now = None
-            if now is None or now != seen:
+            now = maclists.signature(self._list_table(main))
+            if now != seen:
                 seen, since = now, self.clock()
-            return now not in (None, unfiltered) and self.clock() - since >= SEARCH_STILL_S
+            return now != unfiltered and self.clock() - since >= SEARCH_STILL_S
         if not self._wait(still, limit=SEARCH_WAIT_S):
             raise KakaoError("search_unavailable", "the chat list did not settle on search results; no room was opened")
 

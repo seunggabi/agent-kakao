@@ -1122,7 +1122,7 @@ class SearchList(ChatList):
     def __init__(self, results=("열 방 모임", "열 방"), listed=(), switch=True):
         super().__init__([*listed, *(f"방 {i}" for i in range(mac.LIST_MAX))])
         self.clock, self.everything = Clock(), list(self.table.kids)
-        self.results, self.due, self.flicker, self.never = list(results), None, 0, False
+        self.results, self.due, self.flicker, self.never, self.calm = list(results), None, 0, False, False
         self.field = El("AXTextField", AXValue="", on={"set:AXValue": self._typed})
         self.find = El("AXMenuItem", AXTitle="찾기", on={"AXPress": self._find},
                        AXEnabled=lambda: not self.never and self.clock.t >= self.front_at + 1)
@@ -1155,13 +1155,13 @@ class SearchList(ChatList):
         if self.due is None:
             return
         if self.clock.t < self.due:
-            if self.clock.t > self.due - 0.3:
+            if self.clock.t > self.due - 0.3 and not self.calm:
                 raise AXFailure(-25202, "a row being replaced")
             return
-        if self.flicker and self.field.a["AXValue"]:  # other rows first, the real ones a moment later
-            self.flicker -= 1
-            self.due = self.clock.t + 0.6
-            self.table.kids = self.everything[:3]
+        if self.flicker and self.field.a["AXValue"]:  # no rows first, readable all along, the real ones later
+            self.flicker, self.calm = self.flicker - 1, True
+            self.due = self.clock.t + 0.7
+            self.table.kids = self.everything[:self.flicker % 2]
             return
         self.due, self.table.kids = None, []
         if not self.field.a["AXValue"]:
