@@ -438,6 +438,19 @@ def run_init(c, gh, star="", tty=True, env=None):
     return rc, env_out, [q for q in asked if "Star" in q], errs.getvalue()
 
 
+def test_init_with_another_title_for_me_sets_the_old_log_aside():
+    for title, kept in (("내 방", []), ("", ["비밀"]), ("방", ["비밀"])):
+        with room({"me": ROOM}) as c:
+            c.win.lines = ["[상대] [09:00] 비밀"]
+            c.b.read("me")
+            answers = iter(["y", title])
+            with stubbed(builtins, "input", lambda prompt="": next(answers, "")), stubbed(cli, "stdin_is_tty", lambda: False), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                rc, env, _ = main(c, "init")
+            assert rc is None or rc == 0, env
+            assert [m["text"] for m in c.b.saved("me")] == kept and c.b.config()["rooms"]["me"]["title"] == (title or "방")
+
+
 def test_star_already_starred_is_silent_and_remembered():
     with room({}, send_enabled=False) as c:
         gh = FakeGh()

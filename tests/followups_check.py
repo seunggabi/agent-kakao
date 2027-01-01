@@ -170,6 +170,19 @@ def test_cursor_folders_written_by_v1_1_0_are_still_read():
         assert named(c, "x:y") == ["둘"] and named(c, "x:y") == []
 
 
+def test_an_alias_given_to_another_room_starts_a_new_cursor():
+    with room({"a": ROOM}) as c:
+        c.win.extra_windows = {"다른": [2]}
+        c.win.lines = ["[갑] [09:00] 하나"]
+        assert watch(c, "a") == [] and named(c, "q/r") == []
+        c.b.add_room("a", "다른")
+        c.win.lines = ["[을] [09:00] 옛 글"]
+        assert watch(c, "a") == [] and named(c, "q/r") == [], "the first look at the new room is the baseline"
+        c.win.lines += ["[을] [09:01] 새 글"]
+        assert watch(c, "a") == ["새 글"] and named(c, "q/r") == ["새 글"]
+        assert len(list((c.tmp / "d" / "watch_cursor").glob("*/a.json.old-1"))) == 2
+
+
 # --- temp files ---
 
 def failing_replace(*args):

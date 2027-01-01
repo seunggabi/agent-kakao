@@ -19,6 +19,8 @@ agent-kakao remove family
 
 - `add`로 넣은 방은 보낼 수 있습니다. `--read-only`를 붙이면 보내기·수정·삭제를 `send_disabled`로 거부합니다.
 - 이미 있는 별칭으로 `add`를 다시 실행하면 그 방을 새로 씁니다. `--read-only`가 없으면 `send`가 `true`가 되고 `approve` 같은 방별 값은 지워집니다.
+- 이미 쓰던 별칭을 다른 방 제목으로 `add`하면 새 방은 빈 기록으로 시작합니다. 전 방의 기록은 `~/.agent-kakao/data/`에 `<별칭>.jsonl.old-1` 같은 이름으로 남고 검색에는 나오지 않습니다. `config.json`에서 제목을 직접 고치면 기록이 나뉘지 않으니 `add`를 쓰세요.
+- `a/b`와 `a_b`, `Fam`과 `fam`처럼 기록 파일 이름이 같아지는 별칭은 함께 등록할 수 없습니다(`invalid_args`).
 - 나와의 채팅은 전송을 시험하기 좋은 방입니다.
 
 ## 모든 방 허용

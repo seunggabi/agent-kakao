@@ -153,7 +153,10 @@ def init(bridge):
     on = ask("Safe mode: refuse edit, unsend, send-file, schedule, autoreply, leave, leave-channels and selftest? (y/n)",
              "y" if cfg.get("safe_mode") else "n").lower().startswith("y")
     cfg["safe_mode"] = "strict" if on and cfg.get("safe_mode") == "strict" else on  # yes keeps strict
-    bridge.write_config(cfg)
+    with bridge.lock():
+        if title:
+            bridge.claim("me", title)
+        bridge.write_config(cfg)
     offer_star(bridge, ask)
     return {"config": str(bridge.config_path), "rooms": sorted(cfg.get("rooms", {})), "send_enabled": cfg["send_enabled"],
             "rooms_send_by_default": defaults["send"], "send_any": cfg["send_any"], "safe_mode": cfg["safe_mode"],

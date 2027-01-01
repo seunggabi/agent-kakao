@@ -552,6 +552,147 @@ def test_missed_finds_the_catch_up_point_after_the_log_was_trimmed():
         assert [m["text"] for m in c.b.missed()["rooms"]["a"]["messages"]] == ["셋", "넷"]
 
 
+# --- logs: whose they are and how they are read ---
+
+B = {"title": "다른", "send": True}
+
+
+def log_line(text, sender="상대", time="09:00"):
+    return json.dumps({"date": "", "time": time, "sender": sender, "text": text}, ensure_ascii=False)
+
+
+def v1_9_0(c, name, texts, newline="\n"):
+    """A log as v1.9.0 wrote it: U+2028 and the like stand in the JSON as they are."""
+    (c.tmp / "d").mkdir(exist_ok=True)
+    (c.tmp / "d" / f"{name}.jsonl").write_bytes("".join(log_line(t) + newline for t in texts).encode("utf-8"))
+
+
+ODD = ["줄\u2028바꿈", "문단\u2029바꿈", "다음\x85줄", "끝"]
+
+
+def odd_log(c):
+    for newline in ("\n", "\r\n"):
+        v1_9_0(c, "a", ODD, newline)
+        yield
+
+
+def test_a_line_separator_in_a_message_does_not_break_reading_its_log():
+    with room({"a": ROOM}) as c:
+        for _ in odd_log(c):
+            assert [m["text"] for m in c.b.saved("a")] == ODD
+            c.win.lines = [f"[상대] [09:00] {t}" for t in ODD] + ["[상대] [09:01] 새 글"]
+            assert c.b.read("a")["new_count"] == 1, "the log already written lines up with the window"
+
+
+def test_a_line_separator_in_a_message_does_not_break_search():
+    with room({"a": ROOM}) as c:
+        for _ in odd_log(c):
+            assert c.b.search("바꿈")["total"] == 2
+
+
+def test_a_line_separator_in_a_message_does_not_break_digest():
+    with room({"a": ROOM}) as c:
+        for _ in odd_log(c):
+            assert c.b.digest(refresh=False)["rooms"]["a"]["messages"] == 4
+
+
+def used(c):
+    """Room 방 under the alias a: a log, its time_from, a state entry."""
+    c.win.lines = ["[상대] [09:00] 비밀"]
+    c.b.send("a", "보낸 글")
+    c.b.missed()
+    return {f.name: f.read_bytes() for f in (c.tmp / "d").glob("a.*")}
+
+
+def moved(c, old):
+    """The alias a starts empty for its new room and the old room's files are all still there."""
+    assert c.b.search("비밀")["total"] == 0 and c.b.saved("a") == [] and c.b.digest(refresh=False)["rooms"] == {}
+    assert {f.name for f in (c.tmp / "d").glob("a.*")} == {f"{name}.old-1" for name in old}
+    assert all((c.tmp / "d" / f"{name}.old-1").read_bytes() == body for name, body in old.items())
+    assert "a" not in c.state()["rooms"]
+
+
+def test_an_alias_given_to_another_room_starts_with_an_empty_log():
+    with room({"a": ROOM}) as c:
+        old = used(c)
+        assert set(old) == {"a.jsonl", "a.time_from.json"}
+        c.b.add_room("a", "다른")
+        moved(c, old)
+
+
+def test_an_alias_removed_and_added_for_another_room_starts_with_an_empty_log():
+    with room({"a": ROOM}) as c:
+        old = used(c)
+        c.b.remove_room("a")
+        c.b.add_room("a", "다른")
+        moved(c, old)
+
+
+def test_an_alias_named_like_a_chat_read_by_its_title_starts_with_an_empty_log():
+    with room({}, send_any=True) as c:
+        c.win.title = "a"
+        old = used(c)
+        c.b.add_room("a", "다른")
+        moved(c, old)
+
+
+def test_an_alias_added_again_for_the_same_room_keeps_everything():
+    with room({"a": ROOM}) as c:
+        old, entry = used(c), c.state()["rooms"]["a"]
+        c.b.add_room("a", "방", send=False)
+        assert c.state()["rooms"]["a"] == entry
+        c.b.remove_room("a")
+        c.b.add_room("a", "방")
+        assert {f.name: f.read_bytes() for f in (c.tmp / "d").glob("a.*")} == old
+        assert c.state()["rooms"]["a"] == {**entry, "title": "방"}
+
+
+def test_logs_set_aside_never_overwrite_an_earlier_one():
+    with room({"a": ROOM}) as c:
+        for i, title in enumerate(("다른", "방", "다른")):
+            v1_9_0(c, "a", [f"글{i}"])
+            c.b.add_room("a", title)
+        kept = [(c.tmp / "d" / f"a.jsonl.old-{n}").read_text("utf-8") for n in (1, 2, 3)]
+        assert [json.loads(k)["text"] for k in kept] == ["글0", "글1", "글2"]
+
+
+def test_a_room_keeps_its_send_count_when_its_alias_goes_to_another_room():
+    with room({"a": ROOM}, defaults={"max_sends": 1}) as c:
+        c.win.extra_windows = {"다른": [2]}
+        c.b._save_state({"sends": [], "rooms": {"a": {"last_sent": 900.0, "count": 1, "recent": [], "me": "나"}}})  # v1.9.0
+        c.b.add_room("a", "다른")
+        assert c.b.send("a", "하나")["verified"], "the new room has its own count"
+        c.b.add_room("b", "방")
+        assert code(lambda: c.b.send("b", "둘")) == "max_sends", "the old room still has its own"
+        c.b.remove_room("a")
+        c.b.add_room("c", "다른")
+        assert code(lambda: c.b.send("c", "둘")) == "max_sends"
+
+
+def test_an_alias_that_would_share_a_log_file_is_refused():
+    with room({"a_b": ROOM, "Fam": ROOM}) as c:
+        for alias in ("a/b", "A_B", "fam", "Fam."):
+            assert code(lambda: c.b.add_room(alias, "다른")) == "invalid_args", alias
+        assert set(c.b.config()["rooms"]) == {"a_b", "Fam"}
+        c.b.remove_room("a_b")
+        assert c.b.add_room("a/b", "방")["title"] == "방", "free again"
+
+
+def test_a_log_left_by_an_alias_with_the_same_file_is_not_the_new_rooms():
+    with room({"a_b": ROOM}) as c:
+        v1_9_0(c, "a_b", ["비밀"])
+        c.b.remove_room("a_b")
+        c.b.add_room("a/b", "다른")
+        assert c.b.search("비밀")["total"] == 0 and (c.tmp / "d" / "a_b.jsonl.old-1").exists()
+
+
+def test_aliases_that_already_share_a_log_file_keep_working():
+    with room({"a/b": ROOM, "a_b": B}) as c:
+        c.win.lines = ["[상대] [09:00] 안녕"]
+        assert c.b.read("a/b")["messages"] and c.b.add_room("a/b", "방", send=False)["send"] is False
+        assert code(lambda: c.b.add_room("a/b", "셋째")) == "invalid_args", "the log may be the other alias's"
+
+
 # --- watch ---
 
 def test_watch_with_no_open_room_is_an_error():

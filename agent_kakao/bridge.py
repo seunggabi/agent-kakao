@@ -463,7 +463,13 @@ class Bridge:
 
     def saved(self, alias):
         path = self._log(alias)
-        return [json.loads(x) for x in path.read_text("utf-8").splitlines()] if path.exists() else []
+        return self._read_log(path) if path.exists() else []
+
+    @staticmethod
+    def _read_log(path):
+        """The messages of a log. Split on newlines only: a text may hold U+2028, U+2029 or U+0085, which json writes as
+        they are and splitlines() breaks at."""
+        return [json.loads(x) for x in path.read_text("utf-8").split("\n") if x]
 
     def _clocks_path(self, alias):
         log = self._log(alias)
@@ -784,9 +790,11 @@ class Bridge:
         return messages
 
     def _room_states(self, state, title):
-        """Every state entry of the chat with this title: one per alias, and one under the title itself (send_any)."""
+        """Every state entry of the chat with this title: one per alias, and one under the title itself (send_any). An
+        alias that was removed or given to another room left its entry with the title it had (see claim)."""
         rooms = self.config().get("rooms", {})
-        return [entry for name, entry in state["rooms"].items() if rooms.get(name, {"title": name})["title"] == title]
+        return [entry for name, entry in state["rooms"].items()
+                if title in ((rooms[name]["title"],) if name in rooms else (name, entry.get("title")))]
 
     def _gates(self, alias, room, key):
         """Every check a send passes before anything is typed. Shared by text and file sends.
@@ -1274,7 +1282,7 @@ class Bridge:
         for path in paths:
             if not path.exists():
                 raise KakaoError("no_log", f"no log for {alias}; run read or history first")
-            yield path.stem, [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+            yield path.stem, self._read_log(path)
 
     def search(self, query, alias=None, context=2, limit=30, rank=False):
         """Search saved logs (no KakaoTalk access). Run history first for a room's older messages.
@@ -1422,13 +1430,19 @@ class Bridge:
                 except KakaoError as e:
                     errors[alias] = e.code
         for path in sorted(self.data.glob("*.jsonl")):
-            messages = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+            messages = self._read_log(path)
             if since:
                 messages = [m for m in messages if (t := when(m)) is not None and t >= since]
             if messages:
                 rooms[path.stem] = overview(messages, keywords)
         return {"untrusted": True, "since": since.isoformat(timespec="minutes") if since else None,
                 "rooms": rooms, "errors": errors}
+
+    @staticmethod
+    def _cursor_name(name):
+        """A name that needs no sanitising keeps its v1.1.0 form, which cannot collide."""
+        plain = UNSAFE_NAME.sub("_", name).strip(" .")
+        return plain if plain == name else f"{plain}~{hashlib.sha256(name.encode('utf-8')).hexdigest()[:12]}"
 
     def watch(self, aliases=None, keywords=(), interval=15, duration=None, on_event=None, since_last=False,
               on_error=None, cursor=None, checkpoint=None, on_signal=False):
@@ -1456,10 +1470,7 @@ class Bridge:
         if not rooms:
             raise KakaoError("no_rooms", "no open allowlisted room to watch; open one or name rooms")
         since_last = since_last or bool(cursor)
-        def encoded(name):  # a name that needs no sanitising keeps its v1.1.0 form, which cannot collide
-            plain = UNSAFE_NAME.sub("_", name).strip(" .")
-            return plain if plain == name else f"{plain}~{hashlib.sha256(name.encode('utf-8')).hexdigest()[:12]}"
-        folder = self.data / "watch_cursor" / encoded(cursor or "default")
+        folder = self.data / "watch_cursor" / self._cursor_name(cursor or "default")
         # How v1.1.0 named them: a/b and a_b shared one file, and one --cursor folder.
         legacy_folder = self.data / "watch_cursor" / (UNSAFE_NAME.sub("_", cursor or "default").strip(" .") or "default")
 
@@ -1467,7 +1478,7 @@ class Bridge:
             return legacy_folder / (UNSAFE_NAME.sub("_", alias).strip(" .") + ".json")
 
         def cursor_path(alias):
-            return folder / (encoded(alias) + ".json")
+            return folder / (self._cursor_name(alias) + ".json")
 
         def owner(alias):
             return [cursor or "default", alias]
@@ -2294,11 +2305,51 @@ class Bridge:
              "saved": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(f.stat().st_mtime))}
             for f in found[:limit]]}
 
-    def add_room(self, alias, title, send=True):
+    def claim(self, alias, title):
+        """Make alias free for the room with this title. Call it under the lock, before the config names the room.
+        What was kept under the alias for another room (log, time_from, watch cursors, state entry) is renamed with
+        .old-<n>, never deleted. An alias whose log file is another registered alias's is refused."""
         cfg = self.config()
-        room = {"title": title, "send": send}
-        cfg.setdefault("rooms", {})[alias] = room
-        self.write_config(cfg)
+        rooms = cfg.get("rooms", {})
+        if rooms.get(alias, {}).get("title") == title:
+            return
+        log = self._log(alias)
+
+        def same_log(name):  # macOS and Windows do not tell A.jsonl from a.jsonl
+            return self._log(name).name.casefold() == log.name.casefold()
+        taken = next((a for a in rooms if a != alias and same_log(a)), None)
+        if taken is not None:
+            raise KakaoError("invalid_args", f"{alias} would share its log file with the alias {taken}; pick another alias")
+        state = self.state()
+        names = [alias, *(n for n in state["rooms"] if n != alias and same_log(n))]
+        titles = {n: rooms.get(n, {}).get("title") or state["rooms"].get(n, {}).get("title") for n in names}
+        owners = {t for t in titles.values() if t}
+        if not owners and (cfg.get("read_any") or cfg.get("send_any")):
+            owners = {alias}  # not registered: what is kept under this name is of the chat titled like it
+        if owners <= {title}:
+            return
+        cursors = {log.stem, *map(self._cursor_name, names)}
+        files = [f for f in (log, self._clocks_path(alias), *(folder / f"{c}.json" for c in sorted(cursors)
+                                                             for folder in (self.data / "watch_cursor").glob("*")))
+                 if f.exists()]
+        n = 1
+        while (any(f.with_name(f"{f.name}.old-{n}").exists() for f in files)
+               or any(f"{k}.old-{n}" in state["rooms"] for k in names)):
+            n += 1
+        for f in files:
+            f.rename(f.with_name(f"{f.name}.old-{n}"))
+        for name in names:
+            if name in state["rooms"]:  # with its title, so the old room's sends still count toward its limits
+                state["rooms"][f"{name}.old-{n}"] = {**state["rooms"].pop(name), "title": titles[name] or name}
+        self._save_state(state)
+
+    def add_room(self, alias, title, send=True):
+        with self.lock():
+            self.claim(alias, title)
+            cfg = self.config()
+            room = {"title": title, "send": send}
+            cfg.setdefault("rooms", {})[alias] = room
+            self.write_config(cfg)
         return room
 
     def allow_any(self, read=True, send=False):
@@ -2324,8 +2375,13 @@ class Bridge:
                 "refuses": list(SAFE_MODE_BLOCKS) + (list(STRICT_BLOCKS) if level >= 2 else [])}
 
     def remove_room(self, alias):
-        cfg = self.config()
-        if cfg.get("rooms", {}).pop(alias, None) is None:
-            raise KakaoError("room_not_allowed", alias)
-        self.write_config(cfg)
+        with self.lock():
+            cfg = self.config()
+            room = cfg.get("rooms", {}).pop(alias, None)
+            if room is None:
+                raise KakaoError("room_not_allowed", alias)
+            state = self.state()
+            state["rooms"].setdefault(alias, {})["title"] = room.get("title")  # whose log this is, for the next add
+            self._save_state(state)
+            self.write_config(cfg)
         return {"removed": alias}

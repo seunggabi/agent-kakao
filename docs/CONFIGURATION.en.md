@@ -19,6 +19,8 @@ agent-kakao remove family
 
 - A room added with `add` can send. With `--read-only`, sends, edits and deletes are refused with `send_disabled`.
 - Running `add` again on an existing alias rewrites it. Without `--read-only`, `send` becomes `true` and per-room keys such as `approve` are dropped.
+- Running `add` on an alias you already used, with another room's title, starts the new room with an empty log. The old room's log stays in `~/.agent-kakao/data/` under a name like `<alias>.jsonl.old-1` and no longer shows up in searches. Editing the title in `config.json` by hand does not separate the logs, so use `add`.
+- Aliases whose log files would have the same name, such as `a/b` and `a_b` or `Fam` and `fam`, cannot be registered together (`invalid_args`).
 - Your own chat is a safe place to try sending.
 
 ## Any room
