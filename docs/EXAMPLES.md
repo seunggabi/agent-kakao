@@ -22,7 +22,7 @@ agent-kakao read family -n 20
 
 ```json
 {
-  "version": "1.9.0",
+  "version": "1.10.0",
   "ok": true,
   "command": "read",
   "data": {
