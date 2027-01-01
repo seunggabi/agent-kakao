@@ -35,7 +35,7 @@ installs `releases/latest`, and the site deploys from the release tag.
    published. After recording the missing one, re-run the workflow. It then publishes to PyPI, attaches the exe, bumps
    Homebrew and Scoop, and dispatches `pages.yml` for the tag. From then on `releases/latest`, and so the installers and
    `self-update`, give this version.
-6. Update an installed older version the ways users do (`agent-kakao self-update`, `pipx upgrade`, `brew upgrade`) and
+6. Update an installed older version the ways users do (`agent-kakao self-update`, `pipx install --force agent-kakao`, `brew upgrade`) and
    check `agent-kakao --version`.
 
 Until the new tag exists, the README on main points at a tag that is not there yet; merge the release pull request
