@@ -190,7 +190,8 @@ try:
     with tempfile.TemporaryDirectory() as sys.prefix:
         pathlib.Path(sys.prefix, "pipx_metadata.json").write_text("{}", "utf-8")
         err = cli.envelope("self-update", cli.self_update)["error"]
-        assert err["code"] == "managed_by_pipx" and "pipx install --force agent-kakao" in err["message"], err
+        assert err["code"] == "managed_by_pipx" and "pipx install --force agent-kakao" in err["message"] \
+            and "pipx uninstall agent-kakao, then pipx install agent-kakao" in err["message"], err
         assert err["retry"] == "no" and not ran, err
     # The standalone agent-kakao.exe (PyInstaller sets sys.frozen) has no pip; it points at scoop or the release.
     sys.frozen = True

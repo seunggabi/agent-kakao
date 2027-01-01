@@ -125,7 +125,14 @@ if ($useExe) {
     $source = Get-ReleaseSource
     if (-not $source) { return }
     if (Get-Command pipx -ErrorAction SilentlyContinue) {
+        $global:LASTEXITCODE = 0
         pipx install --force $source
+        if ($LASTEXITCODE) {
+            Write-Host "pipx could not install agent-kakao. If an older install is in the way, remove it and install again" -ForegroundColor Yellow
+            Write-Host "(your settings in ~/.agent-kakao stay):" -ForegroundColor Yellow
+            Write-Host "  pipx uninstall agent-kakao; pipx install $source" -ForegroundColor Yellow
+            return
+        }
     } else {
         python -m pip install --upgrade $source
         Add-UserPath (python -c "import sysconfig; print(sysconfig.get_path('scripts'))")

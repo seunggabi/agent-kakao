@@ -26,13 +26,13 @@ def stub(folder, name, body):
     path.chmod(0o755)
 
 
-def run_sh(api):
+def run_sh(api, pipx_exit=0):
     with tempfile.TemporaryDirectory() as tmp:
         bin_dir, log = pathlib.Path(tmp), pathlib.Path(tmp) / "pipx.log"
         stub(bin_dir, "uname", "echo Darwin")
         stub(bin_dir, "python3", f'exec "{sys.executable}" "$@"')
         stub(bin_dir, "curl", '[ "$FAKE_API" = fail ] && exit 22; printf "%s" "$FAKE_API"')
-        stub(bin_dir, "pipx", f'echo "$@" >> "{log}"')
+        stub(bin_dir, "pipx", f'echo "$@" >> "{log}"; exit ' + str(pipx_exit))
         stub(bin_dir, "agent-kakao", """echo '{"ok": true, "data": {"checks": []}}'""")
         env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": tmp, "FAKE_API": api}  # no brew on this PATH
         out = subprocess.run(["sh", str(ROOT / "install.sh")], env=env, capture_output=True, text=True, timeout=60)
@@ -42,6 +42,11 @@ def run_sh(api):
 if shutil.which("sh") and os.name != "nt":
     out, pipx = run_sh(OK)
     assert out.returncode == 0, out
+    assert pipx.split() == ["install", "--force", TARBALL], pipx
+    checks += 1
+    # pipx can refuse to install over an older install (#192): say what to do, remove nothing.
+    out, pipx = run_sh(OK, pipx_exit=1)
+    assert out.returncode == 1 and f"pipx uninstall agent-kakao && pipx install {TARBALL}" in out.stderr, out
     assert pipx.split() == ["install", "--force", TARBALL], pipx
     checks += 1
     for api in BAD:
@@ -68,7 +73,7 @@ function python { if ($env:FAKE_PY) { $env:FAKE_PY } else { "3.12" } }
 function Read-Host { param($Prompt)
     if ($env:FAKE_ANSWER -eq "throw") { throw "no console" }
     return $env:FAKE_ANSWER }
-function pipx { $global:pipxCalls += ($args -join " ") }
+function pipx { $global:pipxCalls += ($args -join " "); if ($env:FAKE_PIPX_EXIT) { $global:LASTEXITCODE = [int]$env:FAKE_PIPX_EXIT } }
 function agent-kakao { "doctor ran" }
 if ($args[2] -eq "yes") { . $args[1] -Yes } else { . $args[1] }
 Write-Output ("PIPX=" + ($global:pipxCalls -join "|"))
@@ -76,11 +81,11 @@ Write-Output ("FETCHED=" + ($global:fetched -join "|"))
 """
 
 
-def run_ps(pwsh, api, py="", answer="", yes=False):
+def run_ps(pwsh, api, py="", answer="", yes=False, pipx_exit=""):
     with tempfile.TemporaryDirectory() as tmp:
         harness = pathlib.Path(tmp) / "harness.ps1"
         harness.write_text(PS_HARNESS, "utf-8")
-        env = dict(os.environ, FAKE_API=api, FAKE_PY=py, FAKE_ANSWER=answer)
+        env = dict(os.environ, FAKE_API=api, FAKE_PY=py, FAKE_ANSWER=answer, FAKE_PIPX_EXIT=pipx_exit)
         return subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", str(harness), tmp,
                                str(ROOT / "install.ps1"), "yes" if yes else "no"], env=env, capture_output=True,
                               timeout=120,
@@ -92,7 +97,11 @@ pwsh = shutil.which("pwsh")
 if pwsh:
     out = run_ps(pwsh, OK)
     assert out.returncode == 0 and f"PIPX=install --force {TARBALL}" in out.stdout, out
-    checks += 1
+    assert "doctor ran" in out.stdout and "pipx uninstall" not in out.stdout, out
+    out = run_ps(pwsh, OK, pipx_exit="1")
+    assert f"pipx uninstall agent-kakao; pipx install {TARBALL}" in out.stdout and "doctor ran" not in out.stdout, out
+    assert f"PIPX=install --force {TARBALL}\n" in out.stdout, out
+    checks += 2
     for api in BAD:
         out = run_ps(pwsh, api)
         assert "Could not look up the latest agent-kakao release" in out.stdout and "PIPX=\n" in out.stdout + "\n", (api, out)
