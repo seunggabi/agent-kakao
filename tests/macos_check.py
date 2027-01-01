@@ -1248,6 +1248,8 @@ for name, results, change, expected, typed, presses in [
         ("another field has the focus", ["열 방"],
          lambda s: s.find.on.update(AXPress=lambda e: (s._find(e), s.state.update(element=El("AXTextField", AXValue="")))),
          "search_unavailable", False, 0),
+        ("a second text field in the main window", ["열 방"],
+         lambda s: s.main.kids.append(El("AXTextField", AXValue="")), "search_unavailable", False, 0),
         ("a chat window takes the focus", ["열 방"],
          lambda s: s.find.a.update(AXEnabled=lambda: s.state.update(focused=Same(s.target.window)) or True),
          "focus_failed", False, 0),
@@ -1279,6 +1281,45 @@ for results, told in ((["열 방"], "the room was opened"), ([], "room_not_found
     except KakaoError as e:
         assert e.code == "room_search_active" and told in str(e), e
     assert s.other.sets == [("AXFrontmost", True)]
+# A field that cannot be read is never taken for an empty one: not before KakaoTalk comes to the front, not before
+# typing, and not after the cleanup. One that is unreadable only for a moment is read again.
+def unreadable(s, value="사람의 검색"):
+    s.field.a["AXValue"], s.field.fail["AXValue"] = value, -25200
+
+
+def readable_later(s, then=lambda: None):
+    def sleep(seconds):
+        s.clock.sleep(seconds)
+        if s.field.fail:
+            s.field.fail.clear()
+            then()
+    s.win.sleep = sleep
+
+
+s = SearchList()
+s._find(None)
+unreadable(s)
+assert code(lambda: s.win.open_room("열 방")) == "room_search_active"
+assert not (s.field.sets or s.find.done or s.el.sets or s.other.sets)
+s = SearchList()
+s.find.on["AXPress"] = lambda e: (s._find(e), unreadable(s))
+assert code(lambda: s.win.open_room("열 방")) == "room_search_active" and not s.field.sets
+assert s.other.sets == [("AXFrontmost", True)]
+s = SearchList()
+s.find.on["AXPress"] = lambda e: (s._find(e), unreadable(s, ""), readable_later(s))
+assert s.win.open_room("열 방").title == "열 방" and s.put_back()
+s = SearchList()  # ... and the focus left the field meanwhile
+s.find.on["AXPress"] = lambda e: (s._find(e), unreadable(s, ""), readable_later(s, lambda: s.state.update(element=None)))
+assert code(lambda: s.win.open_room("열 방")) == "focus_failed" and not s.field.sets and s.put_back()
+for later in (False, True):
+    s = SearchList()
+    s.field.on["set:AXValue"] = lambda el, v, s=s: (s._typed(el, v), v or unreadable(s, "열 방"))
+    if later:
+        s.field.on["set:AXValue"] = lambda el, v, s=s: (s._typed(el, v), v or (unreadable(s, ""), readable_later(s)))
+        assert s.win.open_room("열 방").title == "열 방" and s.put_back()
+    else:
+        assert code(lambda: s.win.open_room("열 방")) == "room_search_active" and s.pressed == ["채팅방 열기"]
+        assert s.other.sets == [("AXFrontmost", True)]
 # Text the person typed over ours is theirs: left alone, and no error.
 s = SearchList()
 s.target.window.a["AXTitle"] = lambda: s.field.a.update(AXValue="사람의 글") or "열 방"

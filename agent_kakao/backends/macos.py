@@ -76,7 +76,7 @@ def channel_row(texts):
 EDIT_MENU, PASTE_ITEM, FILE_SHEET_TEXTS, SEND_ONE = "편집", "붙여넣기", ["파일 전송"], "1개 전송"
 # The room search: 편집 > 찾기. Results came about 0.6 s after the text was set (live, 26.10.0); the list must hold still
 # for longer than that, so a list empty for a moment is not read as no result.
-FIND_ITEM, SEARCH_WAIT_S, SEARCH_STILL_S = "찾기", 5.0, 1.0
+FIND_ITEM, SEARCH_WAIT_S, SEARCH_STILL_S, SEARCH_READ_S = "찾기", 5.0, 1.0, 1.0
 FILE_SHEET_WAIT_S, FRONT_WAIT_S, BOARD_WAIT_S = 3.0, 2.0, 1.0
 # The photo viewer: a new window with the photo, a 더보기 button and its own close button.
 VIEWER_MORE, VIEWER_WAIT_S, VIEWER_DRAW_S, CLOSE_WAIT_S = "더보기", 3.0, 0.8, 2.0
@@ -843,8 +843,7 @@ class MacOS:
         the front for it. Whatever happens, Ctrl+C too, the search text is emptied and the front given back."""
         from . import maclists
         main = self._main_window(app)
-        if maclists.search_active(main):
-            raise KakaoError("room_search_active", "a room search is typed in KakaoTalk; clear it first. Nothing changed")
+        self._check_no_search(main)
         # Your own chat is found by its name only, not by the whole `나와의 채팅, <name>`.
         text = title.removeprefix(OWN_CHAT_PREFIX)
         front, field, opened, error, emptied = self.front_pid(), None, None, None, True
@@ -870,6 +869,14 @@ class MacOS:
                              f"clear it by hand ({error or 'the room was opened'})") from error
         return opened
 
+    def _check_no_search(self, main):
+        """Every search field must read exactly "": one that cannot be read may hold what the person typed."""
+        from . import maclists
+        if not self._wait(lambda: all(_str(f, "AXValue") == "" for f in maclists.search_fields(main)),
+                          limit=SEARCH_READ_S):
+            raise KakaoError("room_search_active", "a room search is typed in KakaoTalk, or its field could not be read; "
+                             "clear it first. Nothing was typed")
+
     def _search_field(self, app, main):
         """The empty room-search field, focused through 편집 > 찾기: only then does a text set in it filter the list."""
         from . import maclists
@@ -878,8 +885,9 @@ class MacOS:
             return _get(app, "AXFrontmost") is True and _get(app, "AXFocusedWindow") == main
 
         def focused():
-            el = _get(app, "AXFocusedUIElement")
-            return next((f for f in maclists.search_fields(main) if f == el), None) if in_front() else None
+            fields = list(maclists.search_fields(main))
+            ours = len(fields) == 1 and fields[0] == _get(app, "AXFocusedUIElement") and in_front()
+            return fields[0] if ours else None
         find = self._wait(lambda: self._edit_item(app, FIND_ITEM), limit=FRONT_WAIT_S)
         if find is None:
             raise KakaoError("search_unavailable", "편집 > 찾기 is missing or disabled; nothing was typed")
@@ -888,9 +896,10 @@ class MacOS:
         _quiet(find.perform, "AXPress")
         field = self._wait(focused)
         if field is None:
-            raise KakaoError("search_unavailable", "편집 > 찾기 did not focus the room search; nothing was typed")
-        if _get(field, "AXValue"):
-            raise KakaoError("room_search_active", "a room search is typed in KakaoTalk; clear it first. Nothing changed")
+            raise KakaoError("search_unavailable", "편집 > 찾기 did not focus the one room search; nothing was typed")
+        self._check_no_search(main)
+        if focused() is None:  # reading the field may have taken a moment
+            raise KakaoError("focus_failed", "the focus left the room search; nothing was typed")
         return field
 
     def _wait_results(self, main, unfiltered):
@@ -909,11 +918,14 @@ class MacOS:
             raise KakaoError("search_unavailable", "the chat list did not settle on search results; no room was opened")
 
     def _empty_search(self, field, text):
-        """Empty the search field while it holds text; anything else in it is the person's. False when text stays."""
+        """Empty the search field while it holds text; anything else in it is the person's. False when text stays,
+        or when the field cannot be read."""
         def emptied():
-            if _same_name(_get(field, "AXValue"), text):
+            value = _str(field, "AXValue")
+            if _same_name(value, text):
                 _quiet(field.set, "AXValue", "")
-            return not _same_name(_get(field, "AXValue"), text)
+                value = _str(field, "AXValue")
+            return value is not None and not _same_name(value, text)
         return bool(self._wait(emptied))
 
     def _open_row(self, app, title, row, menu, listed, before):
