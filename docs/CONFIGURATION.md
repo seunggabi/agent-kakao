@@ -19,6 +19,8 @@ agent-kakao remove family
 
 - `add`로 넣은 방은 보낼 수 있습니다. `--read-only`를 붙이면 보내기·수정·삭제를 `send_disabled`로 거부합니다.
 - 이미 있는 별칭으로 `add`를 다시 실행하면 그 방을 새로 씁니다. `--read-only`가 없으면 `send`가 `true`가 되고 `approve` 같은 방별 값은 지워집니다.
+- 이미 쓰던 별칭은 `remove`한 뒤에도 다른 방에 쓸 수 없습니다(`invalid_args`). 새 방에는 다른 별칭을 정하세요. 카카오톡에서 방 이름만 바뀌었으면 `agent-kakao add <별칭> "<새 제목>" --renamed`로 기록을 이어 갑니다. 이때 전에 대기열에 넣은 메시지는 보내지 않고 `flush`에서 `room_not_allowed`로 알립니다. `config.json`에서 제목을 직접 고치면 이 검사를 거치지 않습니다.
+- `a/b`와 `a_b`, `Fam`과 `fam`처럼 기록 파일 이름이 같아지는 별칭은 함께 등록할 수 없습니다(`invalid_args`).
 - 나와의 채팅은 전송을 시험하기 좋은 방입니다.
 
 ## 모든 방 허용

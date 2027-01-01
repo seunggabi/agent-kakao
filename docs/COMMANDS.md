@@ -506,11 +506,12 @@ agent-kakao login <action> [--submit] [--stdin]
 ### add
 
 ```text
-agent-kakao add <alias> <title> [--read-only] [--send]
+agent-kakao add <alias> <title> [--read-only] [--send] [--renamed]
 ```
 
 - `--read-only`: read only: never send to this room (default: sending allowed)
 - `--send`: accepted for compatibility; sending is already the default
+- `--renamed`: the alias's room has a new title in KakaoTalk: keep its log
 
 ### remove
 
