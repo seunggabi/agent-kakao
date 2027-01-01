@@ -343,8 +343,8 @@ def capture_allowed():
     return bool(_lib().CG.CGPreflightScreenCaptureAccess())
 
 
-def _ordinary_windows(pid):
-    """This app's windows from every Space, including covered ones and a chat kept on top (항상 위: layer 3)."""
+def _ordinary_windows(pid, layers=(0,)):
+    """This app's windows in these layers from every Space, including covered windows."""
     L = _lib()
     ref = L.CG.CGWindowListCopyWindowInfo(0, 0)  # kCGWindowListOptionAll, no relative window
     if not ref:
@@ -354,7 +354,7 @@ def _ordinary_windows(pid):
     finally:
         _release(ref)
     return [d for d in info if isinstance(d, dict) and d.get("kCGWindowOwnerPID") == pid
-            and d.get("kCGWindowLayer") in (0, 3)] if isinstance(info, list) else []
+            and d.get("kCGWindowLayer") in layers] if isinstance(info, list) else []
 
 
 def window_titles(pid):
@@ -363,10 +363,11 @@ def window_titles(pid):
 
 
 def windows_of(pid):
-    """[(window number, (x, y, width, height))] of an app's ordinary windows on every Space, from the window server.
+    """[(window number, (x, y, width, height))] of an app's windows on every Space, from the window server, with a
+    chat kept on top (항상 위: layer 3). window_titles leaves that one out: a visible one says nothing about the Space.
     Titles are not read: the window server gives them only with the Screen Recording grant."""
     out = []
-    for d in _ordinary_windows(pid):
+    for d in _ordinary_windows(pid, (0, 3)):
         b, number = d.get("kCGWindowBounds"), d.get("kCGWindowNumber")
         if isinstance(b, dict) and isinstance(number, int) and all(isinstance(b.get(k), (int, float)) for k in ("X", "Y", "Width", "Height")):
             out.append((number, (b["X"], b["Y"], b["Width"], b["Height"])))
