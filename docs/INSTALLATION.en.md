@@ -130,6 +130,6 @@ If `gh` is signed in and you have not starred the repository yet, `init` finally
 |---|---|
 | Scoop | `scoop update agent-kakao` |
 | Homebrew | `brew upgrade agent-kakao` |
-| pipx | `pipx upgrade agent-kakao` |
+| pipx | `pipx install --force agent-kakao` (`pipx upgrade` stays on the version when it was installed from a release URL) |
 | pip | `agent-kakao self-update` (installs the latest stable release) |
 | Standalone exe | Download the new exe from Releases or run the PowerShell installer again. In the exe, `self-update` returns `managed_by_binary` |

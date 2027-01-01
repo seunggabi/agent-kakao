@@ -244,6 +244,9 @@ def self_update():
     if ("Cellar", "agent-kakao") in zip(parts, parts[1:]):  # the formula's virtualenv: pip would overwrite the Homebrew-managed keg
         raise KakaoError("managed_by_homebrew", "installed with Homebrew: run brew upgrade agent-kakao")
     if importlib.util.find_spec("pip") is None:
+        if os.path.exists(os.path.join(sys.prefix, "pipx_metadata.json")):  # `pipx upgrade` stays on the release URL it was given
+            raise KakaoError("managed_by_pipx", "installed with pipx: run pipx install --force agent-kakao (if that fails, "
+                                                "pipx uninstall agent-kakao, then pipx install agent-kakao)")
         raise KakaoError("update_failed", f"pip is not available for {sys.executable}; reinstall with pipx or pip")
     tag = latest_release_tag()
     import re

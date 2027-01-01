@@ -95,7 +95,9 @@ print("agent-kakao mcp robustness check ok")
 # self-update under Homebrew: pip would overwrite the Homebrew-managed keg, so it says to use brew instead.
 import importlib.util  # noqa: E402
 import os  # noqa: E402
+import pathlib  # noqa: E402
 import subprocess  # noqa: E402
+import tempfile  # noqa: E402
 import types  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -184,6 +186,12 @@ try:
     err = cli.envelope("self-update", cli.self_update)["error"]
     assert err["code"] == "update_failed" and "pip is not available" in err["message"] and err["retry"] == "no", err
     assert not ran, "pip never ran without pip"
+    # pipx on uv leaves pip out of its venv. `pipx upgrade` would reinstall the release URL it was installed from.
+    with tempfile.TemporaryDirectory() as sys.prefix:
+        pathlib.Path(sys.prefix, "pipx_metadata.json").write_text("{}", "utf-8")
+        err = cli.envelope("self-update", cli.self_update)["error"]
+        assert err["code"] == "managed_by_pipx" and "pipx install --force agent-kakao" in err["message"], err
+        assert err["retry"] == "no" and not ran, err
     # The standalone agent-kakao.exe (PyInstaller sets sys.frozen) has no pip; it points at scoop or the release.
     sys.frozen = True
     err = cli.envelope("self-update", cli.self_update)["error"]
