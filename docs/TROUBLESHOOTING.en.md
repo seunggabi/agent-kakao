@@ -116,6 +116,7 @@ $env:AGENT_KAKAO_DEBUG = "C:\kakao-debug"
   - `screenshot` and `photo` need the Screen Recording permission for the app that runs the command.
   - `room`: mute toggles both ways, pin only pins. Unpinning is refused (`not_supported`); unpin in KakaoTalk. Read on a room with nothing unread presses nothing and returns `already_read: true`. Read on an unread room and hide are not checked on a real room yet. Your own chat cannot be hidden (`menu_not_found`).
   - Most commands run while KakaoTalk is in the background or on another Space. A chat window that is not focused on another Space cannot be seen, so the room is re-opened from the chat list when needed.
+  - The chat list holds only the newest 200 rooms. Open an older room once in KakaoTalk, or pin it. With `room_search` on in the config, KakaoTalk's own room search finds and opens it. KakaoTalk then comes to the front for a few seconds, and the search text is emptied afterwards. The empty search field stays. If a search is already typed in KakaoTalk, it stops with `room_search_active`: clear the search and run again.
   - `full`, `photo` and `send-file` bring KakaoTalk to the front for a moment. If it is on another Space, the screen may switch there and back.
 - **Updates.** A KakaoTalk update that changes windows or menus can break it. `status` warns when KakaoTalk changed since the last passing `selftest`.
 

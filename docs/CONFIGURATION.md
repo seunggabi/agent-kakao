@@ -78,6 +78,7 @@ agent-kakao read "가족" -n 20
 | `leave_channels_max` | 전체 | 없음 | `leave-channels` 한 번에 나갈 수 있는 방 수. 넘으면 `leave_cap`으로 거부 |
 | `experimental` | 전체 | `false` | 채널 필터 칩을 누르는 명령(`channels`, `leave --channel`, `leave-channels`) 허용 |
 | `history_export` | 전체 | `false` | 윈도우에서 `history`가 스크롤 대신 카톡의 "대화 내용 저장"(채팅창에서 Ctrl+S)으로 대화 전체를 읽음. [한계와 주의](TROUBLESHOOTING.md#한계와-주의) |
+| `room_search` | 전체 | `false` | macOS에서 대화 목록(최근 방 200개)에 없는 방을 카톡의 방 검색으로 찾아 엶. 카톡이 잠깐 맨 앞으로 나옴. [한계와 주의](TROUBLESHOOTING.md#한계와-주의) |
 | `keywords` | 전체 | 없음 | `digest`·`missed`가 세고 `watch`가 찾는 단어 |
 | `mention_names` | 전체 | 없음 | `autoreply --mention`이 반응할 이름(방에서 쓰는 내 이름 외에) |
 | `download_dir` | 전체 | 윈도우 `문서\카카오톡 받은 파일`, 맥 `~/Downloads` | 카톡이 파일을 저장하는 폴더. 맥의 다운로드 폴더에는 다른 앱이 받은 파일도 있어서, `download_dir`를 정하지 않으면 맨 위 단계만 봄. 윈도우 폴더와 직접 정한 폴더는 하위 폴더까지 봄 |

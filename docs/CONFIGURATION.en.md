@@ -78,6 +78,7 @@ How the settings combine:
 | `leave_channels_max` | global | none | `leave-channels` leaves at most this many rooms per run. More is refused with `leave_cap` |
 | `experimental` | global | `false` | Allow chip-driven commands (`channels`, `leave --channel`, `leave-channels`) that can misfire |
 | `history_export` | global | `false` | On Windows, `history` reads the whole chat with KakaoTalk's own "save chat" (Ctrl+S in the chat window) instead of scrolling. See [Limits](TROUBLESHOOTING.en.md#limits) |
+| `room_search` | global | `false` | On macOS, find a room that is not in the chat list (the newest 200 rooms) with KakaoTalk's own room search and open it. KakaoTalk comes to the front for a moment. See [Limits](TROUBLESHOOTING.en.md#limits) |
 | `keywords` | global | none | Words that `digest` and `missed` count and `watch` looks for |
 | `mention_names` | global | none | Names `autoreply --mention` answers to, besides your own name in the room |
 | `download_dir` | global | Windows `Documents\카카오톡 받은 파일`, macOS `~/Downloads` | Where KakaoTalk saves files. The macOS folder also holds other apps' downloads, so without `download_dir` only its top level is listed. The Windows folder and a folder you set include subfolders |
