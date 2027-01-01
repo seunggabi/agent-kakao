@@ -1311,6 +1311,20 @@ assert s.win.open_room("열 방").title == "열 방" and s.put_back()
 s = SearchList()  # ... and the focus left the field meanwhile
 s.find.on["AXPress"] = lambda e: (s._find(e), unreadable(s, ""), readable_later(s, lambda: s.state.update(element=None)))
 assert code(lambda: s.win.open_room("열 방")) == "focus_failed" and not s.field.sets and s.put_back()
+# A look that misses the field once (its role could not be read) does not make an unreadable search an empty one.
+s = SearchList()
+misses = []
+s.field.a["AXRole"] = lambda: misses.pop() if misses else "AXTextField"
+s.find.on["AXPress"] = lambda e: (s._find(e), unreadable(s),
+                                  setattr(s.win, "sleep", lambda t: (s.clock.sleep(t), misses[:] or misses.append(None))))
+assert code(lambda: s.win.open_room("열 방")) == "room_search_active" and not s.field.sets
+assert s.field.a["AXValue"] == "사람의 검색" and s.other.sets == [("AXFrontmost", True)]
+# ... and text typed during the last look at the focus is seen too.
+s = SearchList()
+looks = []
+s.el.a["AXFocusedUIElement"] = lambda: (looks.append(1), len(looks) == 2 and s.field.a.update(AXValue="사람의 검색"),
+                                        s.state.get("element"))[2]
+assert code(lambda: s.win.open_room("열 방")) == "focus_failed" and len(looks) == 2 and not s.field.sets
 for later in (False, True):
     s = SearchList()
     s.field.on["set:AXValue"] = lambda el, v, s=s: (s._typed(el, v), v or unreadable(s, "열 방"))

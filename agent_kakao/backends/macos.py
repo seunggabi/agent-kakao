@@ -843,7 +843,7 @@ class MacOS:
         the front for it. Whatever happens, Ctrl+C too, the search text is emptied and the front given back."""
         from . import maclists
         main = self._main_window(app)
-        self._check_no_search(main)
+        self._check_no_search(lambda: maclists.search_fields(main))
         # Your own chat is found by its name only, not by the whole `나와의 채팅, <name>`.
         text = title.removeprefix(OWN_CHAT_PREFIX)
         front, field, opened, error, emptied = self.front_pid(), None, None, None, True
@@ -869,11 +869,9 @@ class MacOS:
                              f"clear it by hand ({error or 'the room was opened'})") from error
         return opened
 
-    def _check_no_search(self, main):
-        """Every search field must read exactly "": one that cannot be read may hold what the person typed."""
-        from . import maclists
-        if not self._wait(lambda: all(_str(f, "AXValue") == "" for f in maclists.search_fields(main)),
-                          limit=SEARCH_READ_S):
+    def _check_no_search(self, fields):
+        """Each of fields() must read exactly "": one that cannot be read may hold what the person typed."""
+        if not self._wait(lambda: all(_str(f, "AXValue") == "" for f in fields()), limit=SEARCH_READ_S):
             raise KakaoError("room_search_active", "a room search is typed in KakaoTalk, or its field could not be read; "
                              "clear it first. Nothing was typed")
 
@@ -897,8 +895,8 @@ class MacOS:
         field = self._wait(focused)
         if field is None:
             raise KakaoError("search_unavailable", "편집 > 찾기 did not focus the one room search; nothing was typed")
-        self._check_no_search(main)
-        if focused() is None:  # reading the field may have taken a moment
+        self._check_no_search(lambda: [field])  # this very field: a fresh look could miss it and find nothing typed
+        if focused() is None or _str(field, "AXValue") != "":  # reading the field may have taken a moment
             raise KakaoError("focus_failed", "the focus left the room search; nothing was typed")
         return field
 
