@@ -27,8 +27,8 @@ installs `releases/latest`, and the site deploys from the release tag.
    python3 packaging/live_gate.py live-report.json
    ```
 
-   `live_gate.py` refuses a report with a failed or unfinished step, and prints why. Fix it and run again
-   (`--rerun live-report.json` repeats only the failed and skipped steps). Name the skipped steps, and Windows when nobody
+   `live_gate.py` refuses a report with a failed or unfinished step, and prints why. Fix it and run all
+   of it again: steps carried over with `--rerun` are refused, since they ran on other code. Name the skipped steps, and Windows when nobody
    ran it there, in the release notes.
 5. Tag the same commit: `git tag vX.Y.Z && git push origin vX.Y.Z`. `release.yml` first checks that the tag matches the
    version fields and that this commit has passed `tests.yml` and has the `live/macos` status; otherwise nothing is
@@ -44,7 +44,8 @@ just before tagging.
 Branches: all work goes to main through pull requests. A `release/x.y` branch is made only to backport a hotfix to an
 older minor line (cut from its last `vX.Y.Z` tag, bump the patch version, tag `vX.Y.Z+1` from that branch); it is
 never merged back, and the fix lands on main by its own pull request. `release.yml` marks a backport release not latest and leaves the site, Homebrew
-and Scoop on the newest version (`packaging/newest_tag.py`); a `release/x.y` branch cut before 1.2.0 must first take
+and Scoop on the newest version (`packaging/newest_tag.py`); a `release/x.y` branch cut from v1.11.0 or older must first take `tests.yml`,
+`tests/run_all.py`, `tests/release_check.py`, `tests/live/`, `packaging/live_gate.py`, and
 `release.yml`, `pages.yml` and `packaging/newest_tag.py` from main, since a tag runs the workflows in its own commit.
 
 ## GitHub Pages

@@ -57,6 +57,8 @@ A bug fix (a `fix` commit that touches `agent_kakao`) needs a check that fails w
 python tests/run_all.py --before origin/main
 ```
 
+When the check can only fail on Linux or Windows, say so in a commit message line, `Not-shown-failing: <reason>`.
+
 How the set is kept up is in [docs/REGRESSION.md](docs/REGRESSION.md).
 
 `docs/COMMANDS.md` is generated. After adding or changing a command, regenerate it, or `docs_check.py` fails:

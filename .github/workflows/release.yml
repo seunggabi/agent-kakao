@@ -56,7 +56,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha=$(git rev-parse HEAD)
-          tests=$(gh run list -R "$GITHUB_REPOSITORY" --workflow tests.yml --commit "$sha" --status success --json databaseId -q length)
+          tests=$(gh run list -R "$GITHUB_REPOSITORY" --workflow tests.yml --event push --commit "$sha" --status success --json databaseId -q length)
           live=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/status" -q '[.statuses[] | select(.context == "live/macos" and .state == "success")] | length')
           echo "passed on $sha: tests $tests, live/macos $live"
           [ "$tests" -gt 0 ] || { echo "::error::tests.yml has not passed on $sha"; exit 1; }

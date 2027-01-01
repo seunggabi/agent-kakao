@@ -52,6 +52,8 @@ jobs:
             echo "no fix commit touches agent_kakao"
             exit 0
           fi
+          # A check this runner cannot show failing (Linux or Windows only): the reason goes in a commit message.
+          if git log --format=%B "$BASE..HEAD" | grep '^Not-shown-failing: .'; then exit 0; fi
           python tests/run_all.py --before "$BASE"
 
   # The standalone Windows agent-kakao.exe, built and smoke-tested exactly as release.yml builds it.

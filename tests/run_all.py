@@ -20,6 +20,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 LEFT_OUT = {"xsignals_check.py": "needs Linux with Xvfb; the linux-listen CI job runs it",
             "wine_listen_check.py": "needs Wine, see docs/WINE.md"}
 
+TIMEOUT_S = 300
+
 
 def checks():
     found = {p.name for p in (ROOT / "tests").glob("*check.py")}
@@ -33,8 +35,11 @@ def run(name, root=ROOT, coverage=False):
         tool = ["-m", "coverage", "run", "-p", "--source=agent_kakao"] if coverage else []
         env = {**os.environ, "AGENT_KAKAO_HOME": home, "PYTHONPATH": str(root), "PYTHONUTF8": "1"}
         started = time.monotonic()
-        done = subprocess.run([sys.executable, *tool, f"tests/{name}"], cwd=root, env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            done = subprocess.run([sys.executable, *tool, f"tests/{name}"], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIMEOUT_S)
+        except subprocess.TimeoutExpired as e:
+            return name, 124, TIMEOUT_S, (e.stdout or b"").decode("utf-8", "replace") + f"\nstopped after {TIMEOUT_S} s"
         return name, done.returncode, time.monotonic() - started, done.stdout.decode("utf-8", "replace")
 
 
@@ -60,9 +65,11 @@ def before(ref):
         unpack(old, "HEAD")
         shutil.rmtree(old / "agent_kakao")
         unpack(old, base, "agent_kakao")
-        caught = [n for n in names if run(n, old)[1]]
-    for n in names:
-        print(f"{'fails without the change' if n in caught else 'passes without the change'}: {n}")
+        results = [run(n, old) for n in names]
+    caught = [name for name, status, *_ in results if status]
+    for name, status, _, output in results:  # the last line tells a caught bug from a check that only cannot start
+        print(f"fails without the change: {name}: {output.strip().splitlines()[-1:]}" if status else
+              f"passes without the change: {name}")
     print(f"{len(caught)} of {len(names)} changed checks fail on the code before the change ({base[:7]})")
     return 0 if caught else 1
 

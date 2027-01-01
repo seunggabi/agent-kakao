@@ -450,6 +450,7 @@ class Suite:
         self.tester_title = None if args.no_tester else args.tester or os.environ.get("AGENT_KAKAO_TESTER") or None
         self.home = self.env = self.cli_path = None
         self.tester_note = None  # why there is no tester room, when there is none
+        self.cli_digest = None  # installed_digest of the CLI under test
         self.cli_version = None  # what `<cli> --version` printed
         self.ready = False  # preflight done: only then may cleanup touch KakaoTalk
         self.home_created = False  # made by new_home in this run: deleted at the end unless --keep-home
@@ -1079,6 +1080,21 @@ def step_ocr(s):
     txt.write_text("not an image", "utf-8")
     s.err("not_an_image", "ocr", txt)
     return notes
+
+
+def package_digest(package):
+    """One hash over the shipped files of an agent_kakao folder: equal for equal code, whatever the version says."""
+    h = hashlib.sha256()
+    for p in sorted(p for p in package.rglob("*") if p.suffix in (".py", ".md")):
+        h.update(p.relative_to(package).as_posix().encode() + b"\0" + p.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return h.hexdigest()
+
+
+def installed_digest(cli_path):
+    """package_digest of the package in the venv of this CLI, or None when it is not in one (editable, exe)."""
+    env = pathlib.Path(cli_path).resolve().parent.parent
+    found = [*env.glob("lib/python*/site-packages/agent_kakao"), *env.glob("Lib/site-packages/agent_kakao")]
+    return package_digest(found[0]) if found else None
 
 
 def checkout_version():
@@ -2606,7 +2622,7 @@ def preflight(s):
                              "(python3 -m venv VENV && VENV/bin/pip install -e .) and pass --cli VENV/bin/agent-kakao")
     version = subprocess.run([s.cli_path, "--version"], capture_output=True, timeout=60, env=s.env,
                              cwd=s.home).stdout.decode("utf-8", "replace").strip()
-    s.cli_version = version
+    s.cli_version, s.cli_digest = version, installed_digest(s.cli_path)
     print(f"agent-kakao {version} at {s.cli_path}", file=sys.stderr)
     s.write_config({"send_enabled": True, "rooms": {}, "defaults": dict(SELF_LIMITS)})
     if sys.platform == "win32":
@@ -2864,7 +2880,7 @@ def report(s, args, version, aborted, started):
         print(f"NOTE: {note}", file=sys.stderr)
     for left in s.leftovers:
         print(f"LEFT: {left}", file=sys.stderr)
-    data = {"version": version, "run_id": s.run_id, "platform": sys.platform, "seconds": round(time.monotonic() - started),
+    data = {"version": version, "digest": s.cli_digest, "run_id": s.run_id, "platform": sys.platform, "seconds": round(time.monotonic() - started),
             "aborted": aborted, "no_send": args.no_send, "tester": bool(s.tester_title), "steps": s.results,
             "leftovers": s.leftovers, "notes": s.notes, "coverage": matrix, "not_planned": missing,
             "mcp_tools_called": sorted(s.mcp_called), "home": str(s.home) if s.home else None,
