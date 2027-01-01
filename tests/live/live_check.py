@@ -64,7 +64,7 @@ OWN_SENDER = "(나)"  # how the macOS backend names your own messages (backends/
 # Commands that send, or change a chat or the chat list. --no-send refuses them (send --dry-run stays allowed).
 MUTATING = {"send", "send-file", "ask", "edit", "unsend", "schedule", "flush", "run", "autoreply", "selftest", "room",
             "leave", "leave-channels", "channels", "reply", "react"}
-# Codes of a failed command or composer probe whose message goes into the report: it says which of several causes it was, and the
+# Codes of a failed composer probe whose message goes into the report: it says which of several causes it was, and the
 # product puts only fixed words, AX names and a command name into it. Others can hold a title (Windows room_not_found
 # lists the rooms it opened) or any text (internal).
 PROBE_SAYS = {"control_not_found", "room_ambiguous", "busy", "focus_failed"}
@@ -332,9 +332,10 @@ def screen_is_locked(ioreg_text=None):
     return re.search(r'"CGSSessionScreenIsLocked"\s*=\s*Yes', ioreg_text) is not None
 
 
-def key_note(elapsed, since_key=None):
+def key_note(elapsed, since_key=None, span="during this step"):
     """macOS: whether a key went down in the last `elapsed` seconds, for a failed step. The product posts clicks but no
-    keys, so a key is someone at the Mac. Only the time is read, never which key. "" where it cannot be read."""
+    keys, so a key is someone at the Mac; a person's click cannot be told from the product's. Only the time is read,
+    never which key. "" where it cannot be read."""
     if since_key is None:
         if sys.platform != "darwin":
             return ""
@@ -345,8 +346,8 @@ def key_note(elapsed, since_key=None):
             since_key = since(1, 10)  # kCGEventSourceStateHIDSystemState, kCGEventKeyDown
         except (OSError, AttributeError):
             return ""
-    return (f"; a key was pressed {since_key:.0f}s ago, during this step" if since_key <= elapsed
-            else "; no key was pressed during this step")
+    return (f"; a key was pressed {since_key:.0f}s ago, {span}" if since_key <= elapsed
+            else f"; no key was pressed {span} (mouse clicks are not told apart)")
 
 
 def watch_diagnostics(err_path):
@@ -535,13 +536,13 @@ class Suite:
         out = self.run(*argv, **kw)
         if not out.get("ok"):
             err = out.get("error") or {}
-            raise AssertionError(f"{argv[0]}: expected ok, got {err.get('code')}{self.said(err)}")
+            raise AssertionError(f"{argv[0]}: expected ok, got {err.get('code')}{self.said(err, {'focus_failed'})}")
         return out["data"]
 
-    def said(self, err):
-        """The product's message for the report, only when it can hold no title."""
+    def said(self, err, codes=PROBE_SAYS):
+        """The product's message for the report, only for these codes and never with your own chat's title."""
         message = err.get("message") or ""
-        ok = err.get("code") in PROBE_SAYS and message and str(self.self_title) not in message
+        ok = err.get("code") in codes and message and str(self.self_title) not in message
         return f" ({message})" if ok else ""
 
     def err(self, code, *argv, **kw):
@@ -611,7 +612,7 @@ class Suite:
             if code == "input_not_empty":
                 what = "is editing a message (edit mode)" if "editing" in message else "holds a draft"
                 raise Abort(f"the {alias} composer {what}; fix it in KakaoTalk by hand before running again")
-            raise Abort(f"composer probe in {alias} failed: {code}{self.said(out['error'])}")
+            raise Abort(f"composer probe in {alias} failed: {code}{self.said(out.get('error') or {})}")
         raise Abort(f"composer probe in {alias} kept hitting rate_limited")
 
     def probes(self):
@@ -2083,6 +2084,24 @@ def windows_self_check():
              (("r1", "read"), ("r2", "read"), ("s1", "send"), ("r3", "read"), ("s2", "send"), ("r4", "read"))]
     try:
         run_steps(win, parse_args([]))
+        # a draft found after two read steps may come from the first one: the key note counts from the last look that
+        # was clean (after s1), on a clock only the steps move
+        clock, answers, spans, saved = [0], [None, Abort("draft")], [], (time, key_note)
+
+        def look():
+            found = answers.pop(0)
+            if found:
+                raise found
+        win.probes = look
+        STEPS = [{"name": n, "kind": k, "fn": lambda s, d=d: clock.__setitem__(0, clock[0] + d)} for n, k, d in
+                 (("s1", "send", 100), ("r1", "read", 7), ("r2", "read", 1))]
+        globals()["time"] = argparse.Namespace(monotonic=lambda: clock[0])
+        globals()["key_note"] = lambda elapsed, **kw: spans.append((elapsed, kw)) or ""
+        try:
+            assert run_steps(win, parse_args([])) == "draft"
+        finally:
+            globals()["time"], globals()["key_note"] = saved
+        assert spans == [(8, {"span": "since the last composer check"})], spans
     finally:
         STEPS, globals()["session_locked"] = saved_steps, saved_locked
         del win.probes
@@ -2337,9 +2356,10 @@ def self_check():
             live.ok("photo")
             raise AssertionError("a failed command passed")
         except AssertionError as e:
-            assert str(e) == f"photo: expected ok, got {code}" + (f" ({message})" if want else ""), e
+            assert str(e) == f"photo: expected ok, got {code}" + (f" ({message})" if code == "focus_failed" else ""), e
     assert key_note(30, 12.3) == "; a key was pressed 12s ago, during this step"
-    assert key_note(30, 30.1) == "; no key was pressed during this step"
+    assert key_note(30, 30.1) == "; no key was pressed during this step (mouse clicks are not told apart)"
+    assert key_note(30, 12.3, "since x") == "; a key was pressed 12s ago, since x"
     assert (key_note(0) != "") == (sys.platform == "darwin"), "the Mac's key clock can be read"
     fake = Suite(parse_args(["--no-send"]))
     for argv in (["send", SELF, "x"], ["unsend", SELF], ["room", SELF, "mute"], ["safe-mode", "on"]):
@@ -2637,6 +2657,7 @@ def failed_assert(e):
 def run_steps(s, args):
     aborted = None
     steps = selected(args, s.previous if args.rerun else None)
+    probed = time.monotonic()
     for st, after in zip(steps, steps[1:] + [None]):
         if aborted:
             s.results.append({"step": st["name"], "status": "skip", "reason": "run stopped", "seconds": 0})
@@ -2675,8 +2696,9 @@ def run_steps(s, args):
         if not aborted and not (after and st["kind"] == after["kind"] == "read"):
             try:
                 s.probes()
+                probed = time.monotonic()
             except Abort as e:
-                aborted = str(e) + key_note(time.monotonic() - t0)
+                aborted = str(e) + key_note(time.monotonic() - probed, span="since the last composer check")
                 print(f"STOP: {aborted}", file=sys.stderr, flush=True)
     return aborted
 
