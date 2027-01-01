@@ -2084,18 +2084,24 @@ def windows_self_check():
              (("r1", "read"), ("r2", "read"), ("s1", "send"), ("r3", "read"), ("s2", "send"), ("r4", "read"))]
     try:
         run_steps(win, parse_args([]))
-        # a draft found after two read steps may come from the first one: the key note reaches back that far
-        def draft():
-            raise Abort("draft")
-        spans, saved_note, win.probes = [], key_note, draft
+        # a draft found after two read steps may come from the first one: the key note counts from the last look that
+        # was clean (after s1), on a clock only the steps move
+        clock, answers, spans, saved = [0], [None, Abort("draft")], [], (time, key_note)
+
+        def look():
+            found = answers.pop(0)
+            if found:
+                raise found
+        win.probes = look
+        STEPS = [{"name": n, "kind": k, "fn": lambda s, d=d: clock.__setitem__(0, clock[0] + d)} for n, k, d in
+                 (("s1", "send", 100), ("r1", "read", 7), ("r2", "read", 1))]
+        globals()["time"] = argparse.Namespace(monotonic=lambda: clock[0])
         globals()["key_note"] = lambda elapsed, **kw: spans.append((elapsed, kw)) or ""
-        STEPS = [{"name": "r1", "kind": "read", "fn": lambda s: time.sleep(0.05)},
-                 {"name": "r2", "kind": "read", "fn": lambda s: None}]
         try:
             assert run_steps(win, parse_args([])) == "draft"
         finally:
-            globals()["key_note"] = saved_note
-        assert len(spans) == 1 and spans[0][0] >= 0.05 and spans[0][1] == {"span": "since the last composer check"}, spans
+            globals()["time"], globals()["key_note"] = saved
+        assert spans == [(8, {"span": "since the last composer check"})], spans
     finally:
         STEPS, globals()["session_locked"] = saved_steps, saved_locked
         del win.probes
