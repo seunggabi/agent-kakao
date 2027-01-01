@@ -247,6 +247,24 @@ def test_an_alias_and_the_exact_title_share_the_rooms_limits():
         assert code(lambda: c.b.send("방", "셋")) == "max_sends" and c.win.sent == ["하나", "둘"]
 
 
+def test_sends_through_a_removed_alias_still_count_for_its_room():
+    with room({"x": ROOM}, send_any=True) as c:
+        c.b.send("x", "같은 글")
+        c.b.remove_room("x")
+        c.b.add_room("y", "방")
+        assert code(lambda: c.b.send("y", "같은 글")) == "duplicate_send"
+        assert code(lambda: c.b.send("방", "같은 글")) == "duplicate_send" and c.win.sent == ["같은 글"]
+
+
+def test_a_chat_titled_like_a_removed_alias_keeps_its_own_limits():
+    with room({"x": ROOM}, send_any=True) as c:
+        c.b.send("x", "하나")
+        c.b.remove_room("x")
+        c.win.extra_windows = {"x": [2]}
+        c.b.send("x", "둘")
+        assert code(lambda: c.b.send("x", "둘")) == "duplicate_send"
+
+
 def test_an_alias_spelled_like_another_rooms_title_does_not_count_for_it():
     with room({"방": OTHER, "x": ROOM}, defaults={"max_sends": 1}) as c:
         c.win.extra_windows = {"다른": [2]}

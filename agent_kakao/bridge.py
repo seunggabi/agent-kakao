@@ -792,9 +792,11 @@ class Bridge:
         return messages
 
     def _room_states(self, state, title):
-        """Every state entry of the chat with this title: one per alias, and one under the title itself (send_any)."""
+        """Every state entry of the chat with this title: one per alias, and one under the title itself (send_any). The
+        entry of a removed alias counts for the title remove_room recorded, and for a chat titled like the alias."""
         rooms = self.config().get("rooms", {})
-        return [entry for name, entry in state["rooms"].items() if rooms.get(name, {"title": name})["title"] == title]
+        return [entry for name, entry in state["rooms"].items()
+                if title in ((rooms[name]["title"],) if name in rooms else (name, entry.get("title")))]
 
     def _gates(self, alias, room, key):
         """Every check a send passes before anything is typed. Shared by text and file sends.
@@ -2319,9 +2321,10 @@ class Bridge:
             # remove_room records the title. Without one (removed by v1.9.0, or read by its exact title) what is kept
             # here can only be taken for the chat titled like the alias.
             titles = {t for n in same_log if (t := entries.get(n, {}).get("title"))}
-            kept = (self._log(alias).exists() or any(n in entries for n in same_log)
-                    or any(q["room"] == alias and "title" not in q for q in state.get("queue", [])))
+            kept = self._log(alias).exists() or any(n in entries for n in same_log)
             other = bool(titles - {title}) if titles else kept and title != alias
+            if not entries.get(alias, {}).get("title"):  # an item queued by v1.9.0 does not say which room it is for
+                other = other or any(q["room"] == alias and "title" not in q for q in state.get("queue", []))
         if other and not renamed:
             raise KakaoError("invalid_args", f"the alias {alias} keeps another room's log or messages; pick another alias, or add "
                              "--renamed when it is the same room with a new name")

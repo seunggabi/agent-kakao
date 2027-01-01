@@ -621,7 +621,7 @@ def on_watch_event(event, hook, ndjson=False, webhook=None):
         webhook.send(flat, event["room"])
     if hook:
         try:
-            subprocess.run(hook, shell=True, input=line.encode("utf-8"), timeout=60, stdout=sys.stderr)
+            subprocess.run(hook, shell=True, input=line.encode("utf-8", "backslashreplace"), timeout=60, stdout=sys.stderr)
         except (OSError, subprocess.TimeoutExpired) as e:
             print(json.dumps({"event": "hook_error", "error": str(e)}), file=sys.stderr if ndjson else sys.stdout, flush=True)
 
@@ -737,7 +737,7 @@ def run_autoreply(bridge, args):
     import subprocess
 
     def ask_reply(event):
-        line = json.dumps(event, ensure_ascii=False).encode("utf-8")
+        line = json.dumps(event, ensure_ascii=False).encode("utf-8", "backslashreplace")
         try:
             out = subprocess.run(args.hook, shell=True, input=line, capture_output=True, timeout=120)
         except (OSError, subprocess.TimeoutExpired):

@@ -170,6 +170,14 @@ def test_cursor_folders_written_by_v1_1_0_are_still_read():
         assert named(c, "x:y") == ["둘"] and named(c, "x:y") == []
 
 
+def test_a_message_with_a_lone_surrogate_is_delivered_once():
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[갑] [09:00] 하나"]
+        assert watch(c, "a") == []
+        c.win.lines += ["[갑] [09:01] 깨진 \ud83d 글자"]
+        assert watch(c, "a") == ["깨진 \ud83d 글자"] and watch(c, "a") == []
+
+
 def test_a_renamed_room_keeps_its_cursor():
     with room({"a": ROOM}) as c:
         c.win.lines = ["[갑] [09:00] 하나"]

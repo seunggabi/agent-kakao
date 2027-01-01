@@ -634,6 +634,26 @@ def test_watch_prints_each_event_and_hands_it_to_the_hook_on_stdin():
         assert env["data"]["events"][0]["message"]["text"] == "회의 $(rm -rf ~)"
 
 
+def test_a_watch_hook_gets_a_lone_surrogate_as_its_json_escape():
+    with room({"a": ROOM}) as c:
+        arrivals(c, ["[상대] [09:01] 깨진 \ud83d 글자"])
+        hook = FakeRun()
+        with stubbed(subprocess, "run", hook):
+            rc, _, _ = main(c, "watch", "--rooms", "a", "--duration", "5", "--interval", "5", "--hook", "h")
+        assert rc == 0 and json.loads(hook.calls[0][1]["input"])["message"]["text"] == "깨진 \ud83d 글자"
+
+
+def test_an_autoreply_hook_gets_a_lone_surrogate_as_its_json_escape():
+    with room({"a": ROOM}) as c:
+        arrivals(c, ["[상대] [09:01] 회의 \ud83d 몇 시?"])
+        hook = FakeRun(stdout="3시".encode())
+        with stubbed(subprocess, "run", hook):
+            rc, _, _ = main(c, "autoreply", "--rooms", "a", "--keywords", "회의", "--no-approve",
+                            "--duration", "5", "--interval", "5", "--hook", "h")
+        assert rc == 0 and c.win.sent == ["3시"]
+        assert json.loads(hook.calls[0][1]["input"])["message"]["text"] == "회의 \ud83d 몇 시?"
+
+
 def test_watch_reports_a_failing_hook_and_goes_on():
     with room({"a": ROOM}) as c:
         arrivals(c, ["[상대] [09:01] 하나"])

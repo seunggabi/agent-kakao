@@ -650,6 +650,12 @@ def test_an_alias_of_an_unknown_room_is_not_given_to_another_one():
     with room({}) as c:
         c.b._save_state({"sends": [], "rooms": {}, "queue": [{"id": "s1", "room": "a", "text": "옛", "at": None, "added": 0}]})
         refused(c, "a", "다른")
+        assert code(lambda: c.b.add_room("a", "a")) == "invalid_args", "the old item may be for another room"
+        assert c.b.add_room("a", "a", renamed=True)["title"] == "a"
+    with room({"a": ROOM}) as c:
+        c.b._save_state({"sends": [], "rooms": {}, "queue": [{"id": "s1", "room": "a", "text": "옛", "at": None, "added": 0}]})
+        c.b.remove_room("a")
+        assert c.b.add_room("a", "방")["title"] == "방", "remove recorded that it is the same room"
 
 
 def test_an_alias_added_again_for_the_same_room_keeps_everything():
