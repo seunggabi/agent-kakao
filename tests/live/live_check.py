@@ -10,8 +10,8 @@ Safety rules this file keeps:
 - Refuses to run without AGENT_KAKAO_LIVE=1, and only on macOS or Windows. On Windows the chat list cannot be read,
   so --self-title is required and the tester steps are skipped (the tester room cannot be checked to be 1:1 there).
 - A scratch AGENT_KAKAO_HOME (a new temp dir, or --home with the suite's marker file); never ~/.agent-kakao.
-- Commands run one after another. Before the first step and after every step the composer of each target room is
-  probed with `send --dry-run`; an edit in progress or a draft stops the run.
+- Commands run one after another. Before the first step and after every step (but not between two that only read) the
+  composer of each target room is probed with `send --dry-run`; an edit in progress or a draft stops the run.
 - --no-send refuses every command that sends or changes a chat, in the runner itself, not only by step selection.
 - Messages to the tester always start with PREFIX, at most TESTER_MAX_SENDS per run, and only once the room was
   validated as a plain 1:1 room; --tester itself is the permission.
@@ -2157,6 +2157,18 @@ def windows_self_check():
                                                  "seconds": 0}], win.results
     finally:
         sys.platform = saved_platform
+    # The composer is looked at around every step that sends, not between steps that only read.
+    global STEPS
+    saved_steps, looks, win.probes = STEPS, [], lambda: looks.append(win.results[-1]["step"])
+    saved_locked, globals()["session_locked"] = session_locked, lambda: False
+    STEPS = [{"name": n, "kind": k, "fn": lambda s: None} for n, k in
+             (("r1", "read"), ("r2", "read"), ("s1", "send"), ("r3", "read"), ("s2", "send"), ("r4", "read"))]
+    try:
+        run_steps(win, parse_args([]))
+    finally:
+        STEPS, globals()["session_locked"] = saved_steps, saved_locked
+        del win.probes
+    assert looks == ["r2", "s1", "r3", "s2", "r4"], looks
     assert ["folders"] in ran and ["rooms", "--folder", "안읽음"] in ran and ["room", SELF, "read"] in ran, ran
     assert not [a for a in ran if a[0] == "room" and "mute" in a], "Windows: mute was pressed"
     # the reply step against canned answers: both replies with every filter read off the target and leave both
@@ -2796,7 +2808,8 @@ def failed_assert(e):
 
 def run_steps(s, args):
     aborted = None
-    for st in selected(args, s.previous if args.rerun else None):
+    steps = selected(args, s.previous if args.rerun else None)
+    for st, after in zip(steps, steps[1:] + [None]):
         if aborted:
             s.results.append({"step": st["name"], "status": "skip", "reason": "run stopped", "seconds": 0})
             continue
@@ -2839,7 +2852,9 @@ def run_steps(s, args):
               f"{f'  (was {was})' if was else ''}",
               file=sys.stderr, flush=True)
         s.results.append(entry)
-        if not aborted:
+        # Between two read steps nothing is typed or sent, so the composer is looked at before the next send step,
+        # and after the last step: what cleanup finds does not fail the run.
+        if not aborted and not (after and st["kind"] == after["kind"] == "read"):
             try:
                 s.probes()
             except Abort as e:
