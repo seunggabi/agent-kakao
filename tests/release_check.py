@@ -44,8 +44,8 @@ assert "packaging/newest_tag.py" in pages and "if: needs.build.outputs.newest ==
 # Publishing needs tests.yml and a live run on the tagged commit, and a live report counts only when it is a full pass.
 from live_gate import problems  # noqa: E402
 good = {"version": "1.2.0", "digest": "d", "aborted": None, "no_send": False, "leftovers": [], "not_planned": [],
-        "steps": [{"step": "send", "status": "pass"}, {"step": "tester", "status": "skip", "reason": "no tester"}]}
-assert problems(good, ["send", "tester"], "1.2.0", "d") == []
+        "steps": [{"step": "send", "status": "pass"}, {"step": "folders", "status": "skip", "reason": "no folders on Windows"}]}
+assert problems(good, ["send", "folders"], "1.2.0", "d") == []
 assert problems({**good, "leftovers": ["me: 3 file/photo messages stay (text only)"]}, ["send"], "1.2.0", "d") == []
 for change, steps in (({"version": "1.1.0"}, ["send"]), ({"digest": "other"}, ["send"]), ({"digest": None}, ["send"]),
                       ({"leftovers": ["cleanup stopped: X"]}, ["send"]),

@@ -1,22 +1,21 @@
 """Manual real-device regression suite for agent-kakao on macOS and Windows. NOT run in CI.
 
 It drives the installed CLI (and its MCP server over stdio) against the real KakaoTalk app, sending only to your own
-chat (나와의 채팅) and, when one is configured and has agreed, to one 1:1 room of a human tester. See docs/LIVE_TESTS.md.
+chat (나와의 채팅). Where a feature needs a message from someone else, the suite sends one itself and runs the CLI through
+stand_in.py, which reads that message as someone else's. See docs/LIVE_TESTS.md.
 
     AGENT_KAKAO_LIVE=1 python3 tests/live/live_check.py --cli PATH --self-title "<your own chat's window title>"
     python3 tests/live/live_check.py --self-check     # static checks only: starts no CLI, touches nothing
 
 Safety rules this file keeps:
 - Refuses to run without AGENT_KAKAO_LIVE=1, and only on macOS or Windows. On Windows the chat list cannot be read,
-  so --self-title is required and the tester steps are skipped (the tester room cannot be checked to be 1:1 there).
+  so --self-title is required. The stand_in_* steps are skipped there.
 - A scratch AGENT_KAKAO_HOME (a new temp dir, or --home with the suite's marker file); never ~/.agent-kakao.
 - Commands run one after another. Before the first step and after every step (but not between two that only read) the
   composer of each target room is probed with `send --dry-run`; an edit in progress or a draft stops the run.
 - --no-send refuses every command that sends or changes a chat, in the runner itself, not only by step selection.
-- Messages to the tester always start with PREFIX, at most TESTER_MAX_SENDS per run, and only once the room was
-  validated as a plain 1:1 room; --tester itself is the permission.
-- Cleanup always runs: watch/autoreply processes stopped, queued items cancelled, safe mode off, the suite's last own
-  message unsent, mute restored, the tester removed from the scratch allowlist, composer probed. Leftovers are reported.
+- Cleanup always runs: watch/autoreply processes stopped, queued items cancelled, safe mode off, the suite's own
+  messages that are last in the chat unsent, mute restored, composer probed. Leftovers are reported.
 - The JSON report holds no message text but the suite's own strings; room titles are redacted.
 """
 import argparse
@@ -46,24 +45,25 @@ import traceback
 import uuid
 import zlib
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import stand_in  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests" / "fixtures" / "ocr_ko.png"
 FIXTURE_LINES = ["안녕하세요 반갑습니다", "오늘 회의는 3시입니다", "Hello OCR test 2026"]  # as in tests/ocr_check.py
 PREFIX = "[agent-kakao test] "
 MARKER = ".agent-kakao-live-suite"
-# The scratch config's send limits for your own chat. Low, so the run is quick; the tester room keeps the product's
-# defaults. The runner waits per room for min_interval_s (plus a margin) and stays under max_per_minute.
-SELF_LIMITS = {"min_interval_s": 1, "max_per_minute": 20}
-TESTER_LIMITS = {"min_interval_s": 3, "max_per_minute": 10}
+# The scratch config's send limits for your own chat. Low, so the run is quick. The runner waits per room
+# for min_interval_s (plus a margin) and stays under max_per_minute.
+SELF_LIMITS = {"min_interval_s": 1, "max_per_minute": 20, "autoreply_max_per_hour": 1}
 GAP_MARGIN_S = 0.5
-TESTER_PREFIX = "[agent-kakao 테스트"  # every message to the tester starts with it (see tester_messages)
-TESTER_MAX_SENDS = 11  # an intro, six numbered instructions, three copy bubbles and one automatic reply
-SELF, TESTER = "me", "tester"
+SELF = "me"
 OWN_SENDER = "(나)"  # how the macOS backend names your own messages (backends/macos.py)
 # Commands that send, or change a chat or the chat list. --no-send refuses them (send --dry-run stays allowed).
 MUTATING = {"send", "send-file", "ask", "edit", "unsend", "schedule", "flush", "run", "autoreply", "selftest", "room",
             "leave", "leave-channels", "channels", "reply", "react"}
-TEXT_SENDS = {"send", "ask", "edit", "schedule", "reply"}
+# What the product knows its last sent message by (state.json). unsend changes only that one.
+LAST_SENT = ("last_sent_msg", "last_sent_from", "last_sent_copies")
 NEEDS = {  # capability preflight: `<command> --help` must mention each of these (an old install lacks them)
     "read": ["--snapshot", "--offset", "--with-quotes"],
     "watch": ["--ndjson", "--webhook-secret", "--cursor"], "mcp": ["--tools"],
@@ -92,8 +92,17 @@ SKIPS = {
     "channels -n": "see channels",
     "room hide": "hides the room behind a GUI approval dialog; not reversible from the CLI",
     "room pin": "unpinning is not available on macOS; pressed only when the room is already pinned (not_supported)",
-    "autoreply --mention": "one keyword rule per run keeps replies to the tester bounded",
-    "autoreply --all": "would answer every tester message; one keyword rule is enough",
+    "autoreply --mention": "one keyword rule is enough",
+    "autoreply --all": "would answer every message; one keyword rule is enough",
+    **{f"react{opt}": "your own chat has no reactions (no 리액션 in the message menu); the reply step checks that it is refused"
+       for opt in ("", " --to-text", " --type", " --remove", " --sender", " --date", " --time")},
+    "unsend --everyone": "your own chat has no 모두에게서 삭제 (delete for everyone)",
+}
+# Not options of their own, but real behaviour your own chat cannot show: listed in the coverage matrix as not run.
+NOT_RUN = {
+    "unread: the badge of a new message": "your own messages never count as unread",
+    "photo, files: sent by someone else": "only the suite's own photos and files are in your own chat",
+    "recent, digest: several rooms": "the suite uses one room, your own chat",
 }
 
 
@@ -106,7 +115,7 @@ class Abort(Exception):
 
 
 class Refused(Exception):
-    """The runner refused a command (no-send mode, tester prefix or cap). A bug in a step, never sent."""
+    """The runner refused a command (no-send mode). A bug in a step, never sent."""
 
 
 # --- runtime test files (stdlib only) ---
@@ -414,7 +423,7 @@ STEPS = []
 
 
 def step(kind, covers=()):
-    """kind: read (no send, no chat change), send (self chat), tester (the tester room)."""
+    """kind: read (no send, no chat change), send (self chat)."""
     def wrap(fn):
         STEPS.append({"name": fn.__name__.removeprefix("step_"), "kind": kind, "covers": list(covers), "fn": fn})
         return fn
@@ -431,25 +440,17 @@ class Suite:
         self.results, self.leftovers, self.notes = [], [], []
         self.last_send = 0.0
         self.send_times = []
-        self.pending = {SELF: None, TESTER: None}  # the suite's last own text per room that unsend may still remove
+        self.pending = {SELF: None}  # the suite's last own text per room that unsend may still remove
+        self.covered = []  # (text, LAST_SENT values) of the suite's own texts right above it, oldest first
         self.left_files = 0
         self.left_replies = 0  # messages of the reply step: a reply is never unsent, and what it quotes is not the last
-        self.tester_sends = 0
-        self.tester_ok = False  # validated 1:1 room
-        self.tester_go = False  # set once the tester room (auto-detected tester/테스터, or --tester) is validated
-        self.tester_send_on = False
-        self.tester_lost = None  # why the tester room stopped answering mid-run, if it did
-        self.tester_intro_sent = False
-        self.tester_copy_next = None  # the one bare text allowed next: the copy bubble of the last instruction
         self.previous, self.previous_run = load_previous(args.rerun) if args.rerun else ({}, None)
         self.procs = []
         self.mute_original = None  # the self chat's muted state before room_actions toggled it
         self.queued = set()
         self.safe_touched = False
         self.self_title = args.self_title
-        self.tester_title = None if args.no_tester else args.tester or os.environ.get("AGENT_KAKAO_TESTER") or None
         self.home = self.env = self.cli_path = None
-        self.tester_note = None  # why there is no tester room, when there is none
         self.cli_digest = None  # installed_digest of the CLI under test
         self.cli_version = None  # what `<cli> --version` printed
         self.ready = False  # preflight done: only then may cleanup touch KakaoTalk
@@ -466,57 +467,43 @@ class Suite:
         if cmd == "room" and len(argv) > 2:
             self.used.add(f"room {argv[2]}")
 
-    def guard(self, argv, stdin):
+    def guard(self, argv):
         cmd = argv[0]
         dry = "--dry-run" in argv
         if self.args.no_send and cmd in MUTATING and not dry:
             raise Refused(f"--no-send refuses {cmd}")
         if cmd == "safe-mode" and self.args.no_send and len(argv) > 1 and argv[1] != "status":
             raise Refused("--no-send refuses changing safe mode")
-        alias = argv[1] if len(argv) > 1 else None
-        to_tester = alias == TESTER or (cmd in ("send-file", "autoreply") and TESTER in argv)
-        if to_tester and (cmd in MUTATING) and not dry:
-            if not (self.tester_ok and self.tester_go):
-                raise Refused("tester not validated or not confirmed")
-            if cmd in TEXT_SENDS:
-                text = stdin if "--stdin" in argv else (argv[2] if len(argv) > 2 and not argv[2].startswith("-") else "")
-                if (text or "").startswith(TESTER_PREFIX):
-                    if cmd in ("send", "ask"):
-                        self.tester_copy_next = None  # a new instruction; tell_tester sets its copy text after it
-                elif cmd in ("send", "ask") and text and text == self.tester_copy_next:
-                    self.tester_copy_next = None  # the bare copy bubble right after its instruction, once
-                else:
-                    raise Refused("a message to the tester must start with the test prefix (a bare copy bubble only "
-                                  "right after its instruction)")
-            if cmd in ("send", "ask"):
-                if self.tester_sends >= TESTER_MAX_SENDS:
-                    raise Refused(f"at most {TESTER_MAX_SENDS} messages to the tester per run")
-                self.tester_sends += 1
-        if cmd == "send-file" and TESTER in argv:
-            raise Refused("the suite never sends files to the tester")
 
-    def run(self, *argv, stdin=None, timeout=240, env=None, refused=False):
-        """refused: the call is expected to be refused before anything is typed, so it waits for no send gap."""
+    def run(self, *argv, stdin=None, timeout=240, env=None, refused=False, stand_in=False):
+        """refused: the call is expected to be refused before anything is typed, so it waits for no send gap.
+        stand_in: through stand_in.py, so the suite's stand-in messages read as someone else's."""
         argv = [str(a) for a in argv]
-        self.guard(argv, stdin)
+        self.guard(argv)
         self.record(argv)
         sends = argv[0] in MUTATING and "--dry-run" not in argv and argv[0] != "room" and not refused
         if sends:
             self.pace(argv[1] if len(argv) > 1 and not argv[1].startswith("-") else SELF)
         try:
-            out = subprocess.run([self.cli_path, *argv], input=(stdin or "").encode("utf-8"), capture_output=True,
+            out = subprocess.run([*self.command(stand_in), *argv], input=(stdin or "").encode("utf-8"), capture_output=True,
                                  timeout=timeout, env=env or self.env, cwd=self.home)
         except subprocess.TimeoutExpired:
             raise AssertionError(f"{argv[0]}: no answer within {timeout}s") from None
         finally:
             if sends:
-                self.last_send = time.monotonic()
-                self.send_times = [x for x in self.send_times if self.last_send - x < 60] + [self.last_send]
+                self.count_send()
         stdout = out.stdout.decode("utf-8", "replace")
         env_ = envelope_of(stdout)
         if env_ is None:
             raise AssertionError(f"{argv[0]}: no JSON envelope (exit {out.returncode}, {len(stdout)} bytes of stdout)")
         return env_
+
+    def command(self, stand_in=False):
+        return stand_in_command(self.cli_path) if stand_in else [self.cli_path]
+
+    def count_send(self):
+        self.last_send = time.monotonic()
+        self.send_times = [x for x in self.send_times if self.last_send - x < 60] + [self.last_send]
 
     def ok(self, *argv, **kw):
         out = self.run(*argv, **kw)
@@ -565,17 +552,13 @@ class Suite:
         return json.loads(self.config_path.read_text("utf-8")) if self.config_path.exists() else {}
 
     def write_config(self, cfg):
-        tmp = self.config_path.with_name(self.config_path.name + ".tmp")  # a CLI reading it never sees half a file
-        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
-        os.replace(tmp, self.config_path)
+        self.write_json(self.config_path, cfg)
 
-    def set_tester_send(self, on):
-        cfg = self.config()
-        room = cfg.setdefault("rooms", {}).get(TESTER)
-        if room is not None:
-            room["send"] = bool(on)
-            self.write_config(cfg)
-        self.tester_send_on = bool(on and room is not None)
+    @staticmethod
+    def write_json(path, value):
+        tmp = path.with_name(path.name + ".tmp")  # a CLI reading it never sees half a file
+        tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2), "utf-8")
+        os.replace(tmp, path)
 
     # ---- the composer guard ----
 
@@ -597,46 +580,17 @@ class Suite:
             raise Abort(f"composer probe in {alias} failed: {code}")
         raise Abort(f"composer probe in {alias} kept hitting rate_limited")
 
-    def probe_uncapped(self, alias):
-        """probe with the room's max_sends lifted for the dry run. A dry run counts for nothing, but it passes the
-        same gates as a send, and max_sends comes before the composer check: once the tester room's cap is used up
-        (every tester message went out) the probe would be refused and the composer never checked. guard still caps
-        the real sends at TESTER_MAX_SENDS."""
-        cfg = self.config()
-        room = cfg.get("rooms", {}).get(alias)
-        if room is None or room.get("max_sends") is None or any(p.poll() is None for p in self.procs):
-            return self.probe(alias)  # a watch or autoreply still running must never see the cap lifted
-        cap = room["max_sends"]
-        room["max_sends"] = None  # null turns the check off
-        self.write_config(cfg)
-        try:
-            return self.probe(alias)
-        finally:
-            cfg = self.config()
-            if alias in cfg.get("rooms", {}):
-                cfg["rooms"][alias]["max_sends"] = cap
-                self.write_config(cfg)
-
     def probes(self):
         if not self.config().get("send_enabled"):
             return
         self.probe(SELF)
-        if self.tester_send_on:
-            try:
-                self.probe_uncapped(TESTER)
-            except Abort as e:
-                code = str(e).rsplit(": ", 1)[-1]
-                if code not in ("room_not_found", "room_not_open"):
-                    raise
-                # The tester room cannot be opened again: stop sending there, keep the rest of the run.
-                self.tester_lost = f"the tester room could not be reached again ({code})"
-                self.set_tester_send(False)
-                self.notes.append(self.tester_lost)
 
     # ---- helpers shared by steps ----
 
     def send_text(self, alias, label, *extra, via_stdin=True):
         text = self.text(label)
+        if self.pending[alias]:
+            self.cover()
         argv = ["send", alias, "--stdin", *extra] if via_stdin else ["send", alias, text, *extra]
         data = self.ok(*argv, stdin=text if via_stdin else None)
         if data.get("sent") is not True:
@@ -675,13 +629,38 @@ class Suite:
                 return
         raise AssertionError("mute could not be restored; check the own chat's notifications by hand")
 
+    def state(self):
+        path = self.home / "data" / "state.json"
+        return json.loads(path.read_text("utf-8")) if path.exists() else {}
+
+    def last_sent(self):
+        """What the product knows its last sent message by: {"last_sent_msg": [date, time, text], ...}."""
+        room = self.state().get("rooms", {}).get(SELF, {})
+        return {key: room.get(key) for key in LAST_SENT}
+
+    def cover(self):
+        """Another message is about to come below the pending one. Call it before that one is sent."""
+        self.covered.append((self.pending[SELF], self.last_sent()))
+        self.pending[SELF] = None
+
+    def uncover(self):
+        """The messages below are gone: give the product back what it knew this text by. It still checks by itself
+        that the last message in the room is that very one before it deletes anything."""
+        text, known = self.covered.pop()
+        state = self.state()
+        state.setdefault("rooms", {}).setdefault(SELF, {}).update(known)
+        self.write_json(self.home / "data" / "state.json", state)
+        self.pending[SELF] = text
+
     def tidy(self, alias):
-        """Unsend the suite's pending last message in a room, if any; used in each sending step's finally. Never
-        raises for a refusal: what stays is reported by cleanup."""
-        if not self.pending.get(alias):
-            return
-        out = self.run("unsend", alias)
-        if out.get("ok") and out["data"].get("deleted") is True:
+        """Unsend the suite's pending last message in a room, if any, then the ones above it; used in each sending
+        step's finally. Never raises for a refusal: what stays is reported by cleanup."""
+        while self.pending[alias] or self.covered:
+            if not self.pending[alias]:
+                self.uncover()
+            out = self.run("unsend", alias)
+            if not out.get("ok") or out["data"].get("deleted") is not True:
+                return
             self.pending[alias] = None
 
     def empty_queue(self):
@@ -733,19 +712,47 @@ class Suite:
         found = [r for r in rows if r.get("kind") == "self" and r.get("title") == self.self_title]
         return found[0] if len(found) == 1 else None
 
-    def watch(self, *extra, name="watch"):
-        """Start watch --ndjson in the background; stdout and stderr go to files in the scratch home."""
-        argv = ["watch", "--ndjson", *[str(e) for e in extra]]
-        self.guard(argv, None)
+    def start(self, *argv, name, stdin="", stand_in=False):
+        """Start a command that waits, in the background; stdout and stderr go to files in the scratch home."""
+        argv = [str(a) for a in argv]
+        command = self.command(stand_in)
+        self.guard(argv)
         self.record(argv)
+        if argv[0] in MUTATING:
+            self.pace()
+            self.count_send()
         folder = self.home / "live"
         folder.mkdir(exist_ok=True)
         out, err = folder / f"{name}.out", folder / f"{name}.err"
         with out.open("wb") as stdout, err.open("wb") as stderr:  # the child keeps its own handles
-            proc = subprocess.Popen([self.cli_path, *argv], stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
+            proc = subprocess.Popen([*command, *argv], stdout=stdout, stderr=stderr, stdin=subprocess.PIPE,
                                     env=self.env, cwd=self.home, creationflags=popen_flags())
         self.procs.append(proc)
+        with proc.stdin:
+            proc.stdin.write(stdin.encode("utf-8"))
         return proc, out, err
+
+    def finish(self, proc, out, timeout):
+        """Wait for a started command that ends by itself; its data."""
+        try:
+            proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            raise AssertionError(f"{out.stem}: no answer within {timeout}s") from None
+        self.procs.remove(proc)
+        env = envelope_of(out.read_text("utf-8", "replace")) or {}
+        assert env.get("ok"), f"{out.stem}: expected ok, got {(env.get('error') or {}).get('code')}"
+        return env["data"]
+
+    def halt(self):
+        """Stop every started command that still runs."""
+        for proc in list(self.procs):
+            try:
+                interrupt(proc)
+                proc.wait(20)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                kill_tree(proc)
+                self.leftovers.append("a watch/autoreply process had to be killed")
+        self.procs.clear()
 
     def stop(self, proc, err_path, timeout=30):
         """Ctrl+C (interrupt: SIGINT, or CTRL_BREAK_EVENT on Windows), then the final envelope from the last stderr
@@ -1090,6 +1097,18 @@ def package_digest(package):
     return h.hexdigest()
 
 
+def stand_in_command(cli_path, platform=None):
+    """How to run stand_in.py with the Python of the CLI under test, named on the first line of its script."""
+    if (platform or sys.platform) != "darwin":
+        raise Skip("the stand-in messages are marked in the macOS reader only")
+    with open(cli_path, "rb") as f:
+        first = f.readline(1000)
+    found = re.fullmatch(rb"#!\s*(/.*/python[\d.]*)\s*", first)
+    if not found or not os.access(found[1], os.X_OK):
+        raise Skip("the CLI under test does not name its Python (a single-file build?), so stand_in.py cannot run it")
+    return [os.fsdecode(found[1]), stand_in.__file__]
+
+
 def installed_digest(cli_path):
     """package_digest of the package in the venv of this CLI, or None when it is not in one (editable, exe)."""
     env = pathlib.Path(cli_path).resolve().parent.parent
@@ -1230,9 +1249,9 @@ def mcp_expected(name, expected, platform=None):
 MCP_SKIPPED = {
     "kakao_send_file": "sends a file: covered by the send_files step", "kakao_schedule": "covered by the schedule step",
     "kakao_edit": "covered by edit_unsend", "kakao_unsend": "covered by edit_unsend", "kakao_room": "toggles the room",
-    "kakao_ask": "needs the tester (tester_ask)", "kakao_wait": "needs the tester (tester_watch)",
+    "kakao_ask": "covered by stand_in_ask", "kakao_wait": "covered by stand_in_watch",
     "kakao_reply": "sends a reply: covered by the reply step",
-    "kakao_react": "changes a message: covered by reply (self chat) and tester_edit_unsend",
+    "kakao_react": "your own chat has no reactions",
 }
 
 
@@ -1332,8 +1351,7 @@ def step_send_op(s):
 
 @step("send", ["edit", "edit --stdin"])
 def step_edit_unsend(s):
-    """Your own chat has no 모두에게서 삭제 (delete for everyone), so unsend here is 나에게서만 삭제; --everyone runs in
-    the tester room."""
+    """Your own chat has no 모두에게서 삭제 (delete for everyone), so unsend here is 나에게서만 삭제."""
     try:
         text, _ = s.send_text(SELF, "edit me", via_stdin=False)
         edited = text + " edited"
@@ -1355,8 +1373,7 @@ def step_reply(s):
     """A reply to the suite's own message, after a dry run. agent-kakao never edits or unsends a reply
     (bubble_is_reply), and the message it quotes is no longer the last one, so both stay in your own chat: counted in
     left_replies and reported by cleanup. The later steps send and unsend their own last message, so a reply above
-    it is no obstacle. react: your own chat's message menu has no 리액션, so it answers react_unavailable here;
-    tester_edit_unsend puts a reaction on and takes it off. On Windows a reply does not read back as one (is_reply
+    it is no obstacle. react: your own chat's message menu has no 리액션, so it answers react_unavailable here. On Windows a reply does not read back as one (is_reply
     is None: the quote is drawn), and the target's text must be unique in the chat, which the suite's texts are."""
     try:
         text, _ = s.send_text(SELF, "reply target")
@@ -1429,7 +1446,7 @@ def step_selftest(s):
         assert status["selftest"]["needed"] is False, "status still asks for a selftest"
 
 
-@step("send", ["safe-mode", "ask", "ask --timeout", "flush", "run --once"])
+@step("send", ["safe-mode", "flush", "run --once"])
 def step_safe_mode(s):
     png = s.images()["png"]  # made before safe mode goes on, so a file error cannot strand it
     s.safe_touched = True
@@ -1531,11 +1548,11 @@ def watch_self(s, with_webhook):
     cursor = f"live-{'hook' if with_webhook else 'nd'}-{s.run_id}"
     sink = Sink() if with_webhook else None
     secret = uuid.uuid4().hex
-    extra = ["--rooms", SELF, "--since-last", "--cursor", cursor, "--interval", 5]
+    extra = ["--ndjson", "--rooms", SELF, "--since-last", "--cursor", cursor, "--interval", 5]
     if sink:
         extra += ["--webhook", sink.url, "--webhook-secret", secret]
     try:
-        proc, out, err = s.watch(*extra, name=cursor)
+        proc, out, err = s.start("watch", *extra, name=cursor)
         path = s.cursor_file(cursor, SELF)
         assert s.wait_for(path.exists, 60), "watch: no baseline cursor within 60s"
         text, _ = s.send_text(SELF, f"watch {'hook' if sink else 'ndjson'}")
@@ -1546,7 +1563,7 @@ def watch_self(s, with_webhook):
         assert envelope["data"].get("stopped") == "signal", "watch: not stopped by the signal"
         events = [json.loads(x) for x in out.read_text("utf-8").splitlines() if x.strip()]
         # Own messages are never events (bridge.watch skips sender == me; macOS always knows "me", Windows learned
-        # it from the first verified send, send_op's), so the self chat must give none; the tester room checks that a
+        # it from the first verified send, send_op's), so the self chat must give none; stand_in_watch checks that a
         # message from someone else gives exactly one.
         assert not events, f"watch: {len(events)} events for own messages, expected 0"
         assert envelope["data"].get("events", 0) == 0, "watch: the final envelope counts events for own messages"
@@ -1577,8 +1594,115 @@ def step_webhook_self(s):
     s.err("invalid_args", "watch", "--rooms", SELF, "--webhook", "http://127.0.0.1:9/x", "--webhook-secret", " ",
           "--duration", 5)
     watch_self(s, True)
-    s.notes.append("webhook_self: no POST is expected from own messages; live HMAC is checked in tester_watch")
-    return {"live_hmac": "tester_watch only"}
+    s.notes.append("webhook_self: no POST is expected from own messages; live HMAC is checked in stand_in_watch")
+    return {"live_hmac": "stand_in_watch only"}
+
+
+# ---- a message from someone else, sent by the suite itself: a text that starts with "stand-in" reads as written by
+# stand_in.NAME in the commands run with stand_in=True. Every other own message must still read as your own. ----
+
+def senders_and_texts(messages):
+    return [(m["sender"], m["text"]) for m in messages]
+
+
+@step("send", ["ask", "ask --timeout", "ask --stdin"])
+def step_stand_in_ask(s):
+    question = s.text("question")
+    try:
+        proc, out, _ = s.start("ask", SELF, "--stdin", "--timeout", 60, name="ask", stdin=question, stand_in=True)
+        sent = s.wait_for(lambda: question in (s.last_sent()["last_sent_msg"] or []) or proc.poll() is not None, 60, 0.3)
+        if proc.poll() is not None:
+            s.finish(proc, out, 1)
+            raise AssertionError("ask: it ended before anyone answered")
+        assert sent, "ask: the question was not sent within 60s"
+        s.pending[SELF] = question
+        s.count_send()  # the question went out just now, not when ask was started
+        answer, _ = s.send_text(SELF, "stand-in answer")
+        data = s.finish(proc, out, 90)
+        assert data["verified"] is True and data["replied"] is True and data["untrusted"] is True, "ask: no reply"
+        assert senders_and_texts(data["messages"]) == [(stand_in.NAME, answer)], \
+            "ask: the reply is not exactly the other person's message"
+    finally:
+        s.halt()
+        s.tidy(SELF)
+
+
+@step("send", ["watch --keywords", "watch --hook", "watch --webhook", "watch --webhook-secret", "wait",
+               "wait --timeout", "missed --room"])
+def step_stand_in_watch(s):
+    """Two messages hold the keyword, one of them your own: each command must report the other person's alone."""
+    cursor, secret, sink = f"live-stand-in-{s.run_id}", uuid.uuid4().hex, Sink()
+    hook_out = s.home / "live" / f"hook-{s.run_id}.jsonl"
+    hook = f"{shlex_quote(sys.executable)} -c \"import sys;open(sys.argv[1],'ab').write(sys.stdin.buffer.read()+b'\\n')\" " \
+           f"{shlex_quote(str(hook_out))}"
+    try:
+        proc, out, err = s.start("watch", "--ndjson", "--rooms", SELF, "--since-last", "--cursor", cursor, "--interval", 5,
+                                 "--keywords", "ping", "--hook", hook, "--webhook", sink.url, "--webhook-secret", secret,
+                                 name=cursor, stand_in=True)
+        path = s.cursor_file(cursor, SELF)
+        assert s.wait_for(path.exists, 60, 0.3), "watch: no baseline cursor within 60s"
+        s.send_text(SELF, "own ping")
+        ping, _ = s.send_text(SELF, "stand-in ping")
+        theirs = [(stand_in.NAME, ping)]
+        waited = s.ok("wait", SELF, "--timeout", 30, stand_in=True)
+        assert waited["replied"] is True and senders_and_texts(waited["messages"]) == theirs, \
+            "wait: not exactly the other person's message"
+        # The cursor moves last: after the hook ran and the webhook was delivered.
+        seen = s.wait_for(lambda: ping in path.read_text("utf-8"), 45, 0.5)
+        code, envelope = s.stop(proc, err)
+        # The watch reports each room it could not read on stderr; named, so "0 events" tells a watch that never saw
+        # the room apart from one that filtered the message out.
+        problems = sorted({e.get("code") for e in watch_diagnostics(err) if e.get("type") == "error"})
+        assert seen, f"watch: the cursor never moved past the new message (read errors: {problems or 'none'})"
+        assert code == 0 and envelope and envelope["ok"], "watch: unclean stop"
+        events = [json.loads(x) for x in out.read_text("utf-8").splitlines() if x.strip()]
+        assert [e["type"] for e in events] == ["message"], \
+            f"watch: {[e['type'] for e in events]}, expected one message (read errors: {problems or 'none'})"
+        assert senders_and_texts(events) == theirs, "watch: the event is not the other person's message"
+        assert events[0]["room"] == SELF and events[0]["untrusted"] is True and events[0]["keywords"] == ["ping"], \
+            "watch: wrong room, untrusted or keywords on the event"
+        hooked = [json.loads(x) for x in hook_out.read_text("utf-8").splitlines() if x.strip()] if hook_out.exists() else []
+        assert hooked == events, "watch --hook did not get exactly the event"
+        assert envelope["data"]["webhook"]["delivered"] == len(sink.posts) == 1, "webhook: not exactly one delivery"
+        headers, body = sink.posts[0]
+        assert json.loads(body) == events[0], "webhook: another body than the event"
+        assert verify_signature(secret, headers, body), "webhook: HMAC over <timestamp>.<body> does not verify"
+        assert not verify_signature(secret + "x", headers, body), "webhook: the signature verifies with a wrong secret"
+        rerun = s.ok("watch", "--rooms", SELF, "--cursor", cursor, "--keywords", "ping", "--interval", 5, "--duration", 5,
+                     timeout=120, stand_in=True)
+        assert rerun["events"] == [], "watch --cursor rerun replayed the message"
+        missed = s.ok("missed", "--room", SELF, "--peek", stand_in=True)["rooms"].get(SELF, {})
+        assert senders_and_texts(missed.get("messages", [])) == theirs, "missed: not exactly the other person's message"
+    finally:
+        s.halt()
+        sink.close()
+        s.tidy(SELF)
+
+
+@step("send", ["autoreply", "autoreply --rooms", "autoreply --hook", "autoreply --keywords", "autoreply --no-approve",
+               "autoreply --every", "autoreply --interval", "autoreply --duration"])
+def step_stand_in_autoreply(s):
+    """Your own message with the keyword must get no answer, the other person's exactly one."""
+    reply = s.text("reply from the hook")
+    # The hook waits out min_interval_s: the stand-in message counts as a send of this room too.
+    hook = f"{shlex_quote(sys.executable)} -c \"import time;time.sleep({SELF_LIMITS['min_interval_s']});print({reply!r})\""
+    try:
+        proc, out, err = s.start("autoreply", "--rooms", SELF, "--keywords", "auto", "--hook", hook, "--no-approve",
+                                 "--every", 3600, "--interval", 5, "--duration", 20, name="autoreply", stand_in=True)
+        # Its first read is the baseline. It holds the UI lock, so what is sent after this line is new to it.
+        assert s.wait_for(lambda: b"stand_in_read" in err.read_bytes(), 60, 0.3), "autoreply: no first read within 60s"
+        s.send_text(SELF, "own auto")
+        asked, _ = s.send_text(SELF, "stand-in auto")
+        s.cover()
+        data = s.finish(proc, out, 90)
+        if any(r.get("sent") is True for r in data["replies"]):
+            s.pending[SELF] = reply
+        got = [(r.get("to"), r.get("reply"), r.get("sent")) for r in data["replies"]]
+        assert got == [(asked, reply, True)], \
+            f"autoreply: {[r.get('skipped') or r.get('error') or r.get('sent') for r in data['replies']]}, expected one reply"
+    finally:
+        s.halt()
+        s.tidy(SELF)
 
 
 @step("send", ["send-file", "photo", "photo --ocr", "files"])
@@ -1617,238 +1741,6 @@ def step_send_files(s):
     return out
 
 
-# ---- the tester room. Each step skips (never fails) without a tester or when the tester does not answer. ----
-
-def tester_messages(s):
-    """What the tester reads, in Korean, so it can be acted on without any other context. A step that needs a text
-    back sends two bubbles: the instruction (step number, time limit) and then, on its own, exactly the text to copy
-    and send back (the *_copy keys), so it can be copied as is. The same texts are printed to the console."""
-    d, limit = s.digits, s.args.tester_timeout
-    head = TESTER_PREFIX
-    copy = f"아래 말풍선을 그대로 복사해서 이 방에 보내 주세요 ({limit}초 안에)"
-    return {
-        "intro": f"{head}] 지금부터 agent-kakao 자동 테스트를 시작합니다. 안내 6개가 차례로 와요. 3개는 안내 바로 아래 "
-                 f"말풍선을 그대로 복사해서 보내 주시면 되고, 2개는 사진 한 장, 파일 하나를 보내 주시면 돼요. 이 메시지는 답장 필요 없음",
-        "ask": f"{head} 1/6] {copy}",
-        "ask_copy": f"ok {d}",
-        "ping": f"{head} 2/6] {copy}",
-        "ping_copy": f"ping {d}",
-        "auto": f"{head} 3/6] {copy}. 보내면 자동 응답이 하나 와요",
-        "auto_copy": f"auto {d}",
-        "autoreply": f"{head} 자동응답] 자동 응답 확인 {d}. 답장 필요 없음",
-        "edit": f"{head} 4/6] 이 메시지에는 체크 공감이 잠깐 붙었다 떨어질 수 있고, 곧 수정된 뒤 삭제됩니다. 답장 필요 없음",
-        "media": f"{head} 5/6] 지금 이 방에 사진 한 장만 보내 주세요 ({limit}초 안에). 복사할 말풍선은 없어요",
-        "file": f"{head} 6/6] 이제 아무 파일 하나만 보내 주세요 ({limit}초 안에). 복사할 말풍선은 없어요",
-    }
-
-
-
-
-def tell_tester(s, key):
-    """Send one tester message (the intro first, once) and print it; returns the text. After an instruction that has a
-    copy bubble, exactly that bare text may go out next (Suite.guard allows it once), by send or by ask."""
-    if key != "intro" and not s.tester_intro_sent:
-        tell_tester(s, "intro")
-    msgs = tester_messages(s)
-    text = msgs[key]
-    print(f"  tester <- {text}", file=sys.stderr, flush=True)
-    s.ok("send", TESTER, "--stdin", stdin=text)
-    s.pending[TESTER] = text
-    if key == "intro":
-        s.tester_intro_sent = True
-    s.tester_copy_next = msgs.get(f"{key}_copy")
-    return text
-
-
-def copy_bubble(s, key):
-    """The bare copy text for the instruction just sent, as its own bubble; returns it."""
-    text = tester_messages(s)[f"{key}_copy"]
-    print(f"  tester <- {text}", file=sys.stderr, flush=True)
-    s.ok("send", TESTER, "--stdin", stdin=text)
-    s.pending[TESTER] = text
-    return text
-
-
-
-
-@step("tester", ["unread", "unread --folder"])
-def step_tester_unread(s):
-    title = s.tester_title
-    plain = [r["title"] for r in s.ok("unread", "-n", 15)["rooms"]]
-    folder = [r["title"] for r in s.ok("unread", "--folder", "안읽음", "-n", 50)["rooms"]]
-    if title not in plain and title not in folder:
-        raise Skip("the tester room has no unread message; ask the tester to write once before the run")
-    assert title in folder, "unread: the tester room is unread but missing from the 안읽음 folder"
-
-
-@step("tester", ["missed --room", "members"])
-def step_tester_missed(s):
-    data = s.ok("missed", "--room", TESTER, "--peek")
-    # A 1:1 room may or may not show a member list on macOS (live run 2: it did); both answers are fine, nothing else.
-    members = s.run("members", TESTER)
-    member_result = "ok" if members["ok"] else members["error"]["code"]
-    assert member_result in ("ok", "member_list_unavailable"), f"members on the 1:1 room: {member_result}"
-    if members["ok"]:
-        assert members["data"].get("memberCount") in (None, 1, 2), "members: a 1:1 room with more than two members"
-    if TESTER not in data["rooms"]:
-        raise Skip("no message from the tester in the log")
-    assert data["rooms"][TESTER]["count"] >= 1, "missed: no message counted for the tester room"
-
-
-def need_go(s):
-    if not s.tester_go:
-        raise Skip("tester room not validated")
-    if not s.tester_send_on:
-        s.set_tester_send(True)
-
-
-@step("tester", ["ask", "ask --timeout", "ask --stdin"])
-def step_tester_ask(s):
-    need_go(s)
-    tell_tester(s, "ask")
-    text = tester_messages(s)["ask_copy"]
-    print(f"  tester <- {text}", file=sys.stderr, flush=True)
-    data = s.ok("ask", TESTER, "--stdin", "--timeout", s.args.tester_timeout, stdin=text,
-                timeout=s.args.tester_timeout + 120)
-    s.pending[TESTER] = text
-    if not data.get("replied"):
-        raise Skip("tester did not reply")
-    assert data["untrusted"] is True and data["messages"], "ask: replied without messages"
-    assert all(m["sender"] != OWN_SENDER for m in data["messages"]), "ask: our own copy bubble taken as the reply"
-
-
-@step("tester", ["watch --keywords", "watch --hook", "watch --webhook", "watch --webhook-secret", "wait",
-                 "wait --timeout", "missed"])
-def step_tester_watch(s):
-    need_go(s)
-    cursor, secret, sink = f"live-tester-{s.run_id}", uuid.uuid4().hex, Sink()
-    hook_out = s.home / "live" / f"hook-{s.run_id}.jsonl"
-    hook = f"{shlex_quote(sys.executable)} -c \"import sys;open(sys.argv[1],'ab').write(sys.stdin.buffer.read()+b'\\n')\" " \
-           f"{shlex_quote(str(hook_out))}"
-    try:
-        proc, out, err = s.watch("--rooms", TESTER, "--since-last", "--cursor", cursor, "--interval", 5,
-                                 "--keywords", "ping", "--hook", hook, "--webhook", sink.url, "--webhook-secret", secret,
-                                 name=cursor)
-        assert s.wait_for(s.cursor_file(cursor, TESTER).exists, 60), "watch: no baseline cursor"
-        tell_tester(s, "ping")
-        copy_bubble(s, "ping")  # our own bubble: watch, wait and missed skip it by sender, not by text
-        waited = s.ok("wait", TESTER, "--timeout", s.args.tester_timeout, timeout=s.args.tester_timeout + 120)
-        if not waited["replied"]:
-            s.stop(proc, err)
-            raise Skip("tester did not reply")
-        sender = waited["messages"][-1]["sender"]
-        assert sender != OWN_SENDER, "wait: our own copy bubble taken as the tester's reply"
-        # Up to three polls after the reply is in (interval 5), plus room for a slow read.
-        s.wait_for(lambda: out.exists() and "ping" in out.read_text("utf-8").lower(), 45, 2)
-        code, envelope = s.stop(proc, err)
-        assert code == 0 and envelope and envelope["ok"], "watch: unclean stop"
-        events = [json.loads(x) for x in out.read_text("utf-8").splitlines() if x.strip()]
-        pings = [e for e in events if e.get("type") == "message" and "ping" in e.get("text", "").lower()]
-        # The watch reports each room it could not read on stderr ({"type": "error", "code": ...}); name them, so
-        # "0 events" tells a watch that never saw the room apart from one that saw it and filtered the message out.
-        problems = sorted({e.get("code") for e in watch_diagnostics(err) if e.get("type") == "error"})
-        assert len(pings) == 1, (f"watch: {len(pings)} ping events, expected exactly 1 ({len(events)} events in all; "
-                                 f"read errors in the watch: {problems or 'none'})")
-        e = pings[0]
-        assert e["room"] == TESTER and e["untrusted"] is True and e["sender"] == sender and e["sender"] != OWN_SENDER, \
-            "watch: wrong room, untrusted or sender on the ping event"
-        assert hook_out.exists() and "ping" in hook_out.read_text("utf-8").lower(), "watch --hook got no event"
-        assert envelope["data"]["webhook"]["delivered"] >= 1 and sink.posts, "webhook: nothing delivered"
-        for headers, body in sink.posts:
-            assert verify_signature(secret, headers, body), "webhook: HMAC over <timestamp>.<body> does not verify"
-            assert not verify_signature(secret + "x", headers, body), "webhook: the signature verifies with a wrong secret"
-        rerun = s.ok("watch", "--rooms", TESTER, "--cursor", cursor, "--keywords", "ping", "--interval", 5,
-                     "--duration", 6, timeout=120)
-        assert rerun["events"] == [], "watch rerun replayed the tester message"
-        missed = s.ok("missed", "--room", TESTER, "--peek")["rooms"].get(TESTER)
-        assert missed and any("ping" in m["text"].lower() for m in missed["messages"]), "missed: no tester message"
-    finally:
-        sink.close()
-
-
-@step("tester", ["autoreply", "autoreply --rooms", "autoreply --hook", "autoreply --keywords", "autoreply --no-approve",
-                 "autoreply --every", "autoreply --interval", "autoreply --duration"])
-def step_tester_autoreply(s):
-    need_go(s)
-    key = f"auto {s.digits}"
-    tell_tester(s, "auto")
-    copy_bubble(s, "auto")  # holds the keyword too; autoreply answers only messages from others
-    reply = tester_messages(s)["autoreply"]
-    hook = f"{shlex_quote(sys.executable)} -c \"print({reply!r})\""
-    if s.tester_sends >= TESTER_MAX_SENDS:
-        raise Skip("tester message cap reached")
-    s.tester_sends += 1  # the reply autoreply sends
-    data = s.ok("autoreply", "--rooms", TESTER, "--keywords", key, "--hook", hook, "--no-approve", "--every", 3600,
-                "--interval", 5, "--duration", s.args.tester_timeout, timeout=s.args.tester_timeout + 180)
-    sent = [r for r in data["replies"] if r.get("sent") is True]
-    if not sent:
-        first = data["replies"][0] if data["replies"] else {}
-        raise Skip("tester did not reply" if not first else
-                   f"no reply sent: {first.get('skipped') or first.get('error') or 'unknown'}")
-    assert sent[0]["reply"] == reply, "autoreply: replied with another text"
-    assert key in sent[0].get("to", ""), "autoreply answered something other than the tester's auto text"
-    s.pending[TESTER] = reply
-
-
-@step("tester", ["recent", "digest"])
-def step_tester_rooms(s):
-    data = s.ok("recent", "--rooms", f"{SELF},{TESTER}", "--minutes", 120)
-    digest = s.ok("digest", "--minutes", 120)["rooms"]
-    assert TESTER in digest, "digest: no tester room"
-    return {"recent_keys": len(data.get("rooms", data))}
-
-
-@step("tester", ["edit", "unsend --everyone", "react", "react --to-text", "react --type", "react --remove",
-                 "react --sender", "react --date", "react --time"])
-def step_tester_edit_unsend(s):
-    """Before the edit, a reaction (체크) goes on the suite's own instruction and comes off again: your own chat has
-    no reactions, and taking one off needs you to be the only one who reacted, which holds for the suite's message."""
-    need_go(s)
-    text = tell_tester(s, "edit")
-    msg = next((m for m in reversed(s.last_messages(TESTER, 5)) if m["text"] == text), None)
-    assert msg is not None, "read: the instruction just sent is not among the last messages"
-    narrow = [x for k in ("sender", "date", "time") if msg.get(k) for x in (f"--{k}", msg[k])]
-    if sys.platform == "win32":
-        s.err("react_unsupported", "react", TESTER, "--to-text", text, "--type", "check", *narrow)
-    else:
-        on = s.ok("react", TESTER, "--to-text", text, "--type", "check", *narrow)
-        assert on["reacted"] is True and on["verified"] is True and on["type"] == "check", \
-            f"react: reacted={on.get('reacted')!r} verified={on.get('verified')!r}"
-        off = s.ok("react", TESTER, "--to-text", text, "--remove", *narrow)
-        assert off["removed"] is True and off["verified"] is True, \
-            f"react --remove: removed={off.get('removed')!r} verified={off.get('verified')!r}"
-    time.sleep(1)
-    out = s.run("edit", TESTER, "--stdin", stdin=text + " (수정됨)")
-    if not out["ok"] and out["error"]["code"] == "not_own_message":
-        raise Skip("the tester wrote after it; the suite's message is no longer the last")
-    assert out["ok"] and out["data"]["edited"] is True, "edit in the tester room failed"
-    s.pending[TESTER] = text + " (수정됨)"
-    s.unsend(TESTER, everyone=True)
-
-
-@step("tester", ["photo", "photo --ocr", "files"])
-def step_tester_media(s):
-    need_go(s)
-    tell_tester(s, "media")
-
-    def sent_since_instruction(pattern):
-        # the tester may send the photo and the file together, so look at every message after our last one
-        msgs = s.last_messages(TESTER, 8)
-        mine = [i for i, m in enumerate(msgs) if m["sender"] == OWN_SENDER]
-        after = msgs[mine[-1] + 1:] if mine else msgs
-        return any(re.match(pattern, m["text"]) for m in after)
-    if not s.wait_for(lambda: sent_since_instruction(r"^사진( \d+장)?$"), s.args.tester_timeout, 10):
-        raise Skip("tester did not reply with a photo")
-    shot = s.ok("photo", TESTER, "--ocr")
-    assert pathlib.Path(shot["path"]).is_file() and ("ocr" in shot or "ocr_error" in shot), "tester photo: no PNG, or neither ocr nor ocr_error"
-    if not sent_since_instruction(r"^파일: "):  # a file sent together with the photo needs no 6/6
-        tell_tester(s, "file")
-    if not s.wait_for(lambda: sent_since_instruction(r"^파일: "), s.args.tester_timeout, 10):
-        raise Skip("tester did not send a file")
-    listed = s.list_files("-n", 10)["files"]  # the files step leaves the switch off; list_files turns it on and off
-    return {"photo_ocr": "ok" if "ocr" in shot else "error", "files_listed": len(listed)}
-
-
 def shlex_quote(text, platform=None):
     """One argument of a --hook command line, which the CLI runs with shell=True: sh quoting, or cmd.exe's on
     Windows: always in double quotes (so & | < > ^ ( ) and spaces are literal), trailing backslashes doubled so the
@@ -1880,20 +1772,13 @@ def parse_args(argv=None):
     ap.add_argument("--no-send", action="store_true", help="read-side steps only; the runner refuses every send")
     ap.add_argument("--download-dir", help="KakaoTalk's download folder for the files steps (default: the product's "
                                            "own default, which is left unset in the config)")
-    who = ap.add_mutually_exclusive_group()
-    who.add_argument("--tester", help="exact title of a 1:1 room whose person agreed to help (env AGENT_KAKAO_TESTER); "
-                                      "default: the one 1:1 room titled tester or 테스터, if any")
-    who.add_argument("--no-tester", action="store_true", help="run no tester steps, even when a tester room exists")
-    ap.add_argument("--tester-timeout", type=int, default=45, help="seconds to wait for the tester per step")
-    ap.add_argument("--quick", action="store_true", help="about 1-2 minutes: no history scroll, no wait for the "
-                                                         "scheduled message, no tester steps unless --tester is given")
+    ap.add_argument("--quick", action="store_true", help="a shorter run: no history scroll, no wait for the "
+                                                         "scheduled message")
     ap.add_argument("--keep-home", action="store_true", help="keep the scratch home (default: a temp home this run "
                                                             "made is deleted at the end)")
     ap.add_argument("--list", action="store_true", help="print the steps and exit")
     ap.add_argument("--self-check", action="store_true", help="static checks only; starts no CLI")
     args = ap.parse_args(argv)
-    if args.tester_timeout < 10:
-        ap.error("--tester-timeout is at least 10")
     names = {st["name"] for st in STEPS}
     if args.rerun:
         try:
@@ -1915,7 +1800,6 @@ def split(value):
 DEPENDS = {
     "paging": ["read"], "missed": ["read"], "search_none": ["read"], "stats": ["read"], "export": ["read"],
     "digest": ["read"], "todos": ["read"], "style": ["read"], "full_last": ["read"],
-    "tester_rooms": ["read", "tester_ask"],
 }
 
 
@@ -2005,7 +1889,7 @@ def coverage_plan(surface=None):
             else:
                 missing.append(item)
                 rows.append((item, "none", "neither a step nor a skip reason (new in this CLI?)"))
-    return rows, missing, planned
+    return rows + [(item, "skip", why) for item, why in NOT_RUN.items()], missing, planned
 
 
 
@@ -2061,8 +1945,6 @@ def windows_self_check():
     kill_tree(Stuck(), "darwin", run=lambda argv, **kw: killed.append(argv))
     assert killed == [["taskkill", "/T", "/F", "/PID", "4242"], "kill", "kill"], killed
     assert shlex_quote("/a b/hook.jsonl", "darwin") == "'/a b/hook.jsonl'"
-    # Windows: no chat-list rows, so no tester; the own chat's title is only checked against open windows
-    assert pick_tester(None, "Kim", "Me")[0] is None and "tester steps skipped" in pick_tester(None, None, "Me")[1]
     check_self_title(None, "Me", ["Kim"])
     try:
         check_self_title(None, "Me", ["Me"])
@@ -2149,12 +2031,6 @@ def windows_self_check():
                 assert WINDOWS_NO_LIST in str(e), e
         assert step_unread(win)["unread --folder"].startswith("folder_unsupported")
         step_members_self(win)
-        tester_preflight(win, None)
-        assert win.tester_title is None and not win.tester_ok and "tester steps skipped" in win.tester_note
-        results_before = len(win.results)
-        run_steps(win, parse_args(["--only", "tester_ask"]))
-        assert win.results[results_before:] == [{"step": "tester_ask", "status": "skip", "reason": win.tester_note,
-                                                 "seconds": 0}], win.results
     finally:
         sys.platform = saved_platform
     # The composer is looked at around every step that sends, not between steps that only read.
@@ -2257,6 +2133,78 @@ def windows_self_check():
         proc.stdout.close()
 
 
+def stand_in_self_check():
+    """stand_in.py on made-up rows, through the product's own transcript code; how its Python is found; and that every
+    text a stand-in step sent is unsent, newest first, with the product told which one is its own. Starts nothing."""
+    sys.path.insert(0, str(ROOT))
+    from agent_kakao.backends import macos
+    from agent_kakao.messages import parse
+
+    def row(own, body, time=None, name=None):
+        return {"kind": "message", "own": own, "body": body, "time": time, "name": name, "profile": name is not None}
+    real, reads = macos.assign_senders, []
+    stand_in.install(macos, lambda: reads.append(1))
+    try:
+        text, skipped = macos.build_transcript([
+            {"kind": "date", "date": "2026년 12월 13일"}, row(False, stand_in.MARK + "x", "오후 2:00", "Kim"),
+            row(True, PREFIX + "own"), row(True, stand_in.MARK + "hello"), row(True, "see " + stand_in.MARK + "y", "오후 2:01")])
+    finally:
+        macos.assign_senders = real
+    got = [(m["sender"], m["time"], m["text"]) for m in parse(text)]
+    assert got == [("Kim", "오후 2:00", stand_in.MARK + "x"), (OWN_SENDER, "오후 2:01", PREFIX + "own"),
+                   (stand_in.NAME, "오후 2:01", stand_in.MARK + "hello"),
+                   (OWN_SENDER, "오후 2:01", "see " + stand_in.MARK + "y")] and not skipped, f"stand-in senders: {got}"
+    assert reads == [1] and OWN_SENDER == macos.OWN_SENDER != stand_in.NAME
+    assert Suite(parse_args([])).text("stand-in x").startswith(stand_in.MARK), "the steps' texts carry no mark"
+    with tempfile.TemporaryDirectory() as tmp:
+        cli = pathlib.Path(tmp) / "agent-kakao"
+        python = pathlib.Path(tmp) / "python3.99"
+        python.write_bytes(b"")
+        python.chmod(0o755)
+        script = b"#!" + os.fsencode(python.as_posix()) + b"\nimport sys\n"
+        if os.name == "posix":
+            cli.write_bytes(script)
+            assert stand_in_command(cli, "darwin") == [str(python), stand_in.__file__]
+        for platform, content in (("win32", script), ("darwin", b"\xcf\xfa\xed\xfe"), ("darwin", b"#!/bin/sh\n"),
+                                  ("darwin", b"#!/usr/bin/env python3\n"), ("darwin", b"#!/nowhere/bin/python3\n")):
+            cli.write_bytes(content)
+            try:
+                stand_in_command(cli, platform)
+            except Skip:
+                continue
+            raise AssertionError(f"{platform} {content!r}: no Skip")
+        # a fake product that, like the real one, unsends only the last message in the room and only its last sent one
+        s = Suite(parse_args([]))
+        s.home = pathlib.Path(tmp)
+        (s.home / "data").mkdir()
+        room, state = ["someone's"], s.home / "data" / "state.json"
+
+        def remember(text):
+            s.write_json(state, {"sends": [1], "rooms": {SELF: {"count": 3, "last_sent_msg": text and ["d", "t", text]}}})
+
+        def product(*argv, stdin=None):
+            if argv[0] == "send":
+                room.append(stdin)
+                remember(stdin)
+                return {"ok": True, "data": {"sent": True}}
+            if (s.last_sent()["last_sent_msg"] or [None])[-1] != room[-1]:
+                return {"ok": False, "error": {"code": "not_agent_message"}}
+            room.pop()
+            remember(None)
+            return {"ok": True, "data": {"deleted": True}}
+        s.run = product
+        for label in ("a", "b", "c"):
+            s.send_text(SELF, label)
+        s.tidy(SELF)
+        assert room == ["someone's"] and not s.covered and s.pending[SELF] is None, (room, s.covered)
+        assert s.state()["sends"] == [1] and s.state()["rooms"][SELF]["count"] == 3, "the rest of state.json changed"
+        s.send_text(SELF, "a")
+        s.send_text(SELF, "b")
+        room.append("written by hand")
+        s.tidy(SELF)
+        assert len(room) == 4 and s.pending[SELF] == s.text("b") and len(s.covered) == 1, "tidy went past a refusal"
+
+
 def self_check():
     """Validate steps, arguments and the coverage plan; start no CLI and touch nothing."""
     names = [st["name"] for st in STEPS]
@@ -2277,10 +2225,10 @@ def self_check():
     assert not unknown, f"steps cover things the CLI does not have: {unknown}"
     stale = sorted(k for k in SKIPS if k not in known)
     assert not stale, f"SKIPS names things the CLI does not have: {stale}"
-    for argv in (["--no-send"], ["--only", "status,read"], ["--skip", "mcp"], ["--tester", "Kim", "--tester-timeout", "30"],
+    for argv in (["--no-send"], ["--only", "status,read"], ["--skip", "mcp"],
                  ["--home", "/tmp/x", "--json", "/tmp/r.json", "--cli", "/bin/echo", "--self-title", "Me"]):
         parse_args(argv)
-    for bad in (["--only", "nope"], ["--skip", "nope"], ["--tester-timeout", "5"], ["--tester", "Kim", "--yes"]):
+    for bad in (["--only", "nope"], ["--skip", "nope"], ["--yes"]):
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 parse_args(bad)
@@ -2291,118 +2239,28 @@ def self_check():
     assert no_send and all(st["kind"] == "read" for st in no_send), "--no-send selects a sending step"
     assert all(not ({c.split()[0] for c in st["covers"]} & MUTATING) for st in no_send), "a read step covers a mutating command"
     assert [st["name"] for st in selected(parse_args(["--only", "status,read"]))] == ["status", "read"]
-    tester_steps = [st for st in STEPS if st["kind"] == "tester"]
-    assert tester_steps and all(st["name"].startswith("tester_") for st in tester_steps), "tester steps are named tester_*"
     # the runner's own refusals
     fake = Suite(parse_args(["--no-send"]))
     for argv in (["send", SELF, "x"], ["unsend", SELF], ["room", SELF, "mute"], ["safe-mode", "on"]):
         try:
-            fake.guard(argv, None)
+            fake.guard(argv)
         except Refused:
             continue
         raise AssertionError(f"--no-send did not refuse {argv}")
     for argv in (["reply", SELF, "x", "--to-text", "y"], ["react", SELF, "--to-text", "y", "--type", "check"]):
         try:
-            fake.guard(argv, None)
+            fake.guard(argv)
         except Refused:
             continue
         raise AssertionError(f"--no-send did not refuse {argv}")
-    fake.guard(["send", SELF, "x", "--dry-run"], None)
-    fake.guard(["reply", SELF, "x", "--to-text", "y", "--dry-run"], None)
-    live = Suite(parse_args(["--tester", "Kim"]))
-    live.tester_ok = live.tester_go = True
-    for argv, stdin in ((["send", TESTER, "hello"], None), (["ask", TESTER, "--stdin"], "hello"),
-                        (["send-file", TESTER, "/tmp/a.png"], None), (["reply", TESTER, "hello", "--to-text", "x"], None),
-                        (["reply", TESTER, "--stdin", "--to-text", "x"], "hello")):
-        try:
-            live.guard(argv, stdin)
-        except Refused:
-            continue
-        raise AssertionError(f"the tester guard let {argv} through")
-    try:
-        live.guard(["send", TESTER, "--stdin"], PREFIX + "x")
-        raise AssertionError("a tester message without the Korean test prefix went through")
-    except Refused:
-        pass
-    for _ in range(TESTER_MAX_SENDS):
-        live.guard(["send", TESTER, "--stdin"], TESTER_PREFIX + " 1/5] x")
-    try:
-        live.guard(["send", TESTER, "--stdin"], TESTER_PREFIX + " 1/5] x")
-        raise AssertionError("the tester cap did not hold")
-    except Refused:
-        pass
-    unvalidated = Suite(parse_args(["--tester", "Kim"]))
-    try:
-        unvalidated.guard(["send", TESTER, "--stdin"], TESTER_PREFIX + " 1/5] x")
-        raise AssertionError("a tester send went out before the room was validated as a 1:1 room")
-    except Refused:
-        pass
-    msgs = tester_messages(Suite(parse_args(["--tester", "Kim", "--tester-timeout", "45"])))
-    copies = {k: v for k, v in msgs.items() if k.endswith("_copy")}
-    assert len(msgs) <= TESTER_MAX_SENDS, "more tester messages than the cap"
-    for key, m in msgs.items():
-        if key in copies:
-            assert not m.startswith(TESTER_PREFIX) and re.fullmatch(r"(ok|ping|auto) \d{6}", m), f"copy bubble {key}: {m}"
-            assert key.removesuffix("_copy") in msgs and "복사해서" in msgs[key.removesuffix("_copy")]
-            continue
-        assert m.startswith(TESTER_PREFIX), f"tester message {key} without the prefix"
-        assert "답장 필요 없음" in m or ("보내 주세요" in m and "45초 안에" in m), f"tester message {key} is unclear"
-        if key not in ("intro", "autoreply"):
-            assert re.search(r" \d/6\]", m), f"tester message {key} has no step number"
-    copier = Suite(parse_args(["--tester", "Kim"]))
-    copier.tester_ok = copier.tester_go = True
-    for argv, stdin in ((["send", TESTER, "--stdin"], "ping 123456"),):  # a bare text with no instruction before it
-        try:
-            copier.guard(argv, stdin)
-            raise AssertionError("a bare tester text went out without its instruction")
-        except Refused:
-            pass
-    copier.guard(["send", TESTER, "--stdin"], msgs["ping"])
-    copier.tester_copy_next = msgs["ping_copy"]  # what tell_tester sets after the instruction went out
-    try:
-        copier.guard(["send", TESTER, "--stdin"], "auto 123456")
-        raise AssertionError("a bare text other than the expected copy went out")
-    except Refused:
-        pass
-    copier.guard(["send", TESTER, "--stdin"], msgs["ping_copy"])
-    try:
-        copier.guard(["send", TESTER, "--stdin"], msgs["ping_copy"])
-        raise AssertionError("the copy bubble went out twice")
-    except Refused:
-        pass
-    assert copier.tester_sends == 2, "copy bubbles count toward the cap"
-    # who the tester is: tester/테스터 found by itself, --tester overrides, --no-tester turns it off
-    one = {"kind": None, "memberCount": None}
-    chats = [{"title": "Me", "kind": "self", "memberCount": None}, {"title": "Tester", **one},
-            {"title": "Kim", **one}, {"title": "tester", "kind": None, "memberCount": 5}]
-    assert pick_tester(chats, None, "Me") == ("Tester", None), "auto-detect a 1:1 room titled tester"
-    assert pick_tester([{"title": "테스터", **one}], None, "Me")[0] == "테스터", "auto-detect 테스터"
-    assert pick_tester(chats, "Kim", "Me") == ("Kim", None), "--tester overrides auto-detection"
-    assert pick_tester([{"title": "Kim", **one}], None, "Me")[0] is None, "no tester room: none"
-    assert pick_tester([{"title": "tester", **one}, {"title": "테스터", **one}], None, "Me")[0] is None, "two: none"
-    assert pick_tester([{"title": "tester", "kind": None, "memberCount": 3}], None, "Me")[0] is None, "a group is no tester"
-    assert pick_tester([{"title": "tester", "kind": "open", "memberCount": None}], None, "Me")[0] is None, "open chat"
-    assert pick_tester(chats, "Me", "Me")[0] is None, "your own chat is no tester"
-    os.environ["AGENT_KAKAO_TESTER"], saved = "Env", os.environ.get("AGENT_KAKAO_TESTER")
-    try:
-        assert Suite(parse_args(["--no-tester"])).tester_title is None, "--no-tester ignores AGENT_KAKAO_TESTER"
-        assert Suite(parse_args([])).tester_title == "Env"
-    finally:
-        if saved is None:
-            os.environ.pop("AGENT_KAKAO_TESTER")
-        else:
-            os.environ["AGENT_KAKAO_TESTER"] = saved
-    try:
-        with contextlib.redirect_stderr(io.StringIO()):
-            parse_args(["--tester", "Kim", "--no-tester"])
-        raise AssertionError("--tester and --no-tester together were accepted")
-    except SystemExit:
-        pass
+    fake.guard(["send", SELF, "x", "--dry-run"])
+    fake.guard(["reply", SELF, "x", "--to-text", "y", "--dry-run"])
     # generated files
     with tempfile.TemporaryDirectory() as tmp:  # no folder to render in: the glyph PNG
         assert token_image(pathlib.Path(tmp) / "missing", "LIVE 1") == token_png("LIVE 1"), "token fallback"
         assert token_image(pathlib.Path(tmp), "LIVE 1", platform="win32") == token_png("LIVE 1"), "Windows: glyph PNG"
     windows_self_check()
+    stand_in_self_check()
     check_read({"untrusted": True, "messages": [], "has_more": True, "offset": 5, "next_offset": 5,
                 "coverage": {"rows": 0, "oldest": None, "newest": None, "truncated_before": {}, "complete": False,
                              "stop_reason": "limit"}}, 5)  # a later page goes on from its own offset
@@ -2430,9 +2288,9 @@ def self_check():
     with tempfile.TemporaryDirectory() as tmp:
         paced = Suite(parse_args(["--quick"]))
         paced.home = pathlib.Path(tmp)
-        paced.write_config({"rooms": {TESTER: {"title": "t", **TESTER_LIMITS}}, "defaults": dict(SELF_LIMITS)})
+        paced.write_config({"rooms": {"slow": {"title": "t", "min_interval_s": 3}}, "defaults": dict(SELF_LIMITS)})
         assert paced.limit(SELF, "min_interval_s") == SELF_LIMITS["min_interval_s"]
-        assert paced.limit(TESTER, "min_interval_s") == TESTER_LIMITS["min_interval_s"]
+        assert paced.limit("slow", "min_interval_s") == 3
         paced.write_config({"rooms": {}})
         assert paced.limit(SELF, "max_per_minute") == 10, "the product's default when the config says nothing"
         paced.write_config({"rooms": {}, "defaults": dict(SELF_LIMITS)})
@@ -2445,78 +2303,18 @@ def self_check():
         t0 = time.monotonic()
         paced.pace(SELF)
         assert time.monotonic() - t0 < 0.5, "no wait once the gap has passed"
-    # a tester room that cannot be reached again stops the tester steps, not the run; other probe failures still abort
-    with tempfile.TemporaryDirectory() as tmp:
-        for failure, lost in (("composer probe in tester failed: room_not_found", True),
-                              ("the tester composer is editing a message (edit mode); fix it", False)):
-            gone = Suite(parse_args(["--tester", "Kim"]))
-            gone.home = pathlib.Path(tmp)
-            gone.write_config({"send_enabled": True, "rooms": {TESTER: {"title": "Kim", "send": True}}})
-            gone.tester_send_on = True
-
-            def fake_probe(alias=SELF, failure=failure):
-                if alias == TESTER:
-                    raise Abort(failure)
-            gone.probe = fake_probe
-            try:
-                gone.probes()
-                assert lost and gone.tester_lost and not gone.tester_send_on, "tester room loss not handled"
-                assert gone.config()["rooms"][TESTER]["send"] is False, "sending to the lost tester room stays on"
-            except Abort:
-                assert not lost, "a lost tester room aborted the whole run"
-        # every tester message went out: the dry-run probe still checks the composer, with the cap lifted only for it
-        capped = Suite(parse_args(["--tester", "Kim"]))
-        capped.home = pathlib.Path(tmp)
-        capped.write_config({"send_enabled": True, "rooms": {TESTER: {"title": "Kim", "send": True,
-                                                                         "max_sends": TESTER_MAX_SENDS}}})
-        capped.tester_send_on = True
-        probed = []
-
-        def capped_probe(alias=SELF):
-            cap = capped.config()["rooms"].get(alias, {}).get("max_sends")
-            probed.append((alias, cap))
-            if cap is not None:  # what the product answers once the room's count reached its cap
-                raise Abort(f"composer probe in {alias} failed: max_sends")
-        capped.probe = capped_probe
-        for _ in range(2):
-            capped.probes()
-        assert probed == [(SELF, None), (TESTER, None)] * 2, f"the tester probe ran capped: {probed}"
-        assert capped.config()["rooms"][TESTER]["max_sends"] == TESTER_MAX_SENDS, "the tester cap was not restored"
-
-        class Running:  # a watch or autoreply a step left running
-            def poll(self):
-                return None
-        capped.procs, probed[:] = [Running()], []
-        try:
-            capped.probes()
-        except Abort:
-            pass
-        capped.procs = []
-        assert probed == [(SELF, None), (TESTER, TESTER_MAX_SENDS)], f"cap lifted with a process running: {probed}"
-        assert not list(pathlib.Path(tmp).glob("*.tmp")), "write_config left its temp file"
-
-        def failing_probe(alias=SELF):
-            if alias == TESTER:
-                raise Abort("the tester composer holds a draft; fix it")
-        capped.probe = failing_probe
-        try:
-            capped.probes()
-            raise AssertionError("a tester draft did not stop the run")
-        except Abort:
-            pass
-        assert capped.config()["rooms"][TESTER]["max_sends"] == TESTER_MAX_SENDS, "cap not restored after an abort"
     assert watch_diagnostics(pathlib.Path(tmp) / "missing") == []
     # --rerun: failed and skipped steps plus what they need; each result keeps the old status and history
     with tempfile.TemporaryDirectory() as tmp:
         old = pathlib.Path(tmp) / "old.json"
         old.write_text(json.dumps({"run_id": "r1", "steps": [
             {"step": "status", "status": "pass"}, {"step": "stats", "status": "fail", "reason": "x"},
-            {"step": "tester_media", "status": "skip", "reason": "run stopped"}, {"step": "gone", "status": "fail"}]}),
+            {"step": "stand_in_ask", "status": "skip", "reason": "run stopped"}, {"step": "gone", "status": "fail"}]}),
             "utf-8")
         args = parse_args(["--rerun", str(old)])
         previous, run_id = load_previous(old)
         names = [st["name"] for st in selected(args, previous)]
-        assert names == ["read", "stats", "tester_media"], names
+        assert names == ["read", "stats", "stand_in_ask"], names
         assert [st["name"] for st in selected(parse_args(["--rerun", str(old), "--only", "stats"]), previous)] == ["stats"]
         again = Suite(args)
         again.results = [{"step": "stats", "status": "pass", "seconds": 1}]
@@ -2546,7 +2344,6 @@ def self_check():
         assert not (safe_home(home) / "data" / "state.json").exists(), "a reused --home kept its state"
     quick = [st["name"] for st in selected(parse_args(["--quick"]))]
     assert "history" in quick and "schedule" in quick, "--quick keeps the steps; they skip their long waits"
-    assert parse_args([]).tester_timeout == 45
     assert screen_is_locked('  "CGSSessionScreenIsLocked"=Yes\n') and not screen_is_locked('"IOConsoleLocked"=No')
     assert not screen_is_locked('"CGSSessionScreenIsLocked"=No')
     if sys.platform == "darwin" and shutil.which("cupsfilter") and shutil.which("sips"):
@@ -2672,12 +2469,7 @@ def preflight(s):
         raise SystemExit(f"--download-dir {s.download_dir()} is not a folder")
     s.probes()
     s.ready = True
-    if not args.no_send and not args.no_tester:
-        tester_preflight(s, rows)
     return version
-
-
-TESTER_NAMES = ("tester", "테스터")  # a KakaoTalk contact by this name is picked up without --tester
 
 
 def check_self_title(rows, title, open_windows):
@@ -2695,66 +2487,9 @@ def check_self_title(rows, title, open_windows):
                          "with that title and run again (it could be another room of the same name); nothing was sent")
 
 
-def plain_one_to_one(row):
-    """A chat-list row that is neither your own chat, an open or team chat, nor a group. The chat list gives no
-    positive 1:1 signal: a group shows N명 (memberCount), a 1:1 room shows nothing, so this depends on that member-count
-    parser (backends/maclists.row_facts). A group whose count could not be read would pass; the tester room is a
-    contact you chose, and every message to it says what it is."""
-    return row.get("kind") is None and row.get("memberCount") is None
-
-
-def pick_tester(rows, title=None, self_title=None):
-    """(title, note) of the tester's 1:1 room: the named one, else the one row titled tester or 테스터 (any case).
-    title None means none to use; the note says why. rows None (Windows): none, since no row can show the room is a
-    plain 1:1 room, and nothing goes to a room that was not checked."""
-    if rows is None:
-        return None, f"{WINDOWS_NO_LIST}, so no tester room can be checked to be a plain 1:1 room; tester steps skipped"
-    if title is None:
-        found = [r for r in rows if r.get("title", "").casefold() in TESTER_NAMES and plain_one_to_one(r)]
-        if not found:
-            return None, "no 1:1 room titled tester or 테스터; tester steps skipped"
-        if len(found) > 1:
-            return None, "several 1:1 rooms titled tester or 테스터; pass --tester; tester steps skipped"
-        title = found[0]["title"]
-    if title == self_title:
-        return None, "the tester room is your own chat; tester steps skipped"
-    same = [r for r in rows if r.get("title") == title]
-    if len(same) != 1 or not plain_one_to_one(same[0]):
-        return None, "the tester room is not exactly one plain 1:1 row in 전체; tester steps skipped"
-    return title, None
-
-
-def tester_preflight(s, rows):
-    title, note = pick_tester(rows, s.tester_title, s.self_title)
-    s.tester_title = title
-    if note:
-        s.notes.append(note)
-        s.tester_note = note
-        return
-    s.tester_ok = True
-    cfg = s.config()
-    cfg["rooms"][TESTER] = {"title": s.tester_title, "send": False, "max_sends": TESTER_MAX_SENDS, **TESTER_LIMITS,
-                            "autoreply_max_per_hour": 1}
-    s.write_config(cfg)
-    msgs = tester_messages(s)
-    plan, copies = list(msgs.values()), sum(1 for k in msgs if k.endswith("_copy"))
-    # The tester room itself is the permission (the person agreed); say once what goes out, then go on.
-    print(f"tester: up to {len(plan)} messages; all but the {copies} copy bubbles start with {TESTER_PREFIX!r}: "
-          + " | ".join(plan), file=sys.stderr)
-    s.tester_go = True
-
-
 def cleanup(s):
-    """Always: stop processes, empty the queue, safe mode off, files off, unsend, restore mute, drop the tester,
-    probe. Every action is guarded on its own, so one failure never skips the rest."""
-    for proc in list(s.procs):
-        try:
-            interrupt(proc)
-            proc.wait(20)
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            kill_tree(proc)
-            s.leftovers.append("a watch/autoreply process had to be killed")
-    s.procs.clear()
+    """Always: stop processes, empty the queue, safe mode off, files off, unsend, restore mute, probe. Every action is guarded on its own, so one failure never skips the rest."""
+    s.halt()
     if not s.ready:
         return
 
@@ -2768,13 +2503,9 @@ def cleanup(s):
         attempt("safe-mode off", lambda: s.ok("safe-mode", "off"))
     if s.config().get("files"):
         attempt("files off", lambda: s.files_switch(False))
-    for alias in (SELF, TESTER):
-        attempt(f"unsend {alias}", lambda a=alias: s.tidy(a))
-        if alias == SELF and s.pending.get(alias):  # once the tester has answered, ours is not the last one there: see below
-            s.leftovers.append(f"{alias}: the suite's last message is still in the chat")
-    if s.tester_sends:  # only the last message can be unsent, so earlier instructions and copy bubbles stay
-        s.leftovers.append(f"{TESTER}: up to {s.tester_sends} test messages (instructions, copy bubbles) stay in the "
-                           "room by design; agent-kakao unsends only the last one")
+    attempt(f"unsend {SELF}", lambda: s.tidy(SELF))
+    if left := bool(s.pending[SELF]) + len(s.covered):
+        s.leftovers.append(f"{SELF}: {left} of the suite's own messages are still in the chat")
     attempt("restore mute", s.restore_mute)
     if s.mute_original is not None:  # "still" makes the run fail (main)
         s.leftovers.append(f"{SELF}: mute is still not back to how it was; check the own chat's notifications by hand")
@@ -2783,9 +2514,6 @@ def cleanup(s):
     if s.left_replies:
         s.leftovers.append(f"{SELF}: {s.left_replies} messages of the reply step stay (agent-kakao never unsends a reply, "
                            "and the message it quotes is no longer the last)")
-    if s.tester_title and TESTER in s.config().get("rooms", {}):
-        attempt("tester send off", lambda: s.set_tester_send(False))
-        attempt("remove tester", lambda: s.ok("remove", TESTER))
     try:
         s.probe(SELF)
     except Refused:
@@ -2812,18 +2540,6 @@ def run_steps(s, args):
     for st, after in zip(steps, steps[1:] + [None]):
         if aborted:
             s.results.append({"step": st["name"], "status": "skip", "reason": "run stopped", "seconds": 0})
-            continue
-        if st["kind"] == "tester" and args.quick and not (args.tester or os.environ.get("AGENT_KAKAO_TESTER")):
-            s.results.append({"step": st["name"], "status": "skip", "reason": "--quick without --tester", "seconds": 0})
-            continue
-        if st["kind"] == "tester" and s.tester_lost:
-            s.results.append({"step": st["name"], "status": "skip", "reason": s.tester_lost, "seconds": 0})
-            continue
-        if st["kind"] == "tester" and not s.tester_title:
-            s.results.append({"step": st["name"], "status": "skip", "reason": s.tester_note or "no tester", "seconds": 0})
-            continue
-        if st["kind"] == "tester" and not s.tester_ok:
-            s.results.append({"step": st["name"], "status": "skip", "reason": "tester room not validated", "seconds": 0})
             continue
         if session_locked():
             aborted = LOCKED_MESSAGE
@@ -2895,7 +2611,7 @@ def report(s, args, version, aborted, started):
     for left in s.leftovers:
         print(f"LEFT: {left}", file=sys.stderr)
     data = {"version": version, "digest": s.cli_digest, "run_id": s.run_id, "platform": sys.platform, "seconds": round(time.monotonic() - started),
-            "aborted": aborted, "no_send": args.no_send, "tester": bool(s.tester_title), "steps": s.results,
+            "aborted": aborted, "no_send": args.no_send, "steps": s.results,
             "leftovers": s.leftovers, "notes": s.notes, "coverage": matrix, "not_planned": missing,
             "mcp_tools_called": sorted(s.mcp_called), "home": str(s.home) if s.home else None,
             "redacted": "room titles and others' messages are left out"}
