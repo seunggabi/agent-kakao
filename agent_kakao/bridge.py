@@ -1834,7 +1834,7 @@ class Bridge:
         self._save_state(state)
 
     def schedule(self, alias, text, at):
-        """Send text at a local time (YYYY-MM-DDTHH:MM). Checked now against the room's switches, sent by `run`."""
+        """Send text at a local time (YYYY-MM-DDTHH:MM, seconds allowed). Checked now against the room's switches, sent by `run`."""
         import datetime
         self._safe("schedule")
         try:
@@ -1855,7 +1855,8 @@ class Bridge:
         limit = self.var(room, "max_chars")
         if limit is not None and size > limit:
             raise KakaoError("too_long", f"{size} characters with the signature, limit {limit}")
-        return self._enqueue(alias, room["title"], text.strip(), due.isoformat(timespec="minutes"))
+        return self._enqueue(alias, room["title"], text.strip(),
+                             due.isoformat(timespec="seconds" if due.second else "minutes"))
 
     def queue(self):
         return {"items": self.state().get("queue", [])}

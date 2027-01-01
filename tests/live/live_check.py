@@ -1484,9 +1484,7 @@ def step_room_actions(s):
         except Exception as e:  # noqa: BLE001
             s.notes.append(f"room_actions: mute not restored after the failure ({e})")
         raise
-    s.restore_mute()
-    restored = s.wait_for(lambda: (s.self_row() or {}).get("muted") == row["muted"], 5)  # the row may lag a toggle
-    assert restored, "mute was not restored"
+    s.restore_mute()  # returns only once the row itself reads as before
     if "muted" in first:
         assert first["muted"] != row["muted"] and second.get("muted", row["muted"]) == row["muted"], \
             "room mute: the first toggle did not change it or the second did not bring it back"
@@ -1505,13 +1503,14 @@ def step_schedule(s):
         assert s.ok("cancel", later["id"]) == {"cancelled": later["id"]}, "cancel: wrong answer"
         s.err("not_found", "cancel", later["id"])
         if s.args.quick:
-            raise Skip("--quick: schedule, queue and cancel checked; not waiting about a minute for one to go out")
-        due = (datetime.datetime.now() + datetime.timedelta(seconds=90)).replace(second=0, microsecond=0)
+            raise Skip("--quick: schedule, queue and cancel checked; not waiting for one to go out")
+        s.pace(SELF)  # any wait for the send limits comes now, not between here and the early flush
+        due = (datetime.datetime.now() + datetime.timedelta(seconds=15)).replace(microsecond=0)
         text = s.text("scheduled")
-        item = s.ok("schedule", SELF, text, "--at", due.isoformat(timespec="minutes"))
+        item = s.ok("schedule", SELF, text, "--at", due.isoformat())
         early = s.ok("flush")
         assert not early["sent"] and early["waiting"] >= 1, "flush sent a message before its time"
-        time.sleep(max(0.0, (due - datetime.datetime.now()).total_seconds()) + 5)
+        time.sleep(max(0.0, (due - datetime.datetime.now()).total_seconds()) + 1)
         out = s.ok("run", "--once", "--interval", 10, timeout=300)
         sent = [r for r in out["sent"] if r["id"] == item["id"]]
         if sent and sent[0].get("sent") is True:
