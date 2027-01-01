@@ -386,6 +386,8 @@ class Bridge:
                 raise KakaoError("background_unavailable", "the background chat changed")
             return found[0]
         if not found and not self._never_open and self.var(room, "auto_open"):
+            if hasattr(self.win, "room_search"):
+                self.win.room_search = bool(self.config().get("room_search"))
             found = [self.win.open_room(room["title"])]
         if not found:
             raise KakaoError("room_not_open", "open this room in its own KakaoTalk window, or turn on auto_open")

@@ -303,6 +303,23 @@ def test_doctor_shows_history_export():
         assert "history_export=True" in detail()
 
 
+def test_room_search_reaches_a_backend_that_has_it():
+    class SearchWin(FakeWin):
+        room_search = None
+
+        def open_room(self, title):
+            self.calls.append(("search", self.room_search))
+            return super().open_room(title)
+    for switch in ({}, {"room_search": True}):
+        win = SearchWin("다른 방")
+        win.openable = {ROOM["title"]}
+        with room({"a": ROOM}, win=win, **switch) as c:
+            c.b.read("a")
+            assert ("search", bool(switch)) in win.calls
+            config = next(x for x in cli.doctor(c.b)["checks"] if x["check"] == "config")
+            assert f"room_search={bool(switch)}" in config["detail"]
+
+
 def test_recent_coverage_per_room():
     now = datetime.datetime.now()
 
