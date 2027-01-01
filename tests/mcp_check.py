@@ -334,4 +334,28 @@ def test_profile_comes_from_the_flag_then_config():
             cli.Bridge = real
 
 
+def test_a_lone_surrogate_in_a_request_is_refused_and_serving_goes_on():
+    bad = (r'{"id":1,"method":"tools/call","params":{"name":"\ud800"}}',
+           r'{"id":2,"method":"tools/call","params":{"name":"kakao_send","arguments":{"alias":"a","text":"\udfff"}}}',
+           r'{"id":"\ud800","method":"ping"}',
+           r'{"id":3,"method":"\ud800"}')
+    pair = r'{"id":4,"method":"tools/call","params":{"name":"kakao_send","arguments":{"alias":"a","text":"\ud83d\ude00"}}}'
+    with room({"a": ROOM}) as c:
+        replies, no_id = serve(c, *bad, pair)
+        assert [replies[i]["error"]["code"] for i in (1, 2, 3)] == [-32600] * 3, replies
+        assert [r["error"]["code"] for r in no_id] == [-32600], "a surrogate id is not echoed"
+        assert body(replies[4])["ok"] and c.win.sent == ["\U0001f600"]
+
+
+def test_a_lone_surrogate_in_a_result_does_not_stop_the_server():
+    real = cli.COMMANDS["doctor"]
+    cli.COMMANDS["doctor"] = (*real[:3], lambda b, a: {"name": "\udcff"})
+    try:
+        with room({}) as c:
+            replies, _ = serve(c, call(1, "kakao_doctor"), {"jsonrpc": "2.0", "id": 2, "method": "ping"})
+            assert body(replies[1])["data"]["name"] == "\udcff" and replies[2]["result"] == {}
+    finally:
+        cli.COMMANDS["doctor"] = real
+
+
 run_all(globals(), "mcp")
