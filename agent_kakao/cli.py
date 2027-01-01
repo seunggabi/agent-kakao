@@ -843,8 +843,10 @@ def serve_mcp(bridge, profile="all"):
     than all lists only its tools; calling a known tool outside it returns error tool_not_in_profile."""
     every = {f"kakao_{n.replace('-', '_')}": (n, d, args) for n, (_, d, args, _) in COMMANDS.items() if d}
     tools = every if profile == "all" else {t: v for t, v in every.items() if v[0] in PROFILES[profile]}
-    sys.stdin.reconfigure(encoding="utf-8")
-    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    # bad bytes become lone surrogates, refused below instead of ending the server
+    sys.stdin.reconfigure(encoding="utf-8", errors="surrogateescape")
+    # a lone surrogate from a chat message or file name goes out as its \udXXX escape, still valid JSON
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace", newline="\n")
     def reply(rid, **body):
         print(json.dumps({"jsonrpc": "2.0", "id": rid, **body}, ensure_ascii=False), flush=True)
 
@@ -853,6 +855,12 @@ def serve_mcp(bridge, profile="all"):
             continue
         try:
             req = json.loads(line)
+            json.dumps(req, ensure_ascii=False).encode("utf-8")  # a lone surrogate must not reach state or logs
+        except UnicodeEncodeError:
+            rid = req.get("id") if isinstance(req, dict) else None
+            rid = None if isinstance(rid, (dict, list)) or any("\ud800" <= c <= "\udfff" for c in str(rid)) else rid
+            reply(rid, error={"code": -32600, "message": "invalid request"})
+            continue
         except (ValueError, RecursionError):
             reply(None, error={"code": -32700, "message": "parse error"})
             continue
