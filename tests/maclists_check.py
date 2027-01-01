@@ -440,6 +440,20 @@ for folders, frozen in ((FOLDERS[:1], False), (FOLDERS, True)):
     got = backend(ui.el, Clock()).unread_rooms(8)
     assert (got["rooms"], got["filter_reset"]) == ([{"title": "모임", "row": 1, "unread": 3}], None), got
     assert ui.selected == [ui.groups[0]]
+# A folder whose rows come late reads empty although its label counts unread: the whole list is scanned instead.
+ui = Lists([FOLDERS[0], ("안읽음 폴더, 새로운 메시지 4개", [])])
+got = backend(ui.el, Clock()).unread_rooms(8)
+assert (got["rooms"], got["filter_reset"]) == ([{"title": "모임", "row": 1, "unread": 3}], None), got
+assert ui.selected == [ui.groups[0]]
+# No unread by the label, or only channels unread, stays the folder's answer.
+got = backend(Lists([FOLDERS[0], ("안읽음 폴더", [])]).el, Clock()).unread_rooms(8)
+assert (got["rooms"], got["filter_reset"]) == ([], True), got
+L.channel_row = lambda texts: True
+try:
+    got = backend(Lists(FOLDERS).el, Clock()).unread_rooms(8)
+finally:
+    L.channel_row = mac.channel_row
+assert (got["rooms"], got["channels"], got["filter_reset"]) == ([], 2, True), got
 # Ctrl+C while the folder shows switches back too.
 ui = Lists(FOLDERS)
 w = backend(ui.el, Clock())

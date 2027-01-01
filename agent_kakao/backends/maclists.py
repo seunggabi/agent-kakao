@@ -321,12 +321,15 @@ def read_rooms(table, limit, unread_only=False):
 
 def unread_rooms(mac, limit):
     """MacOS.unread_rooms through the 안읽음 folder: a few rows instead of the whole list, and not only the newest
-    LIST_MAX rooms. None when the folder cannot be read and the previous one shows (again): the caller scans the list."""
+    LIST_MAX rooms. None when the folder cannot be read and the previous one shows (again), or its label counts unread
+    messages but no row was read (its rows came late): the caller scans the list."""
     try:
         out = in_folder(mac, UNREAD_FOLDER, sys.maxsize, unread_only=True)
     except KakaoError as e:
         if e.code == "folder_not_restored":
             raise
+        return None
+    if out["folder"]["unread"] and not (out["rooms"] or out["channels"] or out["other_rows"]):
         return None
     rooms = [{"title": r["shown"], "row": i, "unread": r["unread"]} for i, r in enumerate(out["rooms"])]
     return {"rooms": rooms[:limit], "left_out": len(rooms[limit:]), "channels": out["channels"],
