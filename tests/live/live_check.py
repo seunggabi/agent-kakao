@@ -1504,6 +1504,7 @@ def step_schedule(s):
         s.err("not_found", "cancel", later["id"])
         if s.args.quick:
             raise Skip("--quick: schedule, queue and cancel checked; not waiting for one to go out")
+        s.pace(SELF)  # any wait for the send limits comes now, not between here and the early flush
         due = (datetime.datetime.now() + datetime.timedelta(seconds=15)).replace(microsecond=0)
         text = s.text("scheduled")
         item = s.ok("schedule", SELF, text, "--at", due.isoformat())
