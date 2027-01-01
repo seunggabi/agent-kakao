@@ -23,7 +23,7 @@ For an issue, paste the output of `agent-kakao doctor`. It leaves out room title
 
 | Code | Meaning | Do |
 |---|---|---|
-| `room_not_allowed` | the room is not on the allowlist | check the alias. Register a new one with `agent-kakao add <alias> "<exact title>" --read-only` |
+| `room_not_allowed` | the room is not on the allowlist. From `flush` or `run`, also an alias that names another room than when the message was queued | check the alias. Register a new one with `agent-kakao add <alias> "<exact title>" --read-only` |
 | `send_disabled` | sending is off (`"send_enabled": false`, or the room's `"send": false`). Edit, delete, room actions and leaving need it too | a person changes the config |
 | `room_not_found` | no room has that title | check the exact title and the sign-in. After you sign in on another PC and come back, the chat list is empty until a message arrives; send one to the room from your phone |
 | `room_ambiguous` | several windows have the same title | rename the rooms in KakaoTalk |

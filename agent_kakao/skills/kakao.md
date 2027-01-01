@@ -157,7 +157,7 @@ If you have a shell, still never run `leave` or `leave-channels` unless the user
 | code | retry | meaning | what to do |
 |---|---|---|---|
 | **Access and config** | | | |
-| `room_not_allowed` | | alias not in the allowlist (and `read_any` off) | ask the user to add it |
+| `room_not_allowed` | | alias not in the allowlist (and `read_any` off); from `flush` or `run`, also an alias that names another room than when the message was queued (nothing was sent) | ask the user to add it, or whether to send it again |
 | `send_disabled` | | the user turned sending off: `"send_enabled": false`, or the room is read only (`add --read-only`, `"send": false`). Also covers edit, unsend, room, leave, schedule | tell the user; do not change config yourself |
 | `files_disabled` / `download_dir_missing` | | the user set `"files": false`, or the download folder moved | tell the user |
 | `safe_mode` | | safe mode is on: `edit`, `unsend`, `send-file`, `schedule`, `autoreply`, `leave`, `leave-channels`, `selftest` are refused; strict also refuses `send`, `reply`, `react`, `ask`, `flush`, `run` (`--dry-run` still works). Also: an agent tried to lower it | tell the user; only they can run `agent-kakao safe-mode off` |

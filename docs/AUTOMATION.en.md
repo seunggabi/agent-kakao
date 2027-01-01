@@ -19,6 +19,7 @@ agent-kakao run                                                # keep sending un
 - `schedule` checks the room's send switch and the length when you register. Sending still goes through every limit and check of `send`.
 - A `send` while the PC is locked is queued instead (`"queued": true`), as long as `queue_when_locked` is on (the default).
 - `run` or `flush` delivers the queue and the schedules. Neither sends while the PC is locked.
+- A message goes only to the room it was queued for. If its alias names another room by then, nothing is sent: it is reported as `room_not_allowed` and leaves the queue.
 
 Register `run --once` in Task Scheduler every minute. It sends what is due and exits.
 

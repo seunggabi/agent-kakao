@@ -783,6 +783,11 @@ class Bridge:
             raise KakaoError("export_incomplete", "KakaoTalk's saved chat does not end with what the window shows")
         return messages
 
+    def _room_states(self, state, title):
+        """Every state entry of the chat with this title: one per alias, and one under the title itself (send_any)."""
+        rooms = self.config().get("rooms", {})
+        return [entry for name, entry in state["rooms"].items() if rooms.get(name, {"title": name})["title"] == title]
+
     def _gates(self, alias, room, key):
         """Every check a send passes before anything is typed. Shared by text and file sends.
         A setting of null turns its check off."""
@@ -793,33 +798,36 @@ class Bridge:
             raise KakaoError("circuit_open", f"{state['unconfirmed']} sends in a row could not be confirmed. "
                              "Check KakaoTalk, then run `agent-kakao reset`")
         window = self.var(room, "duplicate_window_s")
-        recent = state["rooms"].get(alias, {}).get("recent", [])
+        same_room = self._room_states(state, room["title"])  # the limits are the room's, whichever alias sends
+        recent = [x for entry in same_room for x in entry.get("recent", [])]
         if window is not None and any(t == key and now - at < window for at, t in recent):
             raise KakaoError("duplicate_send", f"the same thing went to this room less than {window}s ago")
         state["sends"] = [t for t in state["sends"] if now - t < 60]
         per_minute = self.var(room, "max_per_minute")
         if per_minute is not None and len(state["sends"]) >= per_minute:
             raise KakaoError("rate_limited", "per-minute send limit")
-        room_state = state["rooms"].get(alias, {})
+        last_sent = max((entry.get("last_sent", 0) for entry in same_room), default=0)
         gap = self.var(room, "min_interval_s")
-        if gap is not None and now - room_state.get("last_sent", 0) < gap:
+        if gap is not None and now - last_sent < gap:
             raise KakaoError("rate_limited", "minimum interval between sends")
         max_sends = self.var(room, "max_sends")
-        if max_sends is not None and room_state.get("count", 0) >= max_sends:
+        if max_sends is not None and sum(entry.get("count", 0) for entry in same_room) >= max_sends:
             raise KakaoError("max_sends", f"this room's limit of {max_sends} sends is used up")
         self.sync(alias)
         saved = self.saved(alias)
         wait = self.var(room, "reply_wait_s")
-        if wait and saved and saved[-1]["sender"] == self._me(alias, state) and now - room_state.get("last_sent", 0) < wait:
+        me = {self._me(alias, state), *(entry.get("me") for entry in same_room)}
+        if wait and saved and saved[-1]["sender"] in me and now - last_sent < wait:
             raise KakaoError("awaiting_reply", "still waiting for a reply to the last message")
         self.win.check_input(self.hwnd(room))
         return state, now
 
     def send(self, alias, text, queue=True, approved=False, dry_run=False, op_id=None, from_queue=False,
-             background_only=False):
+             background_only=False, title=None):
         """Send one message. dry_run shows what would happen and sends nothing. op_id makes the send idempotent:
         the same id never sends twice, and send_result(op_id) reports its outcome. from_queue is flush sending a
-        queued op_id's item: past its "queued" record, which flush then settles."""
+        queued op_id's item: past its "queued" record, which flush then settles. title is the room a queued item was
+        meant for: nothing is sent when the alias names another one now."""
         if op_id and not dry_run and not from_queue:
             done = self.state().get("ops", {}).get(op_id)
             if done:  # sends nothing, so it answers even in strict mode
@@ -831,10 +839,10 @@ class Bridge:
         try:
             if background_only:
                 def run():
-                    return self._send(alias, text, False, False, dry_run, op_id)
+                    return self._send(alias, text, False, False, dry_run, op_id, title=title)
                 result = self._background_action(alias, "send", run, dry_run)
             else:
-                result = self._send(alias, text, queue, approved, dry_run, op_id)
+                result = self._send(alias, text, queue, approved, dry_run, op_id, title=title)
         except KakaoError:
             if op_id and not dry_run and not from_queue:  # every raise in _send comes before Enter: nothing was sent
                 state = self.state()
@@ -875,9 +883,11 @@ class Bridge:
             self._save_state(state)
         return {"op_id": op_id, "room": op["room"], **result}
 
-    def _send(self, alias, text, queue, approved, dry_run, op_id, to=None):
+    def _send(self, alias, text, queue, approved, dry_run, op_id, to=None, title=None):
         """to: what names the message to reply to (see _target); the text then goes out as a reply to it."""
         cfg, room = self.config(), self.room(alias)
+        if title is not None and room["title"] != title:
+            raise KakaoError("room_not_allowed", f"{alias} names another room than when this was queued")
         asked = text.strip()
         text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not cfg.get("send_enabled", True) or not self.var(room, "send"):
@@ -885,7 +895,7 @@ class Bridge:
         if not text:
             raise KakaoError("empty_text")
         if queue and not dry_run and self.var(room, "queue_when_locked") and self.win.locked():
-            return self._enqueue(alias, text, None, op_id)  # unsigned: flush sends it through here again
+            return self._enqueue(alias, room["title"], text, None, op_id)  # unsigned: flush sends it through here again
         if signature := self.var(room, "signature"):
             text = f"{text}\n{signature}"  # marks messages the tool sent, when the room asks for it
         limit = self.var(room, "max_chars")
@@ -1791,9 +1801,9 @@ class Bridge:
 
     # --- queue and schedule: messages that go out later, through send() and all its gates ---
 
-    def _enqueue(self, alias, text, at, op_id=None):
+    def _enqueue(self, alias, title, text, at, op_id=None):
         import uuid
-        item = {"id": uuid.uuid4().hex[:8], "room": alias, "text": text, "at": at, "added": self.now()}
+        item = {"id": uuid.uuid4().hex[:8], "room": alias, "title": title, "text": text, "at": at, "added": self.now()}
         if op_id:
             item["op_id"] = op_id  # flush records the outcome under it, so send-result stops saying "queued"
         with self.lock():
@@ -1831,7 +1841,7 @@ class Bridge:
         limit = self.var(room, "max_chars")
         if limit is not None and size > limit:
             raise KakaoError("too_long", f"{size} characters with the signature, limit {limit}")
-        return self._enqueue(alias, text.strip(), due.isoformat(timespec="minutes"))
+        return self._enqueue(alias, room["title"], text.strip(), due.isoformat(timespec="minutes"))
 
     def queue(self):
         return {"items": self.state().get("queue", [])}
@@ -1879,7 +1889,7 @@ class Bridge:
                 try:
                     # A queued op_id goes through send() and every gate there, past its own "queued" record.
                     out = self.send(item["room"], item["text"], queue=False, op_id=op_id if op else None,
-                                    from_queue=bool(op))
+                                    from_queue=bool(op), title=item.get("title"))  # none in an item of v1.9.0
                     if op:
                         self._settle_op(op_id, op, {k: v for k, v in out.items() if k != "op_id"})
                 except KakaoError as e:
@@ -1939,7 +1949,8 @@ class Bridge:
 
         def capped(room):
             cap = self.var(self.room(room), "autoreply_max_per_hour")
-            hour = [t for t in self.state()["rooms"].get(room, {}).get("autoreplies", []) if self.now() - t < 3600]
+            hour = [t for entry in self._room_states(self.state(), self.room(room)["title"])
+                    for t in entry.get("autoreplies", []) if self.now() - t < 3600]
             return cap is not None and len(hour) >= cap
 
         def handle(event):
@@ -1955,7 +1966,8 @@ class Bridge:
             hit = [k for k in rule.get("keywords", []) if k and k.casefold() in text.casefold()]
             if not (hit or (rule.get("mention") and mentioned) or rule.get("all")):
                 return
-            if self.now() - last_reply.get(event["room"], 0) < rule.get("every_s", 60):
+            title = self.room(event["room"])["title"]  # two aliases of one room share its pace
+            if self.now() - last_reply.get(title, 0) < rule.get("every_s", 60):
                 replies.append({"room": event["room"], "skipped": "too_soon"})
                 return
             if self.config().get("safe_mode"):  # turned on while the loop runs: stop replying
@@ -1987,7 +1999,7 @@ class Bridge:
                 sent_texts.add(reply)
             except KakaoError as e:
                 out = {"error": e.code}
-            last_reply[event["room"]] = self.now()
+            last_reply[title] = self.now()
             result = {"room": event["room"], "to": text[:200], "reply": reply, **out}
             replies.append(result)
             if on_event:

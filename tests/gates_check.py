@@ -6,6 +6,7 @@ import pathlib
 from fakes import ROOM, code, room, run_all
 
 APPROVE = {**ROOM, "approve": True}
+OTHER = {"title": "다른", "send": True}  # open once its window is in extra_windows
 
 
 # --- allowlist and allow-any ---
@@ -133,7 +134,8 @@ def test_per_minute_window_is_sixty_seconds():
 
 
 def test_min_interval_is_per_room():
-    with room({"a": ROOM, "b": ROOM}, defaults={"min_interval_s": 30}) as c:
+    with room({"a": ROOM, "b": OTHER}, defaults={"min_interval_s": 30}) as c:
+        c.win.extra_windows = {"다른": [2]}
         c.b.send("a", "1")
         assert code(lambda: c.b.send("a", "2")) == "rate_limited", "the same room waits"
         assert c.b.send("b", "3")["verified"], "another room does not"
@@ -190,7 +192,8 @@ def test_duplicate_check_ignores_surrounding_space_and_line_endings():
 
 
 def test_duplicate_check_is_per_room():
-    with room({"a": ROOM, "b": ROOM}) as c:
+    with room({"a": ROOM, "b": OTHER}) as c:
+        c.win.extra_windows = {"다른": [2]}
         c.b.send("a", "같은 글")
         assert c.b.send("b", "같은 글")["verified"]
 
@@ -199,6 +202,76 @@ def test_duplicate_window_null_allows_repeats():
     with room({"a": {**ROOM, "duplicate_window_s": None}}) as c:
         c.b.send("a", "네")
         assert c.b.send("a", "네")["verified"]
+
+
+# --- one room under two names ---
+
+TWO = {"x": ROOM, "y": ROOM}
+
+
+def test_two_aliases_of_one_room_share_its_duplicate_window():
+    with room(TWO) as c:
+        assert c.b.send("x", "같은 글")["verified"]
+        assert code(lambda: c.b.send("y", "같은 글")) == "duplicate_send" and c.win.sent == ["같은 글"]
+
+
+def test_two_aliases_of_one_room_share_its_duplicate_window_for_files():
+    with room(TWO) as c:
+        f = c.tmp / "a.txt"
+        f.write_text("x")
+        assert c.b.send_file("x", str(f))["verified"]
+        assert code(lambda: c.b.send_file("y", str(f))) == "duplicate_send" and len(c.win.files_sent) == 1
+
+
+def test_two_aliases_of_one_room_share_its_interval():
+    with room(TWO, defaults={"min_interval_s": 3}) as c:
+        c.b.send("x", "하나")
+        assert code(lambda: c.b.send("y", "둘")) == "rate_limited"
+        assert code(lambda: c.b.reply("y", "둘", "하나")) == "rate_limited"
+        c.clock.t += 4
+        assert c.b.send("y", "둘")["verified"]
+
+
+def test_two_aliases_of_one_room_share_its_total():
+    with room(TWO, defaults={"max_sends": 2}) as c:
+        c.b.send("x", "하나")
+        c.b.send("y", "둘")
+        assert code(lambda: c.b.send("x", "셋")) == "max_sends" and code(lambda: c.b.send("y", "셋")) == "max_sends"
+
+
+def test_an_alias_and_the_exact_title_share_the_rooms_limits():
+    with room({"x": ROOM}, defaults={"max_sends": 2}, send_any=True) as c:
+        c.b.send("방", "하나")
+        assert code(lambda: c.b.send("x", "하나")) == "duplicate_send"
+        c.b.send("x", "둘")
+        assert code(lambda: c.b.send("방", "셋")) == "max_sends" and c.win.sent == ["하나", "둘"]
+
+
+def test_an_alias_spelled_like_another_rooms_title_does_not_count_for_it():
+    with room({"방": OTHER, "x": ROOM}, defaults={"max_sends": 1}) as c:
+        c.win.extra_windows = {"다른": [2]}
+        c.b.send("방", "하나")
+        assert c.b.send("x", "하나")["verified"], "the entry under 방 belongs to the room 다른"
+
+
+def test_two_aliases_of_one_room_wait_for_the_same_reply():
+    with room(TWO, defaults={"reply_wait_s": 60}) as c:
+        c.b.send("x", "질문")
+        assert code(lambda: c.b.send("y", "추가")) == "awaiting_reply"
+        c.win.lines.append("[상대] [10:01] 답")
+        assert c.b.send("y", "추가")["verified"]
+
+
+def test_limits_read_a_v1_9_0_state_and_keep_its_keys():
+    with room(TWO, defaults={"max_sends": 5}) as c:
+        old = {"sends": [], "rooms": {"x": {"last_sent": 990.0, "count": 3, "recent": [[990.0, "옛 글"]], "me": "나"},
+                                      "y": {"last_sent": 900.0, "count": 1, "recent": [[900.0, "먼저"]], "me": "나"}}}
+        c.b._save_state(old)
+        assert code(lambda: c.b.send("y", "옛 글")) == "duplicate_send"
+        assert c.b.send("y", "새 글")["verified"]
+        rooms = c.state()["rooms"]
+        assert set(rooms) == {"x", "y"} and rooms["x"] == old["rooms"]["x"] and rooms["y"]["count"] == 2, rooms
+        assert code(lambda: c.b.send("x", "또")) == "max_sends"
 
 
 # --- unconfirmed sends stop sending until reset ---
@@ -481,6 +554,64 @@ def test_flush_reports_an_unexpected_error_and_goes_on():
         assert out["sent"][1]["verified"]
 
 
+def requeued(c, send):
+    """What flush does with an item queued for 방 after its alias was pointed at the room 다른."""
+    c.win.is_locked = True
+    send()
+    c.b.add_room("a", "다른")
+    c.win.extra_windows = {"다른": [2]}
+    c.win.is_locked = False
+    return c.b.flush()
+
+
+def test_a_queued_item_goes_only_to_the_room_it_was_queued_for():
+    with room({"a": ROOM}) as c:
+        out = requeued(c, lambda: c.b.send("a", "보낼 글"))
+        assert out["sent"][0]["error"] == "room_not_allowed" and c.win.sent == [] and out["waiting"] == 0, out
+
+
+def test_a_scheduled_item_goes_only_to_the_room_it_was_scheduled_for():
+    with room({"a": ROOM}) as c:
+        def due():
+            c.b.schedule("a", "예약", "2999-01-01T09:00")
+            state = c.state()
+            state["queue"][0]["at"] = "2000-01-01T09:00"
+            c.b._save_state(state)
+        assert requeued(c, due)["sent"][0]["error"] == "room_not_allowed" and c.win.sent == []
+
+
+def test_a_queued_op_id_item_for_another_room_is_settled_as_not_sent():
+    with room({"a": ROOM}) as c:
+        requeued(c, lambda: c.b.send("a", "작업", op_id="op"))
+        got = c.b.send_result("op")
+        assert got["sent"] is False and got["error"] == "room_not_allowed" and c.win.sent == [], got
+
+
+def test_a_queued_item_of_a_removed_alias_never_goes_to_a_chat_titled_like_it():
+    with room({"a": ROOM}, send_any=True) as c:
+        c.win.is_locked = True
+        c.b.send("a", "보낼 글")
+        c.b.remove_room("a")
+        c.win.extra_windows, c.win.is_locked = {"a": [2]}, False
+        assert c.b.flush()["sent"][0]["error"] == "room_not_allowed" and c.win.sent == []
+
+
+def test_a_queued_item_still_goes_out_when_its_alias_was_added_again_for_the_same_room():
+    with room({"a": ROOM}) as c:
+        c.win.is_locked = True
+        c.b.send("a", "보낼 글")
+        c.b.add_room("a", "방")
+        c.win.is_locked = False
+        assert c.b.flush()["sent"][0]["verified"] and c.win.sent == ["보낼 글"]
+
+
+def test_an_item_queued_by_v1_9_0_has_no_title_and_goes_out_as_before():
+    with room({"a": ROOM}) as c:
+        c.b._save_state({"sends": [], "rooms": {}, "queue": [
+            {"id": "s1", "room": "a", "text": "옛 항목", "at": None, "added": 0}]})
+        assert c.b.flush()["sent"][0]["verified"] and c.win.sent == ["옛 항목"]
+
+
 def test_run_once_flushes_and_returns():
     with room({"a": ROOM}) as c:
         c.win.is_locked = True
@@ -656,6 +787,23 @@ def test_autoreply_mention_uses_mention_names():
         autoreply_room(c, [["[상대] [09:01] @갑돌 확인 부탁"]])
         out = c.b.autoreply([{"room": "a", "mention": True}], lambda e: "네", interval=5, duration=6)
         assert out["replies"][0]["verified"]
+
+
+def autoreply_to_both(c, **rule):
+    rules = [{"room": a, "all": True, "approve": False, **rule} for a in TWO]
+    autoreply_room(c, [["[상대] [09:01] 회의?"]])
+    out = c.b.autoreply(rules, lambda e: f"답 {e['room']}", interval=5, duration=6)
+    return [r.get("skipped") for r in out["replies"]]
+
+
+def test_autoreply_answers_one_room_at_one_pace_under_two_aliases():
+    with room(TWO) as c:
+        assert autoreply_to_both(c) == [None, "too_soon"] and c.win.sent == ["답 x"]
+
+
+def test_autoreply_cap_counts_two_aliases_of_one_room_together():
+    with room(TWO, defaults={"autoreply_max_per_hour": 1}) as c:
+        assert autoreply_to_both(c, every_s=0) == [None, "autoreply_cap"] and c.win.sent == ["답 x"]
 
 
 def test_autoreply_needs_a_trigger_per_rule():
