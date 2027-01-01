@@ -843,7 +843,8 @@ def serve_mcp(bridge, profile="all"):
     than all lists only its tools; calling a known tool outside it returns error tool_not_in_profile."""
     every = {f"kakao_{n.replace('-', '_')}": (n, d, args) for n, (_, d, args, _) in COMMANDS.items() if d}
     tools = every if profile == "all" else {t: v for t, v in every.items() if v[0] in PROFILES[profile]}
-    sys.stdin.reconfigure(encoding="utf-8")
+    # bad bytes become lone surrogates, refused below instead of ending the server
+    sys.stdin.reconfigure(encoding="utf-8", errors="surrogateescape")
     # a lone surrogate from a chat message or file name goes out as its \udXXX escape, still valid JSON
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace", newline="\n")
     def reply(rid, **body):
