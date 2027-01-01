@@ -17,16 +17,26 @@ installs `releases/latest`, and the site deploys from the release tag.
    `tests/docs_check.py` fails until all of them equal `pyproject.toml`, so neither can be forgotten.
    Update the version labels in every README.
 3. Open a pull request to main and wait for every CI job to be green, then merge it.
-4. Optional, for a change that touches the macOS or Windows UI: mark the merge commit as a release candidate,
-   `git tag vX.Y.Z-rc1 && git push origin vX.Y.Z-rc1`, check it out on a real Mac with KakaoTalk signed in, and run
-   `AGENT_KAKAO_LIVE=1 python tests/live/live_check.py --cli <that checkout's installed agent-kakao>`
-   ([LIVE_TESTS.md](LIVE_TESTS.md)). `releases/latest`, Homebrew, Scoop and the site do not
-   move for an rc tag. The tag also starts `release.yml`, whose first step stops it because the version fields say
-   `X.Y.Z`, not `X.Y.Z-rc1`, so nothing is published from it (to publish an rc to PyPI and Releases instead, the
-   version fields and install URLs would have to say the rc version).
-5. Tag the same commit as the stable release: `git tag vX.Y.Z && git push origin vX.Y.Z`. `release.yml` checks the
-   tag against the version fields, publishes to PyPI, attaches the exe, bumps Homebrew and Scoop, and dispatches
-   `pages.yml` for the tag. From then on `releases/latest`, and so the installers and `self-update`, give this version.
+4. Every release: run the full live suite ([LIVE_TESTS.md](LIVE_TESTS.md)) on that merge commit, on a real Mac with
+   KakaoTalk signed in, and record the pass on the commit. It takes over the screen, so nobody can use the Mac meanwhile.
+
+   ```bash
+   git clone https://github.com/seunggabi/agent-kakao /tmp/agent-kakao-release && cd /tmp/agent-kakao-release  # a new clone: an old build/ folder would be installed too
+   python3 -m venv /tmp/agent-kakao-live && /tmp/agent-kakao-live/bin/pip install .
+   AGENT_KAKAO_LIVE=1 python3 tests/live/live_check.py --cli /tmp/agent-kakao-live/bin/agent-kakao --json live-report.json
+   python3 packaging/live_gate.py live-report.json
+   ```
+
+   `live_gate.py` refuses a report with a failed or unfinished step, and prints why. Fix it and run all
+   of it again: steps carried over with `--rerun` are refused, since they ran on other code. Name the skipped steps, and Windows when nobody
+   ran it there, in the release notes.
+5. Tag the same commit: `git tag vX.Y.Z && git push origin vX.Y.Z`. `release.yml` first checks that the tag matches the
+   version fields and that this commit has passed `tests.yml` and has the `live/macos` status; otherwise nothing is
+   published. After recording the missing one, re-run the workflow. It then publishes to PyPI, attaches the exe, bumps
+   Homebrew and Scoop, and dispatches `pages.yml` for the tag. From then on `releases/latest`, and so the installers and
+   `self-update`, give this version.
+6. Update an installed older version the ways users do (`agent-kakao self-update`, `pipx upgrade`, `brew upgrade`) and
+   check `agent-kakao --version`.
 
 Until the new tag exists, the README on main points at a tag that is not there yet; merge the release pull request
 just before tagging.
@@ -34,8 +44,10 @@ just before tagging.
 Branches: all work goes to main through pull requests. A `release/x.y` branch is made only to backport a hotfix to an
 older minor line (cut from its last `vX.Y.Z` tag, bump the patch version, tag `vX.Y.Z+1` from that branch); it is
 never merged back, and the fix lands on main by its own pull request. `release.yml` marks a backport release not latest and leaves the site, Homebrew
-and Scoop on the newest version (`packaging/newest_tag.py`); a `release/x.y` branch cut before 1.2.0 must first take
-`release.yml`, `pages.yml` and `packaging/newest_tag.py` from main, since a tag runs the workflows in its own commit.
+and Scoop on the newest version (`packaging/newest_tag.py`); a `release/x.y` branch cut from v1.10.0 or v1.11.0 must first take `tests.yml`,
+`tests/run_all.py`, `tests/release_check.py`, `tests/live/`, `packaging/live_gate.py`, and
+`release.yml`, `pages.yml` and `packaging/newest_tag.py` from main, since a tag runs the workflows in its own commit. Do not
+backport to a version older than v1.10.0: main's live suite needs options it does not have.
 
 ## GitHub Pages
 

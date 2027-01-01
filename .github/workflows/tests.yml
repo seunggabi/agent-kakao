@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]  # release.yml publishes only a commit this passed on
   pull_request:
 
 # A new commit of a pull request replaces its older run. Each commit of main keeps its own.
@@ -28,6 +28,33 @@ jobs:
           python tests/xsignals_check.py
           python tests/winsignals_check.py
           python tests/listen_check.py
+
+  # A bug fix has to come with a check that fails on the code before it.
+  fix-is-tested:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - name: changed checks fail without the fix
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          if [ -z "$(git log --format=%s "$BASE..HEAD" -- agent_kakao | grep '^fix' || true)" ]; then
+            echo "no fix commit touches agent_kakao"
+            exit 0
+          fi
+          # A check this runner cannot show failing (Linux or Windows only): the reason goes in a commit message.
+          if git log --format=%B "$BASE..HEAD" | grep '^Not-shown-failing: .'; then exit 0; fi
+          python tests/run_all.py --before "$BASE"
 
   # The standalone Windows agent-kakao.exe, built and smoke-tested exactly as release.yml builds it.
   windows-exe:
@@ -65,42 +92,8 @@ jobs:
         run: python -m pip install coverage==7.18.0
       - name: syntax warnings are errors
         run: python -W error::SyntaxWarning -m compileall -q agent_kakao tests
-      - run: python -m coverage run -p --source=agent_kakao tests/check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/cli_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/ui_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/logs_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/modules_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/docs_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/ax_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/macos_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/maclists_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/macinput_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/gates_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/bridge_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/cli_main_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/login_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/mcp_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/parse_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/safe_mode_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/stream_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/ocr_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/coverage_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/windows_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/winflash_check.py
-      - name: passive popup checks (listen is refused on macOS; linux-listen runs them with X11)
-        run: |
-          python -m coverage run -p --source=agent_kakao tests/winsignals_check.py
-          python -m coverage run -p --source=agent_kakao tests/listen_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/followups_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/watch_signal_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/untrusted_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/strict_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/reply_react_check.py
-      - run: python -m coverage run -p --source=agent_kakao tests/defaults_check.py
-      - name: install.sh and install.ps1 install the latest release (fake GitHub API; pwsh runs install.ps1)
-        run: python tests/install_check.py
-      - name: only the newest stable tag becomes latest, the site, Homebrew and Scoop
-        run: python tests/release_check.py
+      - name: every regression check
+        run: python tests/run_all.py --coverage
       - name: coverage report
         if: ${{ !cancelled() }}
         shell: bash

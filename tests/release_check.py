@@ -41,4 +41,21 @@ assert 'gh release upload "$TAG" agent-kakao.exe.sha256 --clobber' in release, "
 assert "grep -qx agent-kakao.exe.sha256" not in release, "the .sha256 is still uploaded only when missing"
 pages = (ROOT / ".github/workflows/pages.yml").read_text("utf-8")
 assert "packaging/newest_tag.py" in pages and "if: needs.build.outputs.newest == 'true'" in pages
+# Publishing needs tests.yml and a live run on the tagged commit, and a live report counts only when it is a full pass.
+from live_gate import problems  # noqa: E402
+good = {"version": "1.2.0", "digest": "d", "aborted": None, "no_send": False, "leftovers": [], "not_planned": [],
+        "steps": [{"step": "send", "status": "pass"}, {"step": "tester", "status": "skip", "reason": "no tester"}]}
+assert problems(good, ["send", "tester"], "1.2.0", "d") == []
+assert problems({**good, "leftovers": ["me: 3 file/photo messages stay (text only)"]}, ["send"], "1.2.0", "d") == []
+for change, steps in (({"version": "1.1.0"}, ["send"]), ({"digest": "other"}, ["send"]), ({"digest": None}, ["send"]),
+                      ({"leftovers": ["cleanup stopped: X"]}, ["send"]),
+                      ({"steps": [{"step": "send", "status": "pass", "carried": True}]}, ["send"]),
+                      ({"aborted": "interrupted"}, ["send"]), ({"no_send": True}, ["send"]),
+                      ({"leftovers": ["alias still there"]}, ["send"]), ({"not_planned": ["new"]}, ["send"]),
+                      ({}, ["send", "left_out_with_only"]), ({"steps": [{"step": "send", "status": "fail"}]}, ["send"]),
+                      ({"steps": [{"step": "send", "status": "skip", "reason": "run stopped"}]}, ["send"])):
+    assert problems({**good, **change}, steps, "1.2.0", "d"), (change, steps)
+build = (ROOT / ".github/workflows/release.yml").read_text("utf-8").split("\n  publish:")[0]
+assert "--workflow tests.yml --event push --commit" in build and "live/macos" in build, "the first job no longer waits for both"
+
 print("agent-kakao release check ok")
