@@ -90,7 +90,7 @@ python tests/live/live_check.py --self-check
 
 ### 실기기(macOS)
 
-42단계 중 통과 41, 실패 0, 미실행 1입니다. 전체 681초입니다. `self_update`는 Homebrew 설치 전용이라 실행하지 않았습니다. 첫 시험은 마지막 단계 `send_files`가 `focus_failed`로 실패했고 입력칸에 공백이 들어가 있어, 코드를 바꾸지 않고 처음부터 다시 돌려 통과했습니다.
+42단계 중 통과 40, 보류 1, 실패 0, 미실행 1입니다. 전체 681초입니다. `self_update`는 Homebrew 설치 전용이라 실행하지 않았습니다. 첫 시험은 마지막 단계 `send_files`가 `focus_failed`로 실패했고 입력칸에 공백이 들어가 있어, 코드를 바꾸지 않고 처음부터 다시 돌려 통과했습니다. 원인을 몰라 이 단계는 `보류`입니다(#195).
 
 | 단계 | 판정 | 초 |
 |---|---|---|
@@ -135,7 +135,7 @@ python tests/live/live_check.py --self-check
 | stand_in_ask | 통과 | 33.7 |
 | stand_in_watch | 통과 | 44.3 |
 | stand_in_autoreply | 통과 | 57.5 |
-| send_files | 통과 | 36.6 |
+| send_files | 보류 | 36.6 |
 
 반응 달기(`react`)는 나와의 채팅에 없는 기능이라 전체 시험에 없습니다. #179의 수정은 1.11.2 때 실패하던 방에서 달기·떼기 4번으로 따로 확인했습니다.
 
