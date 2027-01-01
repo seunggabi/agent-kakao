@@ -53,7 +53,7 @@ def unpack(into, *what):
 
 
 def before(ref):
-    """The changed checks of HEAD on the package as it was where this branch left ref. At least one has to fail."""
+    """The changed checks of HEAD on the package and the installers as they were where this branch left ref. At least one has to fail."""
     base = git("merge-base", ref, "HEAD").decode().strip()
     changed = git("diff", "--name-only", base, "HEAD", "--", "tests").decode().split()
     names = [n for n in checks() if f"tests/{n}" in changed]
@@ -64,7 +64,7 @@ def before(ref):
         old = pathlib.Path(tmp)
         unpack(old, "HEAD")
         shutil.rmtree(old / "agent_kakao")
-        unpack(old, base, "agent_kakao")
+        unpack(old, base, "agent_kakao", "install.sh", "install.ps1")
         results = [run(n, old) for n in names]
     caught = [name for name, status, *_ in results if status]
     for name, status, _, output in results:  # the last line tells a caught bug from a check that only cannot start

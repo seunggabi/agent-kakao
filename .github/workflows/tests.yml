@@ -48,8 +48,8 @@ jobs:
         env:
           BASE: origin/${{ github.base_ref }}
         run: |
-          if [ -z "$(git log --format=%s "$BASE..HEAD" -- agent_kakao | grep '^fix' || true)" ]; then
-            echo "no fix commit touches agent_kakao"
+          if [ -z "$(git log --format=%s "$BASE..HEAD" -- agent_kakao install.sh install.ps1 | grep '^fix' || true)" ]; then
+            echo "no fix commit touches agent_kakao or the installers"
             exit 0
           fi
           # A check this runner cannot show failing (Linux or Windows only): the reason goes in a commit message.
