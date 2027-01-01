@@ -56,3 +56,155 @@ python tests/live/live_check.py --self-check
 | 제외 | 플랫폼 제약이나 되돌릴 수 없는 작업 등 사유를 기록했습니다. |
 
 정적 검사 성공은 실행 계획이 완전하다는 뜻입니다. 실제 앱 동작은 각 실기기 단계에서 따로 판정합니다. 라인 커버리지는 같은 실행 환경과 측정 대상에서 비교합니다.
+
+## 1.11.2 기준 기록
+
+다음 릴리스에서는 배포할 커밋의 `tests.yml` push 실행, 실기기 보고서(`report.json`), `SKIPS`·`MCP_SKIPPED`로 이 절을 새 버전 값으로 바꿉니다.
+
+| 항목 | 값 |
+|---|---|
+| 버전 | 1.11.2 |
+| 커밋 | `142cf68ceea4c02267d30a3de5dcb81009b74176` |
+| 날짜 | 2027-01-01 |
+| 실기기 환경 | macOS 27.2.1, 카카오톡 26.10.0, Python 3.15.3 |
+
+### 자동 검사
+
+[CI 실행](https://github.com/seunggabi/agent-kakao/actions/runs/53104695114)(`tests.yml`, push) 결과입니다.
+
+| 작업 | Python | 결과 | 검사 단계 시간 | 라인 커버리지 |
+|---|---|---|---|---|
+| test (macos-latest) | 3.11.9 | 32 통과, 0 실패 | 66초 | 87% |
+| test (windows-latest) | 3.11.9 | 32 통과, 0 실패 | 48초 | 82% |
+| test (windows-latest) | 3.14.11 | 32 통과, 0 실패 | 41초 | 82% |
+| linux-listen | 3.11.18 | 통과 | - | 측정 안 함 |
+| docker, windows-exe | - | 통과 | - | - |
+| fix-is-tested | - | 미실행(PR 전용) | - | - |
+
+`tests/run_all.py`에서 제외한 검사는 2개입니다.
+
+| 검사 | 이유 | 이번 기록 |
+|---|---|---|
+| xsignals_check.py | Xvfb가 있는 Linux가 필요합니다. | `linux-listen`에서 통과 |
+| wine_listen_check.py | Wine이 필요합니다([Wine](WINE.md)). | 미실행 |
+
+### 실기기(macOS)
+
+42단계 중 통과 41, 실패 0, 미실행 1입니다. 전체 680초입니다. `self_update`는 Homebrew 설치 전용이라 실행하지 않았습니다.
+
+| 단계 | 판정 | 초 |
+|---|---|---|
+| status | 통과 | 0.3 |
+| doctor | 통과 | 0.8 |
+| skills | 통과 | 0.3 |
+| config_commands | 통과 | 1.9 |
+| init | 통과 | 0.2 |
+| folders | 통과 | 11.2 |
+| unread | 통과 | 2.6 |
+| read | 통과 | 13.3 |
+| paging | 통과 | 7.3 |
+| with_quotes | 통과 | 2.5 |
+| history | 통과 | 8.6 |
+| full_last | 통과 | 1.6 |
+| recent | 통과 | 3.7 |
+| missed | 통과 | 5.2 |
+| search_none | 통과 | 0.2 |
+| stats | 통과 | 0.2 |
+| export | 통과 | 0.3 |
+| digest | 통과 | 3.9 |
+| todos | 통과 | 0.2 |
+| style | 통과 | 0.1 |
+| screenshot | 통과 | 1.7 |
+| ocr | 통과 | 2.7 |
+| files | 통과 | 0.3 |
+| members_self | 통과 | 0.3 |
+| self_update | 미실행 | 0.0 |
+| mcp | 통과 | 50.3 |
+| send_dry_run | 통과 | 1.8 |
+| send_op | 통과 | 19.9 |
+| edit_unsend | 통과 | 24.3 |
+| reply | 통과 | 19.1 |
+| full_long | 통과 | 23.1 |
+| todos_dated | 통과 | 17.5 |
+| selftest | 통과 | 23.1 |
+| safe_mode | 통과 | 3.7 |
+| room_actions | 통과 | 55.4 |
+| schedule | 통과 | 34.7 |
+| watch_self | 통과 | 28.4 |
+| webhook_self | 통과 | 27.3 |
+| stand_in_ask | 통과 | 34.4 |
+| stand_in_watch | 통과 | 53.1 |
+| stand_in_autoreply | 통과 | 63.8 |
+| send_files | 통과 | 46.4 |
+
+반응 달기(`react`)는 나와의 채팅에 없는 기능이라 전체 시험에 없습니다. #179의 수정은 실패하던 방에서 달기·떼기 4번으로 따로 확인했습니다.
+
+### 실행하지 않는 명령·옵션
+
+CLI 항목은 단계가 맡은 것 119개, 제외 37개(`SKIPS`)입니다. 단계가 맡은 항목 중 `self-update`는 이번에 실행되지 않았습니다.
+
+| 사유 | 수 | 항목 |
+|---|---|---|
+| 방을 나가는 비가역 작업(`--preview`도 채널 필터를 누름) | 12 | `leave`, `leave-channels`와 각 옵션 |
+| 나와의 채팅에 반응 기능이 없음 | 7 | `react`와 옵션(`--background-only` 제외) |
+| 격리한 Wine 데스크톱에서 하는 별도 팝업 시험 | 4 | `listen`, `--source`, `--duration`, `--webhook` |
+| 두 번째 Space(Windows는 다른 앱이 앞)와 포커스 관찰자가 필요 | 3 | `send`·`reply`·`react --background-only` |
+| 개인 터미널·OS 자격 증명 저장소가 필요하거나, 저장 계정 교체·다른 기기 로그아웃 위험 | 3 | `login`, `--submit`, `--stdin` |
+| 채널 방을 열어 읽음 처리하고 실험적 필터 클릭이 필요 | 2 | `channels`, `channels -n` |
+| 키워드 규칙 하나로 충분하고, `--all`은 모든 메시지에 답함 | 2 | `autoreply --mention`, `--all` |
+| GUI 승인 창 뒤에 숨기며 CLI로 되돌릴 수 없음 | 1 | `room hide` |
+| macOS에서 고정 해제 불가 | 1 | `room pin` |
+| 나와의 채팅에 모두에게서 삭제가 없음 | 1 | `unsend --everyone` |
+| Windows에서 다른 사람의 메시지와 가려진 채팅 창이 필요 | 1 | `watch --on-signal` |
+
+나와의 채팅으로는 볼 수 없어 실행하지 않는 동작은 3개(`NOT_RUN`)입니다. 새 메시지의 안 읽음 배지, 다른 사람이 보낸 사진·파일, 여러 방의 `recent`·`digest`입니다.
+
+MCP는 `mcp` 단계에서 도구 28개를 호출했고, 9개(`MCP_SKIPPED`)는 MCP로 호출하지 않습니다.
+
+| 사유 | 수 | 도구 |
+|---|---|---|
+| 같은 기능의 다른 단계에서 확인 | 7 | `kakao_send_file`, `kakao_schedule`, `kakao_edit`, `kakao_unsend`, `kakao_ask`, `kakao_wait`, `kakao_reply` |
+| 방 설정을 바꿈 | 1 | `kakao_room` |
+| 나와의 채팅에 반응 기능이 없음 | 1 | `kakao_react` |
+
+### 모듈별 커버리지
+
+위 CI 실행의 자동 검사 라인 커버리지(Python 3.11)입니다. 경로는 `agent_kakao/` 기준입니다. Windows 3.14는 `backends/winsignals.py`(88%)만 다릅니다. `backends/xsignals.py`의 0%는 그 검사를 커버리지를 재지 않는 `linux-listen`에서 돌리기 때문입니다.
+
+| 모듈 | macOS | Windows |
+|---|---|---|
+| __init__.py | 100% | 100% |
+| backends/__init__.py | 33% | 31% |
+| backends/ax.py | 82% | 25% |
+| backends/macboard.py | 97% | 97% |
+| backends/macinput.py | 96% | 85% |
+| backends/maclists.py | 94% | 94% |
+| backends/maclogin.py | 92% | 66% |
+| backends/macos.py | 91% | 91% |
+| backends/macos_probe.py | 90% | 0% |
+| backends/ocr.py | 91% | 90% |
+| backends/vision.py | 90% | 24% |
+| backends/windows.py | 89% | 89% |
+| backends/winflash.py | 94% | 94% |
+| backends/winlogin.py | 84% | 90% |
+| backends/winocr.py | 27% | 95% |
+| backends/winsignals.py | 89% | 89% |
+| backends/xsignals.py | 0% | 0% |
+| bridge.py | 97% | 97% |
+| cli.py | 92% | 97% |
+| core.py | 100% | 100% |
+| errors.py | 100% | 100% |
+| listen.py | 91% | 91% |
+| login.py | 90% | 90% |
+| logs.py | 100% | 100% |
+| messages.py | 99% | 99% |
+| reference.py | 89% | 89% |
+| skills/__init__.py | 100% | 100% |
+| stream.py | 93% | 93% |
+| ui.py | 90% | 90% |
+| win32.py | 100% | 100% |
+| 전체 | 87% | 82% |
+
+### 확인하지 않은 환경
+
+Windows, PowerShell, Wine, 실제 X11의 실제 앱 확인은 하지 않았습니다. #186에서 합니다.
