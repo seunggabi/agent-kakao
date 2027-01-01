@@ -2759,7 +2759,7 @@ def cleanup(s):
         attempt("files off", lambda: s.files_switch(False))
     for alias in (SELF, TESTER):
         attempt(f"unsend {alias}", lambda a=alias: s.tidy(a))
-        if s.pending.get(alias):
+        if alias == SELF and s.pending.get(alias):  # once the tester has answered, ours is not the last one there: see below
             s.leftovers.append(f"{alias}: the suite's last message is still in the chat")
     if s.tester_sends:  # only the last message can be unsent, so earlier instructions and copy bubbles stay
         s.leftovers.append(f"{TESTER}: up to {s.tester_sends} test messages (instructions, copy bubbles) stay in the "

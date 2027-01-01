@@ -21,7 +21,7 @@ installs `releases/latest`, and the site deploys from the release tag.
    KakaoTalk signed in, and record the pass on the commit. It takes over the screen, so nobody can use the Mac meanwhile.
 
    ```bash
-   git fetch origin && git checkout --detach origin/main
+   git clone https://github.com/seunggabi/agent-kakao /tmp/agent-kakao-release && cd /tmp/agent-kakao-release  # a new clone: an old build/ folder would be installed too
    python3 -m venv /tmp/agent-kakao-live && /tmp/agent-kakao-live/bin/pip install .
    AGENT_KAKAO_LIVE=1 python3 tests/live/live_check.py --cli /tmp/agent-kakao-live/bin/agent-kakao --json live-report.json
    python3 packaging/live_gate.py live-report.json
@@ -44,9 +44,10 @@ just before tagging.
 Branches: all work goes to main through pull requests. A `release/x.y` branch is made only to backport a hotfix to an
 older minor line (cut from its last `vX.Y.Z` tag, bump the patch version, tag `vX.Y.Z+1` from that branch); it is
 never merged back, and the fix lands on main by its own pull request. `release.yml` marks a backport release not latest and leaves the site, Homebrew
-and Scoop on the newest version (`packaging/newest_tag.py`); a `release/x.y` branch cut from v1.11.0 or older must first take `tests.yml`,
+and Scoop on the newest version (`packaging/newest_tag.py`); a `release/x.y` branch cut from v1.10.0 or v1.11.0 must first take `tests.yml`,
 `tests/run_all.py`, `tests/release_check.py`, `tests/live/`, `packaging/live_gate.py`, and
-`release.yml`, `pages.yml` and `packaging/newest_tag.py` from main, since a tag runs the workflows in its own commit.
+`release.yml`, `pages.yml` and `packaging/newest_tag.py` from main, since a tag runs the workflows in its own commit. Do not
+backport to a version older than v1.10.0: main's live suite needs options it does not have.
 
 ## GitHub Pages
 
