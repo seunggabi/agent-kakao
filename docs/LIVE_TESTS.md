@@ -7,8 +7,8 @@ their own Mac or PC after a KakaoTalk or OS update, or before a release. What di
 
 ## What it does
 
-- It sends only to **your own chat** (나와의 채팅). It can also use the 1:1 room of one **tester**: a real person who has
-  agreed to help with the steps that need someone else (see [With a tester](#with-a-tester)).
+- It sends only to **your own chat** (나와의 채팅). No other person, account or room is needed: see
+  [Messages from someone else](#messages-from-someone-else).
 - It uses a scratch `AGENT_KAKAO_HOME`: a new temp folder, or `--home` (an empty folder, or one this suite made before).
   Your real `~/.agent-kakao` is never read or written. The scratch home ends up holding chat logs and screenshots of
   the rooms it touched, so a new one is made with `tempfile.mkdtemp()`. That makes it owner-only (0700) and puts it in
@@ -25,9 +25,8 @@ their own Mac or PC after a KakaoTalk or OS update, or before a release. What di
   - stops the watch and autoreply processes;
   - cancels queued items;
   - turns safe mode off;
-  - unsends the suite's last own message in each room;
+  - unsends the suite's own texts that are still last in the chat, newest first;
   - restores mute;
-  - removes the tester from the scratch allowlist;
   - checks that the composer is empty.
 
   Whatever it could not undo is printed as `LEFT:`.
@@ -38,9 +37,6 @@ Things it leaves behind on purpose:
   agent-kakao only unsends text. The step runs last among the self-chat steps.
 - **A reply in your own chat.** The reply step sends one message as a reply (인용 답장), and agent-kakao never unsends
   a reply, so it stays.
-- **The tester's room keeps the instruction messages.** That means an intro, up to six numbered instructions (one
-  of them is deleted again for everyone), three bare copy bubbles and one automatic reply. All but the copy bubbles
-  start with `[agent-kakao 테스트`.
 
 ## Run it
 
@@ -73,7 +69,7 @@ Close it and run again.
 
 | Option | Meaning |
 |---|---|
-| `--quick` | About 1–2 minutes. Skips the whole-history scroll and the wait for a scheduled message to go out (schedule, queue and cancel are still checked). Runs the tester steps only when `--tester` (or `AGENT_KAKAO_TESTER`) names the room. |
+| `--quick` | A shorter run. Skips the whole-history scroll and the wait for a scheduled message to go out (schedule, queue and cancel are still checked). |
 | `--no-send` | Read-side steps only. The runner itself refuses every command that sends or changes a chat. |
 | `--only a,b` / `--skip a,b` | Pick steps by name (`--list` prints them). |
 | `--rerun REPORT` | Run again the failed and skipped steps (including `run stopped`) of an earlier `--json` report, plus the steps they need in a fresh home. Each result shows `(was …)` and keeps a `history`. Steps not run again are carried over (`carried: true`), so the new report stays complete. |
@@ -81,9 +77,6 @@ Close it and run again.
 | `--keep-home` | Keep the temp scratch home after the run instead of deleting it. |
 | `--download-dir DIR` | KakaoTalk's download folder, for the `files` steps; the suite sets it as `download_dir` in the scratch config. Default: none is set, so `files` lists the product's own default folder, exactly as for a user (`~/Downloads`, top level only, on macOS; `Documents\카카오톡 받은 파일` on Windows), and the `files` step checks that this is the folder it listed (only when the CLI under test is this checkout's version, since another version may pick another default; otherwise a `NOTE:` says it was not checked). When that folder does not exist, those steps skip. |
 | `--json FILE` | Machine-readable report: steps, timings, reasons, leftovers and coverage. It holds no room titles and no message text except the suite's own test strings. |
-| `--tester TITLE` | Exact title of the tester's 1:1 room (or env `AGENT_KAKAO_TESTER`). Default: the one 1:1 room titled `tester` or `테스터`. |
-| `--no-tester` | Run no tester steps. |
-| `--tester-timeout S` | How long each tester step waits for the tester (default 45). A timeout is a skip, never a failure. |
 | `--self-check` | Static checks only: the step list, the argument parsing, the coverage plan, the runner's refusals and the generated test files, plus the Windows and macOS branches (preflight, lock check, stopping a watch, mute restore, the files folder, the MCP reader) with fakes. Starts no agent-kakao and touches no KakaoTalk. It passes on macOS and Windows; `tests/followups_check.py` runs it in CI, while the suite itself never runs there. |
 
 Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message left in a chat, 2 without
@@ -92,9 +85,8 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
 ## Expected results worth knowing
 
 - **How long it takes.**
-  - Speed comes from the scratch config: your own chat gets `min_interval_s: 1` and `max_per_minute: 20`. The tester
-    room keeps the product's 3 s and 10 a minute.
-  - The runner waits only as long as the target room's limit needs, and never before a call it expects to be refused,
+  - Speed comes from the scratch config: your own chat gets `min_interval_s: 1` and `max_per_minute: 20`.
+  - The runner waits only as long as that limit needs, and never before a call it expects to be refused,
     because nothing is typed then.
   - Every step prints its time, and the summary prints the total.
 
@@ -106,7 +98,7 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
   itself now answers `screen_locked` (retry `wait`) on the chat-list paths, instead of `chat_tab_unavailable`.
 
 - **Your own chat has no "delete for everyone".** `unsend --everyone` there fails with `unsend_unavailable`, so the
-  self-chat steps unsend with 나에게서만 삭제 (delete for me only) and `--everyone` is tested in the tester room.
+  steps unsend with 나에게서만 삭제 (delete for me only) and `--everyone` is not run.
 - **Every step that changes a state puts it back in its own `finally`:** safe mode, the files switch, mute, queued
   items and its own last message. Cleanup runs once more at the end, and the report and coverage code can no longer
   skip it.
@@ -124,7 +116,7 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
   - a clean SIGINT stop, and no replay when the watch is rerun.
 
   The "one message gives exactly one event" check, and the live HMAC check of a webhook delivery (`sha256=` over
-  `"<timestamp>.<body>"`), run in the tester room.
+  `"<timestamp>.<body>"`), are in `stand_in_watch`.
 - **Pin cannot be undone on macOS.** The suite presses pin only when your own chat is already pinned, and expects
   `not_supported`. Mute is toggled twice and must come back to where it was. The row can lag a toggle by a moment,
   so the restore reads it again after a short pause before it toggles, and after a toggle it waits up to 5 s for the
@@ -143,9 +135,9 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
 
 ## Background actions on macOS
 
-Test these separately from the live suite. Use an allowlisted one-to-one chat with a consenting tester,
+Test these separately from the live suite. Use an allowlisted one-to-one chat with a friend who agreed to help,
 sending enabled and no approval dialog. The CLI host needs Accessibility and Screen Recording permission.
-Ask the tester to send a unique line, for example `Meet at three?`. Leave it visible in the chat, put another
+Ask them to send a unique line, for example `Meet at three?`. Leave it visible in the chat, put another
 chat in front of it, then switch to a Space with no KakaoTalk windows. In Terminal, substitute the test alias
 for `club` and check the target without sending:
 
@@ -161,7 +153,7 @@ stop without opening a chat. A locked session must not enqueue a send.
 Only for a planned live test, restore the initial arrangement and run the two commands once without
 `--dry-run`, observing the room's rate limits. Then run
 `agent-kakao react club --to-text "Meet at three?" --type check --background-only` once. All three actions
-change the chat. Confirm one message, one reply quoting the tester's line and one check on that same line.
+change the chat. Confirm one message, one reply quoting that line and one check on that same line.
 If any result is uncertain, stop and check the chat manually. Do not repeat the action.
 
 On Windows, open the chat in its own window (not minimized), then bring another app to the front. Run the same
@@ -203,8 +195,8 @@ What differs, and why:
   title into KakaoTalk's chat-list search and check that exactly one room, your own chat, comes up; rename a friend
   saved under your own name first. The preflight prints this warning and waits 10 s, before anything is sent, so
   you can still press Ctrl+C.
-- **No tester steps.** The tester room cannot be checked to be a plain 1:1 room without the rows, and nothing is sent
-  to a room that was not checked, so every tester step is skipped with that reason, even with `--tester`.
+- **No `stand_in_*` steps.** The stand-in messages are marked in the macOS reader only, so these steps are skipped
+  with that reason.
 - **Skipped or narrowed, with the reason in the report:**
   - `folders`, `rooms --folder` and `unread --folder`: no folders on Windows; the suite checks that they answer
     `folder_unsupported`.
@@ -228,7 +220,7 @@ What differs, and why:
 
 ## watch --on-signal on Windows
 
-Test this by hand: the live suite skips it. Use an allowlisted room with a consenting tester. Open that room in its own
+Test this by hand: the live suite skips it. Use an allowlisted room with a friend who agreed to help. Open that room in its own
 window (not minimized), bring another app to the front and copy a line of text of your own, so that the clipboard
 holds something to compare. In PowerShell, substitute the room's alias for `club`:
 
@@ -236,7 +228,7 @@ holds something to compare. In PowerShell, substitute the room's alias for `club
 agent-kakao watch --rooms club --on-signal --ndjson
 ```
 
-Ask the tester to send one line to that room, then check five things:
+Ask them to send one line to that room, then check five things:
 
 1. The event comes out within 2 to 3 seconds of the message.
 2. The app that was in front stays in front, and the clipboard still holds the line you copied.
@@ -247,46 +239,29 @@ Ask the tester to send one line to that room, then check five things:
 
 Note the KakaoTalk and Windows versions with the result. Never put a real room title or message in a report.
 
-## With a tester
+## Messages from someone else
 
-Some features need a second person: `ask`, `wait`, a watch event from someone else, `autoreply`, `missed` and `unread`
-for a real incoming message, a photo and a file received from them.
+`ask`, `wait`, `watch` events, `missed` and `autoreply` react only to messages from others. The suite sends such a
+message itself, in your own chat: a text that starts with `[agent-kakao test] stand-in`. The steps `stand_in_ask`,
+`stand_in_watch` and `stand_in_autoreply` then run the CLI under test through `tests/live/stand_in.py`, which gives
+only those messages a made-up sender.
 
-The tester is a real person who **has agreed** to take part. Save them in KakaoTalk under the name `tester` (or
-`테스터`) and the suite finds their 1:1 room by itself, with no flag and no question. The match is the exact title, in any
-case. To pick the room:
+- **Real:** sending, the chat window, reading it, waiting, the hook, the webhook with its signature, the automatic reply.
+- **Made up:** the sender of the marked messages. So these steps do not show that the sender of a real incoming
+  message is read correctly.
+- Each step also sends an own message without the mark, and checks that it still reads as your own: it ends no wait,
+  raises no event and gets no automatic reply.
+- `stand_in.py` lives in the tests only. The installed product has no option for it.
+- It runs with the Python named on the first line of the CLI's script. A single-file build names none, so the steps
+  are skipped with that reason.
+- agent-kakao unsends only the message it sent last. A step that sent several puts the record of the one before back
+  into the scratch `state.json` after each delete. The product still checks that the last message in the room is that
+  one, and the suite reports whatever was refused as `LEFT:`.
 
-- `--tester "<title>"` (or env `AGENT_KAKAO_TESTER`) uses another room instead.
-- `--no-tester` runs no tester steps, even when such a room exists.
-- With no such room, or with more than one, every tester step is skipped (`no tester`, never a failure).
+Not run, because your own chat cannot show it (the coverage matrix lists each with its reason):
 
-The room must be a plain 1:1 room: not a group, not your own chat, not an open chat. Before any message goes out, the
-suite checks that it is exactly one such row in 전체.
-
-1. Ask the tester to send you one message before the run while the room is closed, so `unread` has something to find.
-2. Run the suite. The tester room being there (or named with `--tester`) is the permission: nothing else is asked. The
-   suite prints one line listing every message it will send, then goes on.
-3. An intro message goes first and says a test is starting. Every instruction after it is in Korean and can be
-   followed without any other context: its step number, the time limit, and what to do. A step that needs a text back
-   sends it as a **second bubble with nothing else in it**, so the tester can copy it as is:
-
-   ```
-   [agent-kakao 테스트 2/6] 아래 말풍선을 그대로 복사해서 이 방에 보내 주세요 (45초 안에)
-   ping 123456
-   ```
-
-   A message that needs no answer says `답장 필요 없음` (no reply needed). Every text is printed on the console as it
-   goes out.
-4. Every message carries the `[agent-kakao 테스트` prefix, except a copy bubble. The runner allows one bare copy bubble,
-   and only its exact text, right after its own instruction.
-5. At most eleven messages go out per run: the intro, six instructions (the photo and the file are asked for separately), three copy bubbles and one automatic reply. The
-   tester room is capped in the scratch config too (`max_sends`, `autoreply_max_per_hour: 1`).
-6. The tester's replies are told apart from the suite's own copy bubbles by **sender**, never by their text:
-   - `ask`, `wait`, `watch`, `missed` and `autoreply` skip your own messages;
-   - the suite also checks that the reply's sender is not `(나)`.
-7. agent-kakao can unsend only the last message it sent in a room. So the suite unsends its last tester message in
-   cleanup when nothing came after it. Earlier instructions and copy bubbles stay in the room, which the report lists.
-8. If the tester does not answer within `--tester-timeout`, the step is skipped with `tester did not reply`.
-9. If the tester room cannot be opened again mid-run (`room_not_found`), the remaining tester steps are skipped and the
-   rest of the run goes on.
-10. The tester room gets one reaction on the suite's own message: `react` puts it and `react --remove` takes it off again.
+- reactions: `react`, except that it is refused;
+- `unsend --everyone`;
+- the unread badge of a new message;
+- a photo or a file sent by someone else;
+- `recent` and `digest` over several rooms.
