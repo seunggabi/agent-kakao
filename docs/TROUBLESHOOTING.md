@@ -23,7 +23,7 @@
 
 | 코드 | 뜻 | 할 일 |
 |---|---|---|
-| `room_not_allowed` | 허용 목록에 없는 방 | 별칭 확인. 새 방은 `agent-kakao add <별칭> "<정확한 제목>" --read-only` |
+| `room_not_allowed` | 허용 목록에 없는 방. `flush`·`run`에서는 넣은 뒤 별칭이 다른 방으로 바뀐 것도 포함 | 별칭 확인. 새 방은 `agent-kakao add <별칭> "<정확한 제목>" --read-only` |
 | `send_disabled` | 전송 스위치가 꺼짐(`"send_enabled": false` 또는 방의 `"send": false`). 수정·삭제·방 정리·나가기도 같은 스위치 필요 | 사람이 설정을 바꿈 |
 | `room_not_found` | 그 제목의 방을 못 찾음 | 제목과 로그인 확인. 다른 PC에서 로그인했다 돌아오면 대화 목록이 비어 있으니 폰에서 그 방에 메시지를 하나 보냄 |
 | `room_ambiguous` | 같은 제목의 창이 여러 개 | 카톡에서 방 이름을 서로 다르게 바꿈 |
