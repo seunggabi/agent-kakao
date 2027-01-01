@@ -43,17 +43,20 @@ pages = (ROOT / ".github/workflows/pages.yml").read_text("utf-8")
 assert "packaging/newest_tag.py" in pages and "if: needs.build.outputs.newest == 'true'" in pages
 # Publishing needs tests.yml and a live run on the tagged commit, and a live report counts only when it is a full pass.
 from live_gate import problems  # noqa: E402
-good = {"version": "1.2.0", "digest": "d", "aborted": None, "no_send": False, "leftovers": [], "not_planned": [],
+good = {"version": "1.2.0", "digest": "d", "platform": "darwin", "aborted": None, "no_send": False, "leftovers": [], "not_planned": [],
         "steps": [{"step": "send", "status": "pass"}, {"step": "folders", "status": "skip", "reason": "no folders on Windows"}]}
 assert problems(good, ["send", "folders"], "1.2.0", "d") == []
 assert problems({**good, "leftovers": ["me: 3 file/photo messages stay (text only)"]}, ["send"], "1.2.0", "d") == []
+stand_in = {"step": "stand_in_ask", "status": "skip", "reason": "the CLI under test does not name its Python"}
+assert problems({**good, "platform": "win32", "steps": [stand_in]}, ["stand_in_ask"], "1.2.0", "d") == []
 for change, steps in (({"version": "1.1.0"}, ["send"]), ({"digest": "other"}, ["send"]), ({"digest": None}, ["send"]),
                       ({"leftovers": ["cleanup stopped: X"]}, ["send"]),
                       ({"steps": [{"step": "send", "status": "pass", "carried": True}]}, ["send"]),
                       ({"aborted": "interrupted"}, ["send"]), ({"no_send": True}, ["send"]),
                       ({"leftovers": ["alias still there"]}, ["send"]), ({"not_planned": ["new"]}, ["send"]),
                       ({}, ["send", "left_out_with_only"]), ({"steps": [{"step": "send", "status": "fail"}]}, ["send"]),
-                      ({"steps": [{"step": "send", "status": "skip", "reason": "run stopped"}]}, ["send"])):
+                      ({"steps": [{"step": "send", "status": "skip", "reason": "run stopped"}]}, ["send"]),
+                      ({"steps": [stand_in]}, ["stand_in_ask"])):
     assert problems({**good, **change}, steps, "1.2.0", "d"), (change, steps)
 build = (ROOT / ".github/workflows/release.yml").read_text("utf-8").split("\n  publish:")[0]
 assert "--workflow tests.yml --event push --commit" in build and "live/macos" in build, "the first job no longer waits for both"

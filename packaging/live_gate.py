@@ -36,6 +36,8 @@ def problems(data, steps, version, digest):
             out.append(f"{name} failed")
         elif s["status"] == "skip" and str(s.get("reason", "")).startswith(NOT_RUN):
             out.append(f"{name} was not run: {s['reason']}")
+        elif s["status"] == "skip" and data["platform"] == "darwin" and name.startswith("stand_in_"):
+            out.append(f"{name} was skipped, and on macOS it always applies: {s.get('reason')}")
     return out
 
 

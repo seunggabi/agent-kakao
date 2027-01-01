@@ -86,8 +86,8 @@ Exit status: 0 when nothing failed, 1 on a failure, a stopped run or a message l
 
 - **How long it takes.**
   - Speed comes from the scratch config: your own chat gets `min_interval_s: 1` and `max_per_minute: 20`.
-  - The runner waits only as long as that limit needs, and never before a call it expects to be refused,
-    because nothing is typed then.
+  - The runner waits only as long as that limit needs, counted from when the last message really went out,
+    and never before a call it expects to be refused, because nothing is typed then.
   - Every step prints its time, and the summary prints the total.
 
 - **Keep the screen unlocked for the whole run.** A locked screen hides KakaoTalk's windows and menus. The suite
@@ -247,16 +247,19 @@ message itself, in your own chat: a text that starts with `[agent-kakao test] st
 only those messages a made-up sender.
 
 - **Real:** sending, the chat window, reading it, waiting, the hook, the webhook with its signature, the automatic reply.
-- **Made up:** the sender of the marked messages. So these steps do not show that the sender of a real incoming
-  message is read correctly.
-- Each step also sends an own message without the mark, and checks that it still reads as your own: it ends no wait,
-  raises no event and gets no automatic reply.
+- **Made up:** the sender of the marked messages, and a time where KakaoTalk shows none. It shows one time for your
+  messages of the same minute, on the last one; between two people each message has its own, so the earlier one gets
+  the time of the one below it. So these steps do not show that the sender of a real incoming
+  message, or its time, is read correctly.
+- Your own messages without the mark must still read as your own. `stand_in_watch` and `stand_in_autoreply` each send
+  one that holds the keyword: it must raise no event and get no automatic reply. `stand_in_ask` sends none besides the
+  question, which must not count as its own answer.
 - `stand_in.py` lives in the tests only. The installed product has no option for it.
 - It runs with the Python named on the first line of the CLI's script. A single-file build names none, so the steps
-  are skipped with that reason.
+  are skipped with that reason. `packaging/live_gate.py` refuses a macOS report in which one of them was skipped.
 - agent-kakao unsends only the message it sent last. A step that sent several puts the record of the one before back
   into the scratch `state.json` after each delete. The product still checks that the last message in the room is that
-  one, and the suite reports whatever was refused as `LEFT:`.
+  one. After a refusal the suite reads the chat and reports its texts that are still there as `LEFT:`.
 
 Not run, because your own chat cannot show it (the coverage matrix lists each with its reason):
 
