@@ -161,7 +161,7 @@ def to_ics(items, now=None):
         if not due:
             continue
         key = f"{item.get('room')}|{m.get('date')}|{m.get('time')}|{m['text']}|{n}"
-        uid = hashlib.sha1(key.encode("utf-8")).hexdigest()
+        uid = hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()
         if "T" in due:
             start = datetime.datetime.fromisoformat(due)
             span = [f"DTSTART:{start:%Y%m%dT%H%M%S}", f"DTEND:{start + datetime.timedelta(hours=1):%Y%m%dT%H%M%S}"]
@@ -181,7 +181,7 @@ def _fold(line, limit=75):
     """RFC 5545 folding: at most 75 octets per line, split on UTF-8 character boundaries, continued with a space."""
     out, current = [], b""
     for ch in line:
-        piece = ch.encode("utf-8")
+        piece = ch.encode("utf-8", "replace")  # a lone surrogate has no UTF-8 form
         if len(current) + len(piece) > (limit if not out else limit - 1):
             out.append(current.decode("utf-8"))
             current = b""

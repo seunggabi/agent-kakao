@@ -60,7 +60,7 @@ def save_cursor(path, messages, owner=None):
     if owner is not None:
         data["owner"] = owner
     try:
-        tmp.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), "utf-8", "backslashreplace")
         for attempt in range(5):
             try:
                 os.replace(tmp, path)
@@ -138,7 +138,7 @@ class Webhook:
 
     def send(self, line, room=None):
         try:
-            self.queue.put_nowait(("event", room, line.encode("utf-8")))
+            self.queue.put_nowait(("event", room, line.encode("utf-8", "backslashreplace")))
         except queue.Full:
             self.dropped += 1
             self.stuck.add(room)

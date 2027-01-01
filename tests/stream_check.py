@@ -171,6 +171,11 @@ assert [json.loads(body)["text"] for _, body in Receiver.got] == ["a1", "a2", "b
 ids = [headers["X-Agent-Kakao-Delivery"] for headers, _ in Receiver.got]
 assert ids[3] == ids[0] and len(set(ids)) == 3, "the retry of a1 keeps a1's delivery id"
 assert saved == ["b", "a"] and summary == {"delivered": 3, "failed": 0, "dropped": 0, "pending": 0}, (saved, summary)
+# A lone surrogate has no UTF-8 form: it goes out as its JSON escape.
+Receiver.script, Receiver.got = [], []
+hook = stream.Webhook(URL, retries=0, sleep=naps.append, log=logged.append)
+hook.send(flat("a", "깨진 \ud83d 글자"), "a")
+assert hook.close()["delivered"] == 1 and json.loads(Receiver.got[0][1])["text"] == "깨진 \ud83d 글자", Receiver.got
 # Still failing at the checkpoint: that room's cursor stays, the other room's moves; a later checkpoint catches up.
 Receiver.script, Receiver.got, saved[:] = [500, 500], [], []
 hook = stream.Webhook(URL, retries=0, sleep=naps.append, log=logged.append)

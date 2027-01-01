@@ -9,6 +9,7 @@ import stat
 import sys
 import tempfile
 import time
+import unicodedata
 from .errors import KakaoError
 from .messages import (URL_RE, as_logged, clock_fits, export_tail, export_title, find_messages, minutes_apart,
                        new_since, new_since_at, overview, parse, same_message, same_text, search_messages, truncated,
@@ -95,7 +96,7 @@ def coverage(messages, dropped_before=False, complete=False, stop_reason="unknow
 def snapshot_id(messages):
     """A short id for a loaded transcript; any change to it (a new, edited or deleted message) changes the id."""
     key = json.dumps([[m.get("date"), m.get("time"), m.get("sender"), m.get("text")] for m in messages], ensure_ascii=False)
-    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1(key.encode("utf-8", "backslashreplace")).hexdigest()[:16]
 
 
 KINDS = {
@@ -463,7 +464,13 @@ class Bridge:
 
     def saved(self, alias):
         path = self._log(alias)
-        return [json.loads(x) for x in path.read_text("utf-8").splitlines()] if path.exists() else []
+        return self._read_log(path) if path.exists() else []
+
+    @staticmethod
+    def _read_log(path):
+        """The messages of a log. Split on newlines only: a text may hold U+2028, U+2029 or U+0085, which json writes as
+        they are and splitlines() breaks at."""
+        return [json.loads(x) for x in path.read_text("utf-8").split("\n") if x]
 
     def _clocks_path(self, alias):
         log = self._log(alias)
@@ -489,12 +496,13 @@ class Bridge:
     def _tail_hash(lines):
         """A hash of the log's newest CLOCKS_TAIL lines, so a sidecar is used only with the log it was written for."""
         tail = "".join(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n" for m in lines[-CLOCKS_TAIL:])
-        return hashlib.sha256(tail.encode("utf-8")).hexdigest()
+        return hashlib.sha256(tail.encode("utf-8", "backslashreplace")).hexdigest()
 
     def _write_log(self, alias, lines, froms, keep):
         stored, froms = (lines[-keep:], froms[-keep:]) if keep else (lines, froms)
         self.data.mkdir(parents=True, exist_ok=True)
-        self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in stored), "utf-8")
+        # backslashreplace: a lone surrogate has no UTF-8 form, and \udXXX is its JSON escape, so it reads back the same.
+        self._log(alias).write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in stored), "utf-8", "backslashreplace")
         self._clocks_path(alias).write_text(json.dumps({"count": len(stored), "tail_hash": self._tail_hash(stored),
                                                         "tail": froms[-CLOCKS_TAIL:]}), "utf-8")
         return stored
@@ -784,9 +792,11 @@ class Bridge:
         return messages
 
     def _room_states(self, state, title):
-        """Every state entry of the chat with this title: one per alias, and one under the title itself (send_any)."""
+        """Every state entry of the chat with this title: one per alias, and one under the title itself (send_any). The
+        entry of a removed alias counts for the title remove_room recorded, and for a chat titled like the alias."""
         rooms = self.config().get("rooms", {})
-        return [entry for name, entry in state["rooms"].items() if rooms.get(name, {"title": name})["title"] == title]
+        return [entry for name, entry in state["rooms"].items()
+                if title in ((rooms[name]["title"],) if name in rooms else (name, entry.get("title")))]
 
     def _gates(self, alias, room, key):
         """Every check a send passes before anything is typed. Shared by text and file sends.
@@ -1274,7 +1284,7 @@ class Bridge:
         for path in paths:
             if not path.exists():
                 raise KakaoError("no_log", f"no log for {alias}; run read or history first")
-            yield path.stem, [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+            yield path.stem, self._read_log(path)
 
     def search(self, query, alias=None, context=2, limit=30, rank=False):
         """Search saved logs (no KakaoTalk access). Run history first for a room's older messages.
@@ -1405,7 +1415,9 @@ class Bridge:
         folder = self.data / "exports"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{name}_{start or 'all'}_{end or 'now'}.{'md' if fmt == 'md' else 'jsonl'}"
-        path.write_text(logs.to_markdown(name, picked, when) if fmt == "md" else logs.to_jsonl(picked), "utf-8")
+        # A lone surrogate has no UTF-8 form: ? in Markdown, its JSON escape in JSONL.
+        path.write_text(logs.to_markdown(name, picked, when) if fmt == "md" else logs.to_jsonl(picked), "utf-8",
+                        "replace" if fmt == "md" else "backslashreplace")
         return {"path": str(path), "messages": len(picked), "format": fmt}
 
     def digest(self, minutes=None, refresh=True):
@@ -1422,7 +1434,7 @@ class Bridge:
                 except KakaoError as e:
                     errors[alias] = e.code
         for path in sorted(self.data.glob("*.jsonl")):
-            messages = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+            messages = self._read_log(path)
             if since:
                 messages = [m for m in messages if (t := when(m)) is not None and t >= since]
             if messages:
@@ -2254,7 +2266,7 @@ class Bridge:
     def _write_json(path, value, indent=None):
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", suffix=".tmp",
-                                          delete=False, mode="w", encoding="utf-8")
+                                          delete=False, mode="w", encoding="utf-8", errors="backslashreplace")
         try:
             with tmp:
                 json.dump(value, tmp, ensure_ascii=False, indent=indent)
@@ -2294,11 +2306,39 @@ class Bridge:
              "saved": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(f.stat().st_mtime))}
             for f in found[:limit]]}
 
-    def add_room(self, alias, title, send=True):
-        cfg = self.config()
-        room = {"title": title, "send": send}
-        cfg.setdefault("rooms", {})[alias] = room
-        self.write_config(cfg)
+    def _check_alias(self, alias, title, renamed):
+        """Refuse an alias that would mix two rooms in one log file."""
+        rooms, state = self.config().get("rooms", {}), self.state()
+        entries = state["rooms"]
+
+        def log_name(name):  # macOS and Windows do not tell A.jsonl from a.jsonl
+            return unicodedata.normalize("NFC", self._log(name).name).casefold()
+        same_log = [n for n in {alias, *rooms, *entries} if log_name(n) == log_name(alias)]
+        if alias in rooms:
+            other = rooms[alias].get("title") != title
+        else:
+            taken = next((n for n in same_log if n in rooms), None)
+            if taken is not None:
+                raise KakaoError("invalid_args", f"{alias} would share its log file with the alias {taken}; pick another alias")
+            # remove_room records the title. Without one (removed by v1.9.0, or read by its exact title) what is kept
+            # here can only be taken for the chat titled like the alias.
+            titles = {t for n in same_log if (t := entries.get(n, {}).get("title"))}
+            kept = self._log(alias).exists() or any(n in entries for n in same_log)
+            other = bool(titles - {title}) if titles else kept and title != alias
+            if not entries.get(alias, {}).get("title"):  # an item queued by v1.9.0 does not say which room it is for
+                other = other or any(q["room"] == alias and "title" not in q for q in state.get("queue", []))
+        if other and not renamed:
+            raise KakaoError("invalid_args", f"the alias {alias} keeps another room's log or messages; pick another alias, or add "
+                             "--renamed when it is the same room with a new name")
+
+    def add_room(self, alias, title, send=True, renamed=False):
+        """renamed: the alias keeps its log and state although the title is new, because the room is the same one."""
+        with self.lock():
+            self._check_alias(alias, title, renamed)
+            cfg = self.config()
+            room = {"title": title, "send": send}
+            cfg.setdefault("rooms", {})[alias] = room
+            self.write_config(cfg)
         return room
 
     def allow_any(self, read=True, send=False):
@@ -2324,8 +2364,13 @@ class Bridge:
                 "refuses": list(SAFE_MODE_BLOCKS) + (list(STRICT_BLOCKS) if level >= 2 else [])}
 
     def remove_room(self, alias):
-        cfg = self.config()
-        if cfg.get("rooms", {}).pop(alias, None) is None:
-            raise KakaoError("room_not_allowed", alias)
-        self.write_config(cfg)
+        with self.lock():
+            cfg = self.config()
+            room = cfg.get("rooms", {}).pop(alias, None)
+            if room is None:
+                raise KakaoError("room_not_allowed", alias)
+            state = self.state()
+            state["rooms"].setdefault(alias, {})["title"] = room.get("title")  # whose log this is, for the next add
+            self._save_state(state)
+            self.write_config(cfg)
         return {"removed": alias}

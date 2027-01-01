@@ -438,6 +438,47 @@ def run_init(c, gh, star="", tty=True, env=None):
     return rc, env_out, [q for q in asked if "Star" in q], errs.getvalue()
 
 
+def init_me(c, title):
+    answers = iter(["y", title])
+    with stubbed(builtins, "input", lambda prompt="": next(answers, "")), stubbed(cli, "stdin_is_tty", lambda: False), \
+            contextlib.redirect_stderr(io.StringIO()):
+        return main(c, "init")
+
+
+def test_init_takes_a_new_title_for_me_as_a_rename():
+    for title in ("내 방", "", "방"):
+        with room({"me": ROOM}) as c:
+            c.win.lines = ["[상대] [09:00] 글"]
+            c.b.read("me")
+            rc, env, _ = init_me(c, title)
+            assert rc == 0 and env["data"]["rooms"] == ["me"], env
+            assert len(c.b.saved("me")) == 1 and c.b.config()["rooms"]["me"]["title"] == (title or "방")
+
+
+def test_init_does_not_add_me_beside_an_alias_with_the_same_log_file():
+    with room({"ME": ROOM}) as c:
+        before = c.b.config()
+        rc, env, _ = init_me(c, "내 방")
+        assert rc == 1 and env["error"]["code"] == "invalid_args" and c.b.config() == before
+
+
+def test_add_renamed_is_a_cli_option():
+    with room({"a": ROOM}) as c:
+        rc, env, _ = main(c, "add", "a", "새 이름", "--read-only")
+        assert rc == 1 and env["error"]["code"] == "invalid_args" and env["error"]["retry"] == "no"
+        rc, env, _ = main(c, "add", "a", "새 이름", "--read-only", "--renamed")
+        assert rc == 0 and c.b.config()["rooms"]["a"] == {"title": "새 이름", "send": False}
+
+
+def test_a_lone_surrogate_in_a_message_prints_as_its_json_escape():
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[상대] [09:00] 깨진 \ud83d 글자"]
+        rc, env, _ = main(c, "read", "a")
+        assert rc == 0 and env["data"]["messages"][0]["text"] == "깨진 \ud83d 글자"
+        rc, env, _ = main(c, "search", "깨진")
+        assert rc == 0 and env["data"]["hits"][0]["message"]["text"] == "깨진 \ud83d 글자"
+
+
 def test_star_already_starred_is_silent_and_remembered():
     with room({}, send_enabled=False) as c:
         gh = FakeGh()
@@ -591,6 +632,26 @@ def test_watch_prints_each_event_and_hands_it_to_the_hook_on_stdin():
         cmd, kw = hook.calls[0]
         assert cmd == "my-hook" and "rm -rf" not in cmd and json.loads(kw["input"])["message"]["text"].startswith("회의")
         assert env["data"]["events"][0]["message"]["text"] == "회의 $(rm -rf ~)"
+
+
+def test_a_watch_hook_gets_a_lone_surrogate_as_its_json_escape():
+    with room({"a": ROOM}) as c:
+        arrivals(c, ["[상대] [09:01] 깨진 \ud83d 글자"])
+        hook = FakeRun()
+        with stubbed(subprocess, "run", hook):
+            rc, _, _ = main(c, "watch", "--rooms", "a", "--duration", "5", "--interval", "5", "--hook", "h")
+        assert rc == 0 and json.loads(hook.calls[0][1]["input"])["message"]["text"] == "깨진 \ud83d 글자"
+
+
+def test_an_autoreply_hook_gets_a_lone_surrogate_as_its_json_escape():
+    with room({"a": ROOM}) as c:
+        arrivals(c, ["[상대] [09:01] 회의 \ud83d 몇 시?"])
+        hook = FakeRun(stdout="3시".encode())
+        with stubbed(subprocess, "run", hook):
+            rc, _, _ = main(c, "autoreply", "--rooms", "a", "--keywords", "회의", "--no-approve",
+                            "--duration", "5", "--interval", "5", "--hook", "h")
+        assert rc == 0 and c.win.sent == ["3시"]
+        assert json.loads(hook.calls[0][1]["input"])["message"]["text"] == "회의 \ud83d 몇 시?"
 
 
 def test_watch_reports_a_failing_hook_and_goes_on():

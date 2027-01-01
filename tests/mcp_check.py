@@ -46,6 +46,13 @@ def test_cli_only_is_derived_and_complete():
             "kakao_open_windows"} <= CLI_ONLY and not CLI_ONLY & BEFORE_PROFILES
 
 
+def test_a_lone_surrogate_in_a_message_does_not_end_the_server():
+    with room({"a": ROOM}) as c:
+        c.win.lines = ["[상대] [09:00] 깨진 \ud83d 글자"]
+        replies, _ = serve(c, call(1, "kakao_read", {"alias": "a"}), call(2, "kakao_search", {"query": "깨진"}))
+        assert "\ud83d" in body(replies[1])["data"]["messages"][0]["text"] and body(replies[2])["data"]["total"] == 1
+
+
 def test_offline_rooms_reject_live_folder():
     with room({"a": ROOM}) as c:
         replies, _ = serve(c, call(1, "kakao_rooms", {"offline": True}),
