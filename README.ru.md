@@ -60,18 +60,18 @@ brew install seunggabi/tap/agent-kakao
 Если у вас есть Python 3.11 или новее и pipx, установите тег релиза напрямую.
 
 ```sh
-pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.10.0.tar.gz
+pipx install https://github.com/seunggabi/agent-kakao/archive/refs/tags/v1.11.0.tar.gz
 ```
 
 Скачайте скрипт установки и просмотрите его перед запуском. Он устанавливает последний стабильный релиз.
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.10.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.11.0/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.10.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/seunggabi/agent-kakao/v1.11.0/install.sh
 sh install.sh
 ```
 
@@ -271,7 +271,7 @@ Use agent-kakao for KakaoTalk. Before the first use, run agent-kakao skills get 
 | Выход из чатов и очистка каналов | Да, очистка каналов экспериментальная | Нет |
 | Окружение | Некоторые действия в интерфейсе рассчитаны на светлую тему и масштаб 100% | Нужен «Универсальный доступ», а для снимков экрана ещё и «Запись экрана» |
 
-Относится к `v1.10.0`. [Фокус и работа с буфером обмена](docs/TROUBLESHOOTING.en.md#how-it-works) · [Сравнение с другими инструментами для KakaoTalk](https://seunggabi.com/agent-kakao/en/#compare)
+Относится к `v1.11.0`. [Фокус и работа с буфером обмена](docs/TROUBLESHOOTING.en.md#how-it-works) · [Сравнение с другими инструментами для KakaoTalk](https://seunggabi.com/agent-kakao/en/#compare)
 
 <a name="documentation"></a>
 ## Документация
