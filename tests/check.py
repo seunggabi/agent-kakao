@@ -507,6 +507,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [r["id"] for r in out["sent"]] == [q["id"]] and win.sent == ["잠금 중"], "only due items go out"
     assert [i["id"] for i in b.queue()["items"]] == [s_["id"]]
     assert b.cancel(s_["id"]) == {"cancelled": s_["id"]} and b.queue()["items"] == []
+    # A given second is kept: dropping it sent the message up to 59 s early.
+    for at in ("2999-01-01T09:00:30", "2999-01-01T09:00"):
+        exact = b.schedule("a", "초", at)
+        assert [q["at"] for q in b.queue()["items"] if q["id"] == exact["id"]] == [at], at
+        b.cancel(exact["id"])
     assert code(lambda: b.schedule("a", "과거", "2020-01-01T09:00")) == "invalid_args"
     assert code(lambda: b.schedule("a", "x", "내일")) == "invalid_args"
 print("agent-kakao queue/schedule check ok")
