@@ -13,6 +13,7 @@ Safety rules this file keeps:
 - A scratch AGENT_KAKAO_HOME (a new temp dir, or --home with the suite's marker file); never ~/.agent-kakao.
 - Commands run one after another. Before the first step and after every step (but not between two that only read) the
   composer of each target room is probed with `send --dry-run`; an edit in progress or a draft stops the run.
+- A command that sends or changes a chat runs only on your own chat; the runner refuses any other room.
 - --no-send refuses every command that sends or changes a chat, in the runner itself, not only by step selection.
 - Cleanup always runs: watch/autoreply processes stopped, queued items cancelled, safe mode off, the suite's own
   messages that are last in the chat unsent, mute restored, composer probed. Leftovers are reported.
@@ -62,6 +63,10 @@ OWN_SENDER = "(나)"  # how the macOS backend names your own messages (backends/
 # Commands that send, or change a chat or the chat list. --no-send refuses them (send --dry-run stays allowed).
 MUTATING = {"send", "send-file", "ask", "edit", "unsend", "schedule", "flush", "run", "autoreply", "selftest", "room",
             "leave", "leave-channels", "channels", "reply", "react"}
+# Codes of a failed composer probe whose message goes into the report: it says which of several causes it was, and the
+# product puts only fixed words, AX names and a command name into it. Others can hold a title (Windows room_not_found
+# lists the rooms it opened) or any text (internal).
+PROBE_SAYS = {"control_not_found", "room_ambiguous", "busy"}
 # What the product knows its last sent message by (state.json). unsend changes only that one.
 LAST_SENT = ("last_sent_msg", "last_sent_from", "last_sent_copies")
 NEEDS = {  # capability preflight: `<command> --help` must mention each of these (an old install lacks them)
@@ -115,7 +120,7 @@ class Abort(Exception):
 
 
 class Refused(Exception):
-    """The runner refused a command (no-send mode). A bug in a step, never sent."""
+    """The runner refused a command (no-send mode, another room). A bug in a step, never sent."""
 
 
 # --- runtime test files (stdlib only) ---
@@ -438,7 +443,6 @@ class Suite:
         self.used = set()  # "cmd" and "cmd --opt" actually run
         self.mcp_called = set()
         self.results, self.leftovers, self.notes = [], [], []
-        self.last_send = 0.0
         self.send_times = []
         self.pending = {SELF: None}  # the suite's last own text per room that unsend may still remove
         self.covered = []  # (text, LAST_SENT values) of the suite's own texts right above it, oldest first
@@ -474,6 +478,10 @@ class Suite:
             raise Refused(f"--no-send refuses {cmd}")
         if cmd == "safe-mode" and self.args.no_send and len(argv) > 1 and argv[1] != "status":
             raise Refused("--no-send refuses changing safe mode")
+        if cmd in MUTATING - {"flush", "run"}:  # these two send only what `schedule`, looked at here, put in the queue
+            rooms = [v for opt, v in zip(argv, argv[1:]) if opt == "--rooms"] if cmd == "autoreply" else argv[1:2]
+            if rooms != [SELF]:
+                raise Refused(f"{cmd}: the suite sends to and changes your own chat only")
 
     def run(self, *argv, stdin=None, timeout=240, env=None, refused=False, stand_in=False):
         """refused: the call is expected to be refused before anything is typed, so it waits for no send gap.
@@ -502,8 +510,8 @@ class Suite:
         return stand_in_command(self.cli_path) if stand_in else [self.cli_path]
 
     def count_send(self):
-        self.last_send = time.monotonic()
-        self.send_times = [x for x in self.send_times if self.last_send - x < 60] + [self.last_send]
+        now = time.monotonic()
+        self.send_times = [x for x in self.send_times if now - x < 60] + [now]
 
     def ok(self, *argv, **kw):
         out = self.run(*argv, **kw)
@@ -529,9 +537,11 @@ class Suite:
         return {"min_interval_s": 3, "max_per_minute": 10}[key]
 
     def pace(self, alias=SELF):
-        """Wait only as long as the room's min_interval_s and the per-minute cap need."""
+        """Wait only as long as the room's min_interval_s and the per-minute cap need. The gap counts from when the
+        last message really went out, as the product counts it (state.json), not from when its command ended."""
         now = time.monotonic()
-        wait = self.last_send + self.limit(alias, "min_interval_s") + GAP_MARGIN_S - now
+        last_sent = self.state().get("rooms", {}).get(alias, {}).get("last_sent", 0)
+        wait = last_sent + self.limit(alias, "min_interval_s") + GAP_MARGIN_S - time.time()
         recent = [x for x in self.send_times if now - x < 60]
         cap = self.limit(alias, "max_per_minute")
         if len(recent) >= cap - 1:
@@ -577,7 +587,8 @@ class Suite:
             if code == "input_not_empty":
                 what = "is editing a message (edit mode)" if "editing" in message else "holds a draft"
                 raise Abort(f"the {alias} composer {what}; fix it in KakaoTalk by hand before running again")
-            raise Abort(f"composer probe in {alias} failed: {code}")
+            said = f" ({message})" if code in PROBE_SAYS and message and str(self.self_title) not in message else ""
+            raise Abort(f"composer probe in {alias} failed: {code}{said}")
         raise Abort(f"composer probe in {alias} kept hitting rate_limited")
 
     def probes(self):
@@ -589,13 +600,11 @@ class Suite:
 
     def send_text(self, alias, label, *extra, via_stdin=True):
         text = self.text(label)
-        if self.pending[alias]:
-            self.cover()
+        self.expect(text)
         argv = ["send", alias, "--stdin", *extra] if via_stdin else ["send", alias, text, *extra]
         data = self.ok(*argv, stdin=text if via_stdin else None)
         if data.get("sent") is not True:
             raise AssertionError(f"send: sent={data.get('sent')!r}")
-        self.pending[alias] = text
         return text, data
 
     def unsend(self, alias, everyone=False):
@@ -638,10 +647,12 @@ class Suite:
         room = self.state().get("rooms", {}).get(SELF, {})
         return {key: room.get(key) for key in LAST_SENT}
 
-    def cover(self):
-        """Another message is about to come below the pending one. Call it before that one is sent."""
-        self.covered.append((self.pending[SELF], self.last_sent()))
-        self.pending[SELF] = None
+    def expect(self, text):
+        """text is about to go out below the suite's pending one. Called before the send, so a command that stops
+        halfway leaves it on the list: tidy looks whether it is in the room."""
+        if self.pending[SELF]:
+            self.covered.append((self.pending[SELF], self.last_sent()))
+        self.pending[SELF] = text
 
     def uncover(self):
         """The messages below are gone: give the product back what it knew this text by. It still checks by itself
@@ -654,12 +665,23 @@ class Suite:
 
     def tidy(self, alias):
         """Unsend the suite's pending last message in a room, if any, then the ones above it; used in each sending
-        step's finally. Never raises for a refusal: what stays is reported by cleanup."""
+        step's finally. Never raises for a refusal: then the room is read, a text that is not there (it never went
+        out, or is gone already) is dropped, and what stays is reported by cleanup."""
         while self.pending[alias] or self.covered:
             if not self.pending[alias]:
                 self.uncover()
             out = self.run("unsend", alias)
-            if not out.get("ok") or out["data"].get("deleted") is not True:
+            if out.get("ok") and out["data"].get("deleted") is True:
+                self.pending[alias] = None
+                continue
+            room = self.run("read", alias, "-n", 30)
+            if not room.get("ok"):
+                return
+            # The start is enough, each text holds its label and the run's id there: a long one is cut in the chat.
+            there = [text for text in (self.pending[alias], *(text for text, _ in self.covered))
+                     if any(text[:100] in m["text"] for m in room["data"]["messages"])]
+            self.covered = [(text, known) for text, known in self.covered if text in there]
+            if self.pending[alias] in there:
                 return
             self.pending[alias] = None
 
@@ -1385,9 +1407,11 @@ def step_reply(s):
         reply = s.text("reply")
         s.err("react_unavailable", "react", SELF, "--to-text", text, "--type", "check")
         narrow = [x for k in ("sender", "date", "time") if msg.get(k) for x in (f"--{k}", msg[k])]
+        s.expect(reply)
         data = s.ok("reply", SELF, "--stdin", "--to-text", text, *narrow, stdin=reply)
         if data.get("sent") is not False:  # from here on nothing of this step can be unsent
             s.pending[SELF] = None
+            s.covered.pop()
             s.left_replies += 2
         assert data["sent"] is True and data["verified"] is True, f"reply: sent={data.get('sent')!r}"
         assert data["is_reply"] is (None if sys.platform == "win32" else True), "reply: is_reply"
@@ -1403,9 +1427,9 @@ def step_full_long(s):
     body = ("긴 메시지 확인용 문장입니다. " * 60)[:700]
     text = f"{PREFIX}full {s.run_id} {body}"
     try:
+        s.expect(text.strip())
         data = s.ok("send", SELF, "--stdin", stdin=text)
         assert data["sent"] is True, "send (long): not sent"
-        s.pending[SELF] = text.strip()
         data = s.ok("full", SELF)
         if not data["full"]:
             raise Skip("KakaoTalk did not cut this 700-character message; full had nothing to open")
@@ -1422,8 +1446,8 @@ def step_full_long(s):
 def step_todos_dated(s):
     text = s.text(f"내일 오후 3시에 회의 {s.digits}")
     try:
+        s.expect(text)
         s.ok("send", SELF, "--stdin", stdin=text)
-        s.pending[SELF] = text
         items = s.ok("todos", "--room", SELF, "--days", 1)["items"]
         mine = [i for i in items if s.digits in json.dumps(i, ensure_ascii=False)]
         assert mine and mine[0].get("due"), "todos: the dated message was not found with a date"
@@ -1525,13 +1549,12 @@ def step_schedule(s):
         due = (datetime.datetime.now() + datetime.timedelta(seconds=15)).replace(microsecond=0)
         text = s.text("scheduled")
         item = s.ok("schedule", SELF, text, "--at", due.isoformat())
+        s.expect(text)
         early = s.ok("flush")
         assert not early["sent"] and early["waiting"] >= 1, "flush sent a message before its time"
         time.sleep(max(0.0, (due - datetime.datetime.now()).total_seconds()) + 1)
         out = s.ok("run", "--once", "--interval", 10, timeout=300)
         sent = [r for r in out["sent"] if r["id"] == item["id"]]
-        if sent and sent[0].get("sent") is True:
-            s.pending[SELF] = text
         assert sent and sent[0].get("sent") is True, f"run --once did not send it: {sent}"
         assert s.last_messages(SELF, 3)[-1]["text"] == text, "run --once: the scheduled text is not the last message"
         s.unsend(SELF)
@@ -1610,13 +1633,12 @@ def step_stand_in_ask(s):
     question = s.text("question")
     try:
         proc, out, _ = s.start("ask", SELF, "--stdin", "--timeout", 60, name="ask", stdin=question, stand_in=True)
+        s.expect(question)
         sent = s.wait_for(lambda: question in (s.last_sent()["last_sent_msg"] or []) or proc.poll() is not None, 60, 0.3)
         if proc.poll() is not None:
             s.finish(proc, out, 1)
             raise AssertionError("ask: it ended before anyone answered")
         assert sent, "ask: the question was not sent within 60s"
-        s.pending[SELF] = question
-        s.count_send()  # the question went out just now, not when ask was started
         answer, _ = s.send_text(SELF, "stand-in answer")
         data = s.finish(proc, out, 90)
         assert data["verified"] is True and data["replied"] is True and data["untrusted"] is True, "ask: no reply"
@@ -1693,10 +1715,8 @@ def step_stand_in_autoreply(s):
         assert s.wait_for(lambda: b"stand_in_read" in err.read_bytes(), 60, 0.3), "autoreply: no first read within 60s"
         s.send_text(SELF, "own auto")
         asked, _ = s.send_text(SELF, "stand-in auto")
-        s.cover()
+        s.expect(reply)
         data = s.finish(proc, out, 90)
-        if any(r.get("sent") is True for r in data["replies"]):
-            s.pending[SELF] = reply
         got = [(r.get("to"), r.get("reply"), r.get("sent")) for r in data["replies"]]
         assert got == [(asked, reply, True)], \
             f"autoreply: {[r.get('skipped') or r.get('error') or r.get('sent') for r in data['replies']]}, expected one reply"
@@ -1720,10 +1740,9 @@ def step_send_files(s):
         if path is None:
             out[label] = "skipped: no file"
             continue
+        s.left_files += 1  # from before the send: one that stops halfway may be in the chat
         data = s.ok("send-file", SELF, path)
         assert data["sent"] is True and data["verified"] is True, f"send-file {label}: {data.get('sent')!r}"
-        s.left_files += 1
-        s.pending[SELF] = None
         if label == "png":
             shot = s.ok("photo", SELF, "--ocr")
             assert pathlib.Path(shot["path"]).is_file(), "photo: no PNG"
@@ -2052,6 +2071,7 @@ def windows_self_check():
     for platform in ("win32", "darwin"):
         rs = Suite(parse_args(["--self-title", "Me"]))
         rs.pace = lambda alias=SELF: None
+        rs.home = pathlib.Path("no-such-home")  # no state.json there
         said, shown = [], []
 
         def answer(*argv, stdin=None, refused=False, platform=platform):
@@ -2082,7 +2102,7 @@ def windows_self_check():
                 got = str(e)
         finally:
             sys.platform = saved_platform
-        assert rs.pending[SELF] is None, (platform, rs.pending)
+        assert rs.pending[SELF] is None and not rs.covered, (platform, rs.pending, rs.covered)
         replies = [a for a in said if a[0] == "reply" and "--dry-run" not in a]
         assert got == {"narrowed_by": ["--sender", "--date", "--time"]} and rs.left_replies == 2, (got, rs.left_replies)
         assert ["unsend", SELF] not in said and replies[0][-6:] == ["--sender", OWN_SENDER, "--date", "2026년 12월 13일",
@@ -2179,6 +2199,8 @@ def stand_in_self_check():
         (s.home / "data").mkdir()
         room, state = ["someone's"], s.home / "data" / "state.json"
 
+        cut = []  # [True]: the next send goes out, but its command never answers
+
         def remember(text):
             s.write_json(state, {"sends": [1], "rooms": {SELF: {"count": 3, "last_sent_msg": text and ["d", "t", text]}}})
 
@@ -2186,7 +2208,11 @@ def stand_in_self_check():
             if argv[0] == "send":
                 room.append(stdin)
                 remember(stdin)
+                if cut and cut.pop():
+                    raise AssertionError("send: no answer within 240s")
                 return {"ok": True, "data": {"sent": True}}
+            if argv[0] == "read":
+                return {"ok": True, "data": {"messages": [{"text": text} for text in room]}}
             if (s.last_sent()["last_sent_msg"] or [None])[-1] != room[-1]:
                 return {"ok": False, "error": {"code": "not_agent_message"}}
             room.pop()
@@ -2203,6 +2229,24 @@ def stand_in_self_check():
         room.append("written by hand")
         s.tidy(SELF)
         assert len(room) == 4 and s.pending[SELF] == s.text("b") and len(s.covered) == 1, "tidy went past a refusal"
+        # a send that stopped halfway: out in the room, or never sent; neither loses the one above it
+        for went_out in (True, False):
+            room[:], s.covered, s.pending[SELF] = ["someone's"], [], None
+            s.send_text(SELF, "a")
+            if went_out:
+                cut.append(True)
+                try:
+                    s.send_text(SELF, "b")
+                    raise AssertionError("the cut send answered")
+                except AssertionError as e:
+                    assert "no answer" in str(e), e
+                remember(None)  # the product could not confirm it
+                s.tidy(SELF)
+                assert s.pending[SELF] == s.text("b") and len(s.covered) == 1, "a text that went out is not reported"
+            else:
+                s.expect(s.text("b"))
+                s.tidy(SELF)
+                assert room == ["someone's"] and not s.covered and s.pending[SELF] is None, (room, s.pending, s.covered)
 
 
 def self_check():
@@ -2240,6 +2284,31 @@ def self_check():
     assert all(not ({c.split()[0] for c in st["covers"]} & MUTATING) for st in no_send), "a read step covers a mutating command"
     assert [st["name"] for st in selected(parse_args(["--only", "status,read"]))] == ["status", "read"]
     # the runner's own refusals
+    live = Suite(parse_args([]))
+    for argv in (["send", "x", "hi"], ["send", "x", "hi", "--dry-run"], ["send-file", "x", "/tmp/a"], ["ask", "x", "hi"],
+                 ["edit", "x", "hi"], ["unsend", "x"], ["schedule", "x", "hi"], ["selftest", "x"], ["room", "x", "mute"],
+                 ["reply", "x", "hi", "--to-text", "y"], ["react", "x", "--to-text", "y"], ["leave", "x"], ["leave-channels"],
+                 ["autoreply", "--rooms", "x"], ["autoreply", "--rooms", f"{SELF},x"], ["autoreply", "--all"],
+                 ["autoreply", "--rooms", SELF, "--rooms", "x"], ["send", "--stdin", SELF]):
+        try:
+            live.guard(argv)
+        except Refused:
+            continue
+        raise AssertionError(f"the runner let {argv} through")
+    for argv in (["send", SELF, "hi"], ["autoreply", "--rooms", SELF, "--keywords", "k"], ["run", "--once"], ["flush"],
+                 ["read", "x"], ["watch", "--rooms", "x"]):
+        live.guard(argv)
+    # a failed composer probe says why, but never with a room title
+    live.self_title, live.pace = "Me", lambda alias=SELF: None
+    for code, message, want in (("control_not_found", "a KakaoTalk dialog is in the way", True),
+                                ("control_not_found", "the window Me is gone", False), ("control_not_found", "", False),
+                                ("room_not_found", "Opened and closed again: ['Kim']", False), ("internal", "X: Kim", False)):
+        live.run = lambda *argv, code=code, message=message, **kw: {"ok": False, "error": {"code": code, "message": message}}
+        try:
+            live.probe()
+            raise AssertionError("a failed probe did not stop the run")
+        except Abort as e:
+            assert str(e) == f"composer probe in {SELF} failed: {code}" + (f" ({message})" if want else ""), e
     fake = Suite(parse_args(["--no-send"]))
     for argv in (["send", SELF, "x"], ["unsend", SELF], ["room", SELF, "mute"], ["safe-mode", "on"]):
         try:
@@ -2294,15 +2363,14 @@ def self_check():
         paced.write_config({"rooms": {}})
         assert paced.limit(SELF, "max_per_minute") == 10, "the product's default when the config says nothing"
         paced.write_config({"rooms": {}, "defaults": dict(SELF_LIMITS)})
-        paced.last_send, paced.send_times = time.monotonic(), []
-        t0 = time.monotonic()
-        paced.pace(SELF)
-        waited = time.monotonic() - t0
-        assert SELF_LIMITS["min_interval_s"] <= waited < SELF_LIMITS["min_interval_s"] + GAP_MARGIN_S + 1.5, waited
-        paced.last_send = 0.0
-        t0 = time.monotonic()
-        paced.pace(SELF)
-        assert time.monotonic() - t0 < 0.5, "no wait once the gap has passed"
+        (paced.home / "data").mkdir()
+        # the gap counts from the product's own record of when the message went out
+        for ago, least, most in ((0, SELF_LIMITS["min_interval_s"], SELF_LIMITS["min_interval_s"] + GAP_MARGIN_S + 1.5),
+                                 (SELF_LIMITS["min_interval_s"] + GAP_MARGIN_S, 0, 0.5)):
+            paced.write_json(paced.home / "data" / "state.json", {"rooms": {SELF: {"last_sent": time.time() - ago}}})
+            t0 = time.monotonic()
+            paced.pace(SELF)
+            assert least <= time.monotonic() - t0 < most, f"pace {ago}s after a send"
     assert watch_diagnostics(pathlib.Path(tmp) / "missing") == []
     # --rerun: failed and skipped steps plus what they need; each result keeps the old status and history
     with tempfile.TemporaryDirectory() as tmp:
@@ -2510,7 +2578,7 @@ def cleanup(s):
     if s.mute_original is not None:  # "still" makes the run fail (main)
         s.leftovers.append(f"{SELF}: mute is still not back to how it was; check the own chat's notifications by hand")
     if s.left_files:
-        s.leftovers.append(f"{SELF}: {s.left_files} file/photo messages stay (agent-kakao unsends text only)")
+        s.leftovers.append(f"{SELF}: up to {s.left_files} file/photo messages stay (agent-kakao unsends text only)")
     if s.left_replies:
         s.leftovers.append(f"{SELF}: {s.left_replies} messages of the reply step stay (agent-kakao never unsends a reply, "
                            "and the message it quotes is no longer the last)")
