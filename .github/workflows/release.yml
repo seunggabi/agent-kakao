@@ -21,6 +21,10 @@ jobs:
       version: ${{ steps.kind.outputs.version }}
       stable: ${{ steps.kind.outputs.stable }}
       newest: ${{ steps.newest.outputs.newest }}
+    permissions:
+      contents: read
+      actions: read
+      statuses: read
     env:
       TAG: ${{ github.ref_name }}
     steps:
@@ -47,6 +51,16 @@ jobs:
           if wrong:
               raise SystemExit(f"tag {tag} does not match {wrong}")
           EOF
+      - name: this commit passed the tests and a live run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          tests=$(gh run list -R "$GITHUB_REPOSITORY" --workflow tests.yml --commit "$sha" --status success --json databaseId -q length)
+          live=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/status" -q '[.statuses[] | select(.context == "live/macos" and .state == "success")] | length')
+          echo "passed on $sha: tests $tests, live/macos $live"
+          [ "$tests" -gt 0 ] || { echo "::error::tests.yml has not passed on $sha"; exit 1; }
+          [ "$live" -gt 0 ] || { echo "::error::no live/macos status on $sha, see docs/PUBLISHING.md"; exit 1; }
       - name: stable or pre-release
         id: kind
         run: |

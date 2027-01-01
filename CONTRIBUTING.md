@@ -42,45 +42,22 @@ python -m pip install -e .
 
 ## Tests
 
-None of these touch KakaoTalk. CI runs them on Windows and macOS for Python 3.11 and 3.14, plus a Linux job for `listen`, on every pull request. [tests.yml](.github/workflows/tests.yml) is the full list; run the same scripts locally:
+None of these touch KakaoTalk. One command runs the full set, and CI runs the same one on Windows and macOS for every pull request:
 
 ```bash
 python -W error::SyntaxWarning -m compileall -q agent_kakao tests
-python tests/check.py
-python tests/cli_check.py
-python tests/cli_main_check.py
-python tests/ui_check.py
-python tests/logs_check.py
-python tests/parse_check.py
-python tests/modules_check.py
-python tests/docs_check.py
-python tests/bridge_check.py
-python tests/gates_check.py
-python tests/defaults_check.py
-python tests/safe_mode_check.py
-python tests/strict_check.py
-python tests/untrusted_check.py
-python tests/mcp_check.py
-python tests/stream_check.py
-python tests/ocr_check.py
-python tests/login_check.py
-python tests/followups_check.py
-python tests/watch_signal_check.py
-python tests/coverage_check.py
-python tests/reply_react_check.py
-python tests/windows_check.py
-python tests/ax_check.py
-python tests/macos_check.py
-python tests/maclists_check.py
-python tests/macinput_check.py
-python tests/winsignals_check.py
-python tests/winflash_check.py
-python tests/listen_check.py
-python tests/install_check.py
-python tests/release_check.py
+python tests/run_all.py
 ```
 
-`tests/xsignals_check.py` needs Linux with Xvfb. `tests/wine_listen_check.py` needs Wine ([WINE.md](docs/WINE.md)) and is not in CI.
+Every `tests/*check.py` is part of the set as soon as the file exists. The few that cannot run everywhere are listed with the reason in `LEFT_OUT` in `tests/run_all.py`. Run one alone with `python tests/mcp_check.py`.
+
+A bug fix (a `fix` commit that touches `agent_kakao`) needs a check that fails without it. CI checks this; locally, after committing:
+
+```bash
+python tests/run_all.py --before origin/main
+```
+
+How the set is kept up is in [docs/REGRESSION.md](docs/REGRESSION.md).
 
 `docs/COMMANDS.md` is generated. After adding or changing a command, regenerate it, or `docs_check.py` fails:
 
